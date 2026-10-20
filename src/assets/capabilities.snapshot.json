@@ -2345,12 +2345,12 @@
     },
     {
       "default": false,
-      "key": "plugins.enabled",
+      "key": "extensions.enabled",
       "type": "bool"
     },
     {
       "default": [],
-      "key": "plugins.list",
+      "key": "extensions.list",
       "type": "structlist"
     },
     {

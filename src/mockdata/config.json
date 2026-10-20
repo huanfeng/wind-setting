@@ -265,7 +265,7 @@
    "punct": true
   }
  },
- "plugins": {
+ "extensions": {
   "enabled": false,
   "list": []
  },
