@@ -1,5 +1,5 @@
 {
-  "appVersion": "0.126.0",
+  "appVersion": "0.127.0",
   "configKeys": [
     {
       "default": "wubi86",
@@ -2342,6 +2342,16 @@
       "default": 0.85,
       "key": "stats.speed_factor",
       "type": "float"
+    },
+    {
+      "default": false,
+      "key": "plugins.enabled",
+      "type": "bool"
+    },
+    {
+      "default": [],
+      "key": "plugins.list",
+      "type": "structlist"
     },
     {
       "default": "info",

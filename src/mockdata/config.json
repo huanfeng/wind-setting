@@ -265,6 +265,10 @@
    "punct": true
   }
  },
+ "plugins": {
+  "enabled": false,
+  "list": []
+ },
  "schema": {
   "active": "wubi86",
   "available": [

@@ -327,6 +327,10 @@ mod tests {
         "input.phrase.min_prefix",
         // ④ 非独立清单项：由各功能键的「全局」勾选经收集器汇总写回。
         "keys.global_hotkeys",
+        // ④' 外围插件：总开关与插件列表由手写的「高级 → 外围插件」卡承载（pages::plugins）——
+        //     列表里每个插件的选项是插件清单声明的，运行时才知道，清单驱动的控件表达不了。
+        "plugins.enabled",
+        "plugins.list",
         // ⑤ 临时英文不再设独立启用开关（Shift+字母 始终可进入、触发键可留空）。
         "input.temp_english.enabled",
         // ⑥ 外观不支持 / 平台限制项，均由 core 维持默认值。
