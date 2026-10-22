@@ -220,7 +220,7 @@ fn advanced_page(app: &Rc<RefCell<AppState>>, state: &AppState, nav: &SubNav) ->
             Element::col().width_match().child(card).child(loader),
         );
     }
-    if shown(extensions::FEATURE) {
+    if extensions::SUPPORTED && shown(extensions::FEATURE) {
         secs.push(nav.wrap(
             extensions::SECTION,
             0,

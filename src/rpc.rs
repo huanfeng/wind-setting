@@ -1743,11 +1743,13 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
             "extensions": [
                 { "id": "keysound", "name": "按键音", "want": ["key.detail"],
                   "options": [
-                      { "key": "theme", "label": "音色", "type": "choice", "default": "click",
+                      { "key": "theme", "label": "音色", "type": "choice", "default": "keyboard",
                         "choices": [
-                            { "value": "click", "label": "机械键盘" },
+                            { "value": "keyboard", "label": "键盘" },
+                            { "value": "typewriter", "label": "打字机" },
                             { "value": "piano", "label": "钢琴" },
-                            { "value": "marimba", "label": "木琴" }
+                            { "value": "marimba", "label": "木琴" },
+                            { "value": "custom", "label": "自定义" }
                         ] },
                       { "key": "volume", "label": "音量", "type": "number", "default": 0.6,
                         "min": 0.0, "max": 1.0, "step": 0.05 }

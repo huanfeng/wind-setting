@@ -32,6 +32,8 @@ pub const ANCHOR: &str = "advanced:extensions";
 pub const SECTION: &str = "扩展程序";
 /// 定制版 `feature:` id。
 pub const FEATURE: &str = "extensions";
+/// 扩展程序 v1 只在 Windows 上可用（macOS 的进程绑定、Linux 的打包都还没做），别处不显示这张卡。
+pub const SUPPORTED: bool = cfg!(windows);
 
 const KEY_ENABLED: &str = "extensions.enabled";
 const KEY_LIST: &str = "extensions.list";
@@ -44,8 +46,8 @@ const TIERS: &[(&str, &str)] = &[
     ),
     ("key.detail", "具体按键"),
     ("mode", "中英文、全半角与当前方案"),
-    ("composition", "输入中的编码"),
-    ("candidates", "候选词"),
+    ("composition", "输入中的编码（当前版本暂不提供）"),
+    ("candidates", "候选词（当前版本暂不提供）"),
     ("commit", "上屏的文字"),
 ];
 /// 预留给候选注入的档位，当前版本不授予（core 也会拒绝）。

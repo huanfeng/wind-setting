@@ -441,6 +441,9 @@ fn handwritten_entries(manifest: &Manifest) -> Vec<SearchEntry> {
         .iter()
         // 被定制版 `feature:` 藏掉的卡片：页面上没有落点，搜到了点过去什么都没有。
         .filter(|h| h.feature.is_empty() || !manifest.feature_hidden(h.feature))
+        .filter(|h| {
+            h.feature != crate::pages::extensions::FEATURE || crate::pages::extensions::SUPPORTED
+        })
         .map(|h| SearchEntry {
             id: h.id.to_string(),
             title: h.title.to_string(),
