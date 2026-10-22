@@ -6,6 +6,10 @@
 //! - 每个扩展的启用与授权（`extensions.list[].enabled / granted`）；
 //! - 扩展在自己清单里声明的选项（`extensions.list[].options`）：按声明渲染成下拉 / 开关 / 数值。
 //!
+//! 总开关关着时，各扩展的开关置灰，「设置…」仍可打开查看但不能改。第一次打开总开关要先在
+//! 隐私提示里勾选同意（记在设置程序自己的 `wind_setting.toml`，之后不再提示）：扩展能收到
+//! 输入内容，输入法不替用户审查扩展。
+//!
 //! 装了哪些扩展、各自的清单与运行状态来自 core 的 `extensions.inventory`（构建 / 重载 / 点
 //! 「刷新」时现取，同注释词库的来源）。改动照常随底栏「应用设置」一起写回。
 //!
@@ -15,7 +19,7 @@
 //! 「有未保存的更改」。所以 [`write_back`] 逐字段比较**生效值**，没变的字段保留原样（包括
 //! 原本省略的字段）；扩展目录里已经没有的条目原样留着；没配置过的扩展只有用户真动了才追加。
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use serde_json::{Map, Value, json};
@@ -398,6 +402,11 @@ struct ExtensionsUi {
     dialog: Signal<bool>,
     /// 配置里的 `extensions.list` 原样（写回时以它为底）。
     base: Rc<RefCell<Vec<Value>>>,
+    /// 用户是否已同意过隐私提示。
+    consented: Rc<Cell<bool>>,
+    /// 隐私提示框是否显示、框里的「我已了解」是否勾上。
+    consent: Signal<bool>,
+    consent_ack: Signal<bool>,
 }
 
 impl ExtensionsUi {
@@ -409,7 +418,27 @@ impl ExtensionsUi {
             editing: signal(Vec::new()),
             dialog: signal(false),
             base: Rc::new(RefCell::new(Vec::new())),
+            consented: Rc::new(Cell::new(false)),
+            consent: signal(false),
+            consent_ack: signal(false),
         }
+    }
+
+    /// 用户拧了总开关。第一次打开时先退回关，弹隐私提示，同意后才真正打开。
+    fn master_toggled(&self, on: bool) {
+        if on && !self.consented.get() {
+            self.master.set(false);
+            self.consent_ack.set(false);
+            self.consent.set(true);
+        }
+    }
+
+    /// 隐私提示里点了「启用」：`save` 记下已同意，再打开总开关。
+    fn accept_consent(&self, save: impl FnOnce()) {
+        save();
+        self.consented.set(true);
+        self.consent.set(false);
+        self.master.set(true);
     }
 
     /// 从配置播种（构建、重新加载时），并现取一次扩展清单与状态。
@@ -457,12 +486,14 @@ impl ExtensionsUi {
 }
 
 /// 「扩展程序」卡。四件套（writer / loader / getter / 对话框）同注释词库。
-pub fn build_section(state: &AppState) -> Element {
-    build(state).0
+pub fn build_section(app: &Rc<RefCell<AppState>>, state: &AppState) -> Element {
+    build(app, state).0
 }
 
-fn build(state: &AppState) -> (Element, ExtensionsUi) {
+fn build(app: &Rc<RefCell<AppState>>, state: &AppState) -> (Element, ExtensionsUi) {
     let ui = ExtensionsUi::new();
+    ui.consented
+        .set(state.setting_config.ui.extensions_consented);
     ui.seed(&state.current_config);
 
     let w = ui.clone();
@@ -492,11 +523,17 @@ fn build(state: &AppState) -> (Element, ExtensionsUi) {
         Box::new(move || json!(g.master.get())),
     );
     state.fields.dialogs.borrow_mut().push(build_dialog(&ui));
+    state
+        .fields
+        .dialogs
+        .borrow_mut()
+        .push(build_consent_dialog(&ui, app));
 
+    let toggled = ui.clone();
     let master_row = setting_row(
         "启用扩展程序",
         Some("扩展程序是独立运行的小程序，借按键、上屏等事件实现按键音、朗读等功能，不影响打字"),
-        Element::switch(ui.master),
+        Element::switch(ui.master).on_switch_change(move |_, on| toggled.master_toggled(on)),
     );
 
     let row_ui = ui.clone();
@@ -545,7 +582,8 @@ fn extension_row(ui: &ExtensionsUi, p: Rc<ExtensionUi>) -> Element {
                 },
             ));
         }
-        ctrl = ctrl.child(Element::switch(p.enabled));
+        let master = ui.master;
+        ctrl = ctrl.child(Element::switch(p.enabled).enabled_when(move || master.get()));
     }
     let row = setting_row_desc_signal(&p.info.name, p.status, ctrl);
     if first {
@@ -560,7 +598,10 @@ fn extension_row(ui: &ExtensionsUi, p: Rc<ExtensionUi>) -> Element {
 
 fn build_dialog(ui: &ExtensionsUi) -> Element {
     let visible = ui.dialog;
-    let body = Element::host_signal(ui.editing, |p: Rc<ExtensionUi>| dialog_body(&p));
+    let master = ui.master;
+    let body = Element::host_signal(ui.editing, move |p: Rc<ExtensionUi>| {
+        dialog_body(&p, master)
+    });
     let frame = Element::col()
         .width(520)
         .bg_role(Role::Surface)
@@ -584,7 +625,83 @@ fn build_dialog(ui: &ExtensionsUi) -> Element {
     Element::dialog(visible, frame)
 }
 
-fn dialog_body(p: &ExtensionUi) -> Element {
+/// 第一次打开总开关时的隐私提示：勾选「我已了解」后才能启用。
+fn build_consent_dialog(ui: &ExtensionsUi, app: &Rc<RefCell<AppState>>) -> Element {
+    let visible = ui.consent;
+    let ack = ui.consent_ack;
+    let text = |t: &str, role: Role| {
+        Element::label(t)
+            .font_size(12.5)
+            .fg_role(role)
+            .width_match()
+            .max_lines(6)
+    };
+    let body = Element::col()
+        .width_match()
+        .padding_xy(18, 14)
+        .spacing(10)
+        .child(text(
+            "扩展程序是你自行安装的独立程序。启用后，输入法会按你给每个扩展的授权，\
+             把按键、上屏的文字等输入信息发给它，其中可能包含聊天内容、账号等隐私。",
+            Role::Text,
+        ))
+        .child(text(
+            "输入法只负责转发，不审查扩展程序的来源和行为，无法保证它们安全：\
+             恶意的扩展可能记录或上传你输入的内容。请只安装、启用你信任的扩展程序。",
+            Role::Warning,
+        ))
+        .child(text(
+            "输入法会尽量识别密码框，在其中不发送具体按键与上屏文字，但不能保证识别所有场景。",
+            Role::TextMuted,
+        ))
+        .child(Element::checkbox(
+            "我已了解上述风险，自行判断扩展程序是否可信",
+            ack,
+        ));
+    let (accept, app) = (ui.clone(), app.clone());
+    let frame = Element::col()
+        .width(480)
+        .bg_role(Role::Surface)
+        .border_role(Role::Border, 1)
+        .corner(12.0)
+        .shadow(Shadow::new(0.0, 16.0, 40.0, Color::rgba(0, 0, 0, 130)))
+        .child(
+            Element::label("启用扩展程序")
+                .font_size(14.0)
+                .font_weight(600)
+                .fg_role(Role::Text)
+                .width_match()
+                .padding_xy(18, 14),
+        )
+        .child(Element::divider())
+        .child(body)
+        .child(Element::divider())
+        .child(
+            Element::row()
+                .width_match()
+                .cross(Align::Center)
+                .padding_xy(16, 12)
+                .spacing(8)
+                .child(Element::leaf().weight(1.0))
+                .child(
+                    Element::button("取消")
+                        .small()
+                        .outline_soft()
+                        .on_click(move |_| visible.set(false)),
+                )
+                .child(
+                    Element::button("启用")
+                        .small()
+                        .enabled_when(move || ack.get())
+                        .on_click(move |_| {
+                            accept.accept_consent(|| app.borrow_mut().save_extensions_consented())
+                        }),
+                ),
+        );
+    Element::dialog(visible, frame)
+}
+
+fn dialog_body(p: &ExtensionUi, master: Signal<bool>) -> Element {
     let heading = |t: &str| {
         Element::label(t)
             .font_size(12.0)
@@ -592,15 +709,29 @@ fn dialog_body(p: &ExtensionUi) -> Element {
             .fg_role(Role::TextMuted)
             .padding_xy(0, 6)
     };
-    let mut body = Element::col().width_match().padding_xy(18, 10).spacing(6);
+    let body = Element::col()
+        .width_match()
+        .padding_xy(18, 10)
+        .spacing(6)
+        .child(
+            Element::label("扩展程序总开关关闭时只能查看，打开后才能修改")
+                .font_size(12.0)
+                .fg_role(Role::Warning)
+                .width_match()
+                .visible_when(move || !master.get()),
+        );
+    let mut form = Element::col()
+        .width_match()
+        .spacing(6)
+        .enabled_when(move || master.get());
     if !p.grants.is_empty() {
-        body = body.child(heading("允许扩展程序收到"));
+        form = form.child(heading("允许扩展程序收到"));
         for (tier, on) in &p.grants {
-            body = body.child(Element::checkbox(tier_label(tier), *on));
+            form = form.child(Element::checkbox(tier_label(tier), *on));
         }
     }
     if !p.options.is_empty() {
-        body = body.child(heading("选项"));
+        form = form.child(heading("选项"));
         for (spec, sig) in &p.options {
             let label = if spec.label.is_empty() {
                 spec.key.as_str()
@@ -628,9 +759,10 @@ fn dialog_body(p: &ExtensionUi) -> Element {
                 _ => Element::leaf(),
             };
             let sub = (!spec.description.is_empty()).then_some(spec.description.as_str());
-            body = body.child(setting_row(label, sub, ctrl));
+            form = form.child(setting_row(label, sub, ctrl));
         }
     }
+    let body = body.child(form);
     Element::col()
         .width_match()
         .child(
@@ -733,7 +865,9 @@ mod tests {
         unsafe { std::env::set_var("WIND_RPC_MOCK", "1") };
         let mut st = AppState::empty();
         st.apply_loaded(crate::state::LoadedState::fetch());
-        let (_, ui) = build(&st);
+        let app = Rc::new(RefCell::new(st));
+        let (_, ui) = build(&app, &app.borrow());
+        let st = app.borrow();
         let keys = |st: &AppState| -> Vec<String> {
             st.debug_diff_after_writers()
                 .into_iter()
@@ -753,6 +887,27 @@ mod tests {
             "{dirty:?}"
         );
         assert!(dirty.contains(&"extensions.list".to_string()), "{dirty:?}");
+    }
+
+    /// 第一次打开总开关：开关退回关、弹隐私提示；同意后才打开，以后再开不再提示。
+    #[test]
+    fn first_master_switch_on_requires_consent_once() {
+        let ui = ExtensionsUi::new();
+        ui.master.set(true);
+        ui.master_toggled(true);
+        assert!(!ui.master.get(), "未同意前不能打开");
+        assert!(ui.consent.get(), "应弹出隐私提示");
+
+        let saved = Cell::new(false);
+        ui.accept_consent(|| saved.set(true));
+        assert!(saved.get(), "同意要落盘");
+        assert!(ui.master.get() && !ui.consent.get());
+
+        ui.master.set(false);
+        ui.master_toggled(false);
+        ui.master.set(true);
+        ui.master_toggled(true);
+        assert!(ui.master.get() && !ui.consent.get(), "同意过就不再提示");
     }
 
     #[test]

@@ -225,7 +225,7 @@ fn advanced_page(app: &Rc<RefCell<AppState>>, state: &AppState, nav: &SubNav) ->
             extensions::SECTION,
             0,
             crate::search::anchor::wrap(
-                extensions::build_section(state),
+                extensions::build_section(app, state),
                 extensions::ANCHOR,
                 state.jump,
             ),
