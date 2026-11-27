@@ -287,6 +287,21 @@ pub(crate) fn identity_pick(
     }
 }
 
+/// 导入结果未知后，状态与设置显示本机已换到配置文本里的存储：待确认身份去第 4 步，否则完成。
+/// 还没换过去（仍在导入）返回 `None`，保持提示。
+pub(crate) fn link_landed_step(
+    saved: &Form,
+    target: &Form,
+    configured: bool,
+    needs_identity: bool,
+) -> Option<WizStep> {
+    (configured && storage_is(saved, target)).then_some(if needs_identity {
+        WizStep::Identity
+    } else {
+        WizStep::Done
+    })
+}
+
 /// 依次执行，遇错即停；成功时带回每一步的回执，失败时带回出错的是第几步。
 fn run_all(steps: Vec<Step>) -> Result<Vec<Value>, (usize, String)> {
     steps
@@ -330,11 +345,39 @@ impl SyncUi {
         self.link_text.set(String::new());
         self.link_pass.set(String::new());
         self.link_need_pass.set(false);
+        *self.link_target.borrow_mut() = None;
         self.link_back();
         self.link_mode.set(on);
     }
 
-    /// 确认页「返回修改」：回到粘贴框，粘贴的内容留着。
+    /// 确认页「返回修改」：结果未知时不许（免得二次导入）。
+    fn link_back_clicked(&self) {
+        if !self.link_unknown.get() {
+            self.link_back();
+        }
+    }
+
+    /// 导入结果未知期间，每次状态或设置刷新后看导入是否已落地，落地了就接着走。
+    pub(super) fn check_link_landed(&self) {
+        if !self.wizard.get() || !self.link_unknown.get() {
+            return;
+        }
+        let step = self.link_target.borrow().as_ref().and_then(|t| {
+            link_landed_step(
+                &self.saved.borrow(),
+                t,
+                self.configured.get(),
+                self.needs_identity.get(),
+            )
+        });
+        if let Some(step) = step {
+            self.link_unknown.set(false);
+            self.set_link_mode(false);
+            self.go(step, WizStep::Key, "import");
+        }
+    }
+
+    /// 回到粘贴框，粘贴的内容留着。
     fn link_back(&self) {
         self.link_rows.set(Vec::new());
         self.link_ack.set(false);
@@ -772,6 +815,8 @@ impl SyncUi {
             // 解析失败走正常回执：要口令（或口令不对）就露出口令框，其余就地报错。
             WizOp::InspectLink => match parse_inspect(rs.first().unwrap_or(&Value::Null)) {
                 LinkInspect::Preview(rows) => {
+                    *self.link_target.borrow_mut() =
+                        Some(link_target(rs.first().unwrap_or(&Value::Null)));
                     self.wiz_err.set(String::new());
                     self.link_ack.set(false);
                     self.link_unknown.set(false);
@@ -817,7 +862,7 @@ impl SyncUi {
             WizOp::Devices => {
                 let devs = parse_devices(rs.first().unwrap_or(&Value::Null));
                 let my = self.device.get();
-                let (opts, default) = identity_options(&my, &devs);
+                let (opts, default) = identity_options(&my, &devs, self.same_id_new_device.get());
                 let today = chrono::Local::now().date_naive();
                 let v = identity_view(&opts, &default, &my, &devs, today);
                 self.id_mode.set(v.default_mode);
@@ -1148,7 +1193,8 @@ fn link_confirm(ui: &SyncUi) -> Element {
         .child(
             Element::link("返回修改")
                 .font_size(12.5)
-                .on_click(move |_| u_back.link_back())
+                .enabled_when(move || !unknown.get())
+                .on_click(move |_| u_back.link_back_clicked())
                 .visible_when(move || !importing.get()),
         )
 }

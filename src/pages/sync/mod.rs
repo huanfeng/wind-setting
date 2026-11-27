@@ -122,6 +122,10 @@ pub struct SyncUi {
     status_device_name: Signal<String>,
     /// 本机卡「显示名称」的值（见 [`display_name`]）。
     name_line: Signal<String>,
+    /// 名册里有同号设备时身份页默认「作为新设备」（见 [`StatusView::same_id_new_device`]）。
+    same_id_new_device: Rc<Cell<bool>>,
+    /// 配置文本里的存储（`inspect_link` 解析出的）：导入结果未知时据它判断是否已落地。
+    link_target: Rc<RefCell<Option<Form>>>,
     group: Signal<String>,
     group_name: Signal<String>,
     /// 本机卡「同步组」的值（组名 · N 台设备）。
@@ -309,6 +313,8 @@ impl SyncUi {
             device: s(),
             status_device_name: s(),
             name_line: signal(display_name("", "")),
+            same_id_new_device: Rc::new(Cell::new(true)),
+            link_target: Rc::new(RefCell::new(None)),
             group: s(),
             group_name: s(),
             group_line: s(),
@@ -539,6 +545,7 @@ impl SyncUi {
         self.device.set(s.device.clone());
         self.status_device_name.set(s.device_name.clone());
         self.update_name_line();
+        self.same_id_new_device.set(s.same_id_new_device);
         self.group.set(s.group.clone());
         self.group_name.set(s.group_name.clone());
         self.update_group_line();
@@ -569,6 +576,7 @@ impl SyncUi {
             format!("{text}。会自动重试，无需处理"),
         ));
         self.mass_text.set(pick(ErrorKind::MassDelete, text));
+        self.check_link_landed();
     }
 
     /// 明细各行；设备名取名册（名册没到时显示设备号）。
@@ -614,6 +622,7 @@ impl SyncUi {
         self.content_completion.set(f.content.completion);
         self.content_stats.set(f.content.stats);
         self.update_secret_hint();
+        self.check_link_landed();
     }
 
     fn update_name_line(&self) {

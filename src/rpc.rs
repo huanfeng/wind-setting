@@ -2455,6 +2455,8 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
                         v["group_name"] = json!("");
                     }
                     v["needs_identity"] = json!(true);
+                    // 桌面号由主机名派生：同号多半是这台重装，默认恢复。
+                    v["same_id_default"] = json!("restore");
                     v["last_ok"] = json!(null);
                     v["conflicts"] = json!(0);
                     v["conflict_paths"] = json!([]);

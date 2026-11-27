@@ -53,6 +53,9 @@ pub(crate) struct StatusView {
     pub group_name: String,
     /// 需要用户确认本机身份（首次加入远端后）。
     pub needs_identity: bool,
+    /// 名册里有与本机同号的设备时默认「作为新设备」（core `same_id_default`：型号或随机码派生的号，
+    /// 同号多半是另一台）；为假（`restore`，由主机名或自起的名字派生）才默认恢复。
+    pub same_id_new_device: bool,
     /// 已移除（不在名册里）但远端仍有学习数据的设备号；旧版 core 没有这个字段。
     pub removed_with_data: Vec<String>,
     /// 远端空间占用的缓存；从未统计过（或旧版 core）为 None。
@@ -304,6 +307,7 @@ impl StatusView {
             group: s("group"),
             group_name: s("group_name"),
             needs_identity: b("needs_identity"),
+            same_id_new_device: v.get("same_id_default").and_then(Value::as_str) != Some("restore"),
             removed_with_data: v
                 .get("removed_with_data")
                 .and_then(Value::as_array)
@@ -691,12 +695,22 @@ pub(crate) fn inspect_link_steps(
     )])
 }
 
-/// `inspect_link` 回执 → 确认页的各行 `(名称, 值)`。不含密码与密钥（回执里本就没有）。
-pub(crate) fn link_preview_rows(v: &Value) -> Vec<(String, String)> {
-    let f = Form::from_settings(&json!({
+/// `inspect_link` 回执里的存储设置（不含机密）：导入结果未知时据它判断本机是否已换过去。
+pub(crate) fn link_target(v: &Value) -> Form {
+    Form::from_settings(&json!({
         "backend": v.get("backend").cloned().unwrap_or(Value::Null),
         "skip_cert_verify": v.get("skip_cert_verify").cloned().unwrap_or(Value::Null),
-    }));
+    }))
+}
+
+/// 已保存的存储就是配置文本里的那个（导入已落地）。
+pub(crate) fn storage_is(saved: &Form, target: &Form) -> bool {
+    !saved.backend_blank() && !backend_location_changed(saved, target)
+}
+
+/// `inspect_link` 回执 → 确认页的各行 `(名称, 值)`。不含密码与密钥（回执里本就没有）。
+pub(crate) fn link_preview_rows(v: &Value) -> Vec<(String, String)> {
+    let f = link_target(v);
     let row = |k: &str, v: &str| (k.to_string(), v.to_string());
     let mut rows = if f.s3 {
         let mut bucket = f.s3_bucket.clone();
@@ -1301,20 +1315,32 @@ pub(crate) fn platform_class(p: &str) -> PlatformClass {
 pub(crate) fn identity_options(
     my_id: &str,
     devs: &[DeviceView],
+    same_id_new_device: bool,
 ) -> (Vec<IdentityChoice>, IdentityChoice) {
-    identity_options_for(platform_class(std::env::consts::OS), my_id, devs)
+    identity_options_for(
+        platform_class(std::env::consts::OS),
+        my_id,
+        devs,
+        same_id_new_device,
+    )
 }
 
-/// 远端已有本机设备号（同一台重装）→ 恢复或另作新设备，默认恢复；
+/// 远端已有本机设备号 → 恢复或另作新设备，默认按 `same_id_new_device`（见 [`StatusView`]）；
 /// 否则列出同类设备可恢复、各组可加入、或新建组，默认新建组。
 pub(crate) fn identity_options_for(
     class: PlatformClass,
     my_id: &str,
     devs: &[DeviceView],
+    same_id_new_device: bool,
 ) -> (Vec<IdentityChoice>, IdentityChoice) {
     if devs.iter().any(|d| d.readable && d.id == my_id) {
         let restore = IdentityChoice::Restore(my_id.to_string());
-        return (vec![restore.clone(), IdentityChoice::NewDevice], restore);
+        let default = if same_id_new_device {
+            IdentityChoice::NewDevice
+        } else {
+            restore.clone()
+        };
+        return (vec![restore, IdentityChoice::NewDevice], default);
     }
     let mut same: Vec<DeviceView> = devs
         .iter()

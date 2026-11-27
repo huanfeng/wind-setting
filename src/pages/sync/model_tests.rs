@@ -445,7 +445,7 @@ fn identity_options_restore_self_when_remote_has_my_id() {
         dev_in("me", "g1", "", "windows", 5),
         dev_in("o", "g2", "", "windows", 9),
     ];
-    let (opts, def) = identity_options_for(PlatformClass::Desktop, "me", &devs);
+    let (opts, def) = identity_options_for(PlatformClass::Desktop, "me", &devs, false);
     assert_eq!(
         opts,
         [
@@ -466,7 +466,7 @@ fn identity_options_otherwise_list_same_class_only() {
         dev_in("ph", "g3", "", "android", 99),
         unreadable,
     ];
-    let (opts, def) = identity_options_for(PlatformClass::Desktop, "mine", &devs);
+    let (opts, def) = identity_options_for(PlatformClass::Desktop, "mine", &devs, false);
     assert_eq!(
         opts,
         [
@@ -479,7 +479,7 @@ fn identity_options_otherwise_list_same_class_only() {
         "不列手机与不可读设备；按最近活跃"
     );
     assert_eq!(def, IdentityChoice::NewGroup);
-    let (m, _) = identity_options_for(PlatformClass::Mobile, "mine", &devs);
+    let (m, _) = identity_options_for(PlatformClass::Mobile, "mine", &devs, false);
     assert_eq!(
         m,
         [
@@ -488,7 +488,7 @@ fn identity_options_otherwise_list_same_class_only() {
             IdentityChoice::NewGroup
         ]
     );
-    let (empty, d) = identity_options_for(PlatformClass::Desktop, "mine", &[]);
+    let (empty, d) = identity_options_for(PlatformClass::Desktop, "mine", &[], false);
     assert_eq!(empty, [IdentityChoice::NewGroup]);
     assert_eq!(d, IdentityChoice::NewGroup);
 }
@@ -498,7 +498,7 @@ fn identity_options_skip_empty_group_and_unreadable_self() {
     let mut me = dev_in("me", "g1", "", "windows", 5);
     me.readable = false;
     let devs = vec![me, dev_in("w", "", "", "windows", 9)];
-    let (opts, def) = identity_options_for(PlatformClass::Desktop, "me", &devs);
+    let (opts, def) = identity_options_for(PlatformClass::Desktop, "me", &devs, false);
     assert_eq!(
         opts,
         [
@@ -1289,4 +1289,56 @@ fn link_errors_shown_verbatim_others_labelled() {
         link_error_text("认证失败：401"),
         "导入配置文本失败：认证失败：401"
     );
+}
+
+#[test]
+fn same_id_default_decides_restore_or_new_device() {
+    let devs = vec![dev_in("pixel-8", "g1", "", "android", 5)];
+    let (opts, def) = identity_options_for(PlatformClass::Mobile, "pixel-8", &devs, true);
+    assert_eq!(
+        opts,
+        [
+            IdentityChoice::Restore("pixel-8".into()),
+            IdentityChoice::NewDevice
+        ],
+        "恢复仍列出，供主动选"
+    );
+    assert_eq!(
+        def,
+        IdentityChoice::NewDevice,
+        "同型号另一台：默认作为新设备"
+    );
+    let (_, def) = identity_options_for(PlatformClass::Mobile, "pixel-8", &devs, false);
+    assert_eq!(def, IdentityChoice::Restore("pixel-8".into()));
+    assert_eq!(
+        identity_commands(&IdentityChoice::NewDevice),
+        vec![("confirm_identity", json!({}))]
+    );
+}
+
+#[test]
+fn status_reads_same_id_default() {
+    let p = |v: Value| StatusView::parse(&v).same_id_new_device;
+    assert!(!p(json!({ "same_id_default": "restore" })));
+    assert!(p(json!({ "same_id_default": "new_device" })));
+    assert!(p(json!({})), "缺字段按新设备，宁可多一台也不顶替");
+}
+
+#[test]
+fn link_target_matches_saved_storage() {
+    let target = link_target(&json!({
+        "backend": { "type": "webdav", "url": "https://dav.example.com/dav/", "user": "me" }
+    }));
+    let saved = Form {
+        wd_url: "https://dav.example.com/dav/".into(),
+        wd_user: "me".into(),
+        ..Form::default()
+    };
+    assert!(storage_is(&saved, &target));
+    assert!(!storage_is(&Form::default(), &target), "还没存储设置");
+    let other = Form {
+        wd_url: "https://old.example.com/".into(),
+        ..saved
+    };
+    assert!(!storage_is(&other, &target));
 }

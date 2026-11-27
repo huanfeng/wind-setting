@@ -183,7 +183,7 @@ fn identity_view_when_my_id_exists() {
         dev_in("me", "g1", "家里", "windows", local_ts(25, 9)),
         dev_in("o", "g2", "", "windows", 9),
     ];
-    let (opts, def) = identity_options_for(PlatformClass::Desktop, "me", &devs);
+    let (opts, def) = identity_options_for(PlatformClass::Desktop, "me", &devs, false);
     let v = identity_view(&opts, &def, "me", &devs, today());
     assert_eq!(v.mine, "恢复为 me（上次活跃：今天 09:30）");
     assert_eq!(v.default_mode, 0);
@@ -201,7 +201,7 @@ fn identity_view_lists_devices_and_groups_otherwise() {
         dev_in("w2", "g1", "家里", "linux", local_ts(25, 9)),
         dev_in("w3", "g2", "", "windows", local_ts(20, 9)),
     ];
-    let (opts, def) = identity_options_for(PlatformClass::Desktop, "mine", &devs);
+    let (opts, def) = identity_options_for(PlatformClass::Desktop, "mine", &devs, false);
     let v = identity_view(&opts, &def, "mine", &devs, today());
     assert_eq!(v.mine, "");
     assert_eq!(v.default_mode, 2, "默认新建独立组");
@@ -229,7 +229,7 @@ fn identity_view_lists_devices_and_groups_otherwise() {
 
 #[test]
 fn identity_view_with_empty_roster_only_offers_new_group() {
-    let (opts, def) = identity_options_for(PlatformClass::Desktop, "mine", &[]);
+    let (opts, def) = identity_options_for(PlatformClass::Desktop, "mine", &[], false);
     let v = identity_view(&opts, &def, "mine", &[], today());
     assert!(v.devices.is_empty() && v.groups.is_empty());
     assert_eq!(
@@ -483,7 +483,7 @@ fn identity_view_takes_default_from_options() {
         dev_in("w1", "g1", "家里", "windows", 5),
         dev_in("w2", "g2", "", "windows", 9),
     ];
-    let (opts, _) = identity_options_for(PlatformClass::Desktop, "mine", &devs);
+    let (opts, _) = identity_options_for(PlatformClass::Desktop, "mine", &devs, false);
     let v = identity_view(
         &opts,
         &IdentityChoice::Join("g1".into()),
@@ -504,20 +504,25 @@ fn identity_view_takes_default_from_options() {
 
 #[test]
 fn devices_reply_builds_options_with_default() {
-    let ui = SyncUi::new();
-    ui.device.set("desktop-7f3k".into());
-    ui.open_identity_dialog();
-    assert!(ui.identity_dialog.get() && !ui.id_loaded.get());
-    ui.on_wizard(
-        WizOp::Devices,
+    let roster = || {
         Ok(vec![json!({ "devices": [
             { "id": "desktop-7f3k", "name": "台式机", "platform": "windows", "last_seen": 1,
-              "readable": true, "group": "g", "group_name": "家里" }
-        ] })]),
-    );
-    assert!(ui.id_loaded.get());
-    assert!(ui.id_view.get().mine.starts_with("恢复为 desktop-7f3k"));
-    assert_eq!(ui.id_mode.get(), 0);
+              "readable": true, "is_self": false, "group": "g", "group_name": "家里" }
+        ] })])
+    };
+    for (default, mode) in [("restore", 0), ("new_device", 1)] {
+        let ui = SyncUi::new();
+        ui.apply_status(&json!({
+            "installed": true, "joined": true, "needs_identity": true,
+            "device": "desktop-7f3k", "same_id_default": default
+        }));
+        ui.open_identity_dialog();
+        assert!(ui.identity_dialog.get() && !ui.id_loaded.get());
+        ui.on_wizard(WizOp::Devices, roster());
+        assert!(ui.id_loaded.get());
+        assert!(ui.id_view.get().mine.starts_with("恢复为 desktop-7f3k"));
+        assert_eq!(ui.id_mode.get(), mode, "same_id_default = {default}");
+    }
 }
 
 #[test]
@@ -816,4 +821,72 @@ fn switching_back_to_manual_forgets_link_input() {
     assert!(!ui.link_need_pass.get(), "换一段文本重新来");
     ui.open_wizard();
     assert!(!ui.link_mode.get(), "「开始配置…」照旧从手动填写开始");
+}
+
+fn unknown_after_confirm(configured: bool) -> SyncUi {
+    let ui = at_confirm(configured);
+    ui.on_wizard(
+        WizOp::ImportLink,
+        Err((0, "导入仍在进行，结果未知，请稍后刷新同步状态".into())),
+    );
+    assert!(ui.link_unknown.get());
+    ui
+}
+
+fn imported_storage() -> Form {
+    Form {
+        enabled: true,
+        wd_url: "https://dav.example.com/dav/".into(),
+        wd_user: "me".into(),
+        ..Form::default()
+    }
+}
+
+#[test]
+fn back_is_refused_while_result_unknown() {
+    let ui = unknown_after_confirm(false);
+    ui.link_back_clicked();
+    assert!(
+        !ui.link_rows.get().is_empty(),
+        "结果未知时不回粘贴页，免得二次导入"
+    );
+}
+
+#[test]
+fn unknown_import_advances_to_identity_once_landed() {
+    let ui = unknown_after_confirm(false);
+    // 还在导入：状态没变，保持提示。
+    ui.apply_status(&json!({ "installed": true, "joined": false }));
+    assert!(ui.link_unknown.get());
+    assert_eq!(ui.wiz_step.get(), WizStep::Storage);
+    ui.apply_form(&imported_storage());
+    ui.apply_status(&json!({ "installed": true, "joined": true, "needs_identity": true }));
+    assert_eq!(ui.wiz_step.get(), WizStep::Identity);
+    assert!(!ui.link_unknown.get() && !ui.link_mode.get());
+}
+
+#[test]
+fn unknown_import_on_configured_device_waits_for_new_storage() {
+    let ui = unknown_after_confirm(true);
+    ui.apply_form(&Form {
+        wd_url: "https://old.example.com/".into(),
+        wd_user: "me".into(),
+        ..Form::default()
+    });
+    ui.apply_status(&json!({ "installed": true, "joined": true }));
+    assert!(ui.link_unknown.get(), "已配置但还是旧存储：仍在导入");
+    ui.apply_form(&imported_storage());
+    assert_eq!(ui.wiz_step.get(), WizStep::Done, "同一套身份，不用再确认");
+}
+
+#[test]
+fn landed_step_rules() {
+    let t = imported_storage();
+    assert_eq!(
+        link_landed_step(&t, &t, true, true),
+        Some(WizStep::Identity)
+    );
+    assert_eq!(link_landed_step(&t, &t, true, false), Some(WizStep::Done));
+    assert_eq!(link_landed_step(&t, &t, false, false), None);
+    assert_eq!(link_landed_step(&Form::default(), &t, true, true), None);
 }
