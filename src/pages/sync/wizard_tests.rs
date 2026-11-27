@@ -609,12 +609,50 @@ fn link_wizard(configured: bool) -> SyncUi {
     ui
 }
 
+fn inspected() -> Result<Vec<Value>, (usize, String)> {
+    Ok(vec![json!({
+        "encrypted": true,
+        "backend": { "type": "webdav", "url": "https://dav.example.com/dav/", "user": "me" },
+        "skip_cert_verify": false
+    })])
+}
+
+/// 粘贴并解析通过，停在确认页。
+fn at_confirm(configured: bool) -> SyncUi {
+    let ui = link_wizard(configured);
+    ui.link_text.set(ENC_LINK.into());
+    ui.link_pass.set("12345678".into());
+    ui.on_wizard(WizOp::InspectLink, inspected());
+    ui
+}
+
+#[test]
+fn inspect_shows_storage_for_confirmation() {
+    let ui = at_confirm(false);
+    assert_eq!(ui.wiz_step.get(), WizStep::Storage);
+    let rows = ui.link_rows.get();
+    assert!(rows.contains(&(
+        "地址".to_string(),
+        "https://dav.example.com/dav/".to_string()
+    )));
+    assert!(rows.contains(&("用户名".to_string(), "me".to_string())));
+    assert_eq!(ui.link_text.get(), ENC_LINK, "确认前不清，导入要用");
+}
+
+#[test]
+fn inspect_failure_stays_on_paste() {
+    let ui = link_wizard(false);
+    ui.link_text.set(ENC_LINK.into());
+    ui.link_pass.set("bad-pass".into());
+    ui.on_wizard(WizOp::InspectLink, Err((0, "口令不对".into())));
+    assert!(ui.link_rows.get().is_empty());
+    assert_eq!(ui.wiz_err.get(), "口令不对");
+    assert_eq!(ui.link_text.get(), ENC_LINK, "失败不清，免得重贴");
+}
+
 #[test]
 fn link_import_goes_to_identity_and_clears_inputs() {
-    let ui = link_wizard(false);
-    assert!(ui.link_mode.get() && ui.wiz_step.get() == WizStep::Storage);
-    ui.link_text.set(ENC_LINK.into());
-    ui.link_pass.set("pw".into());
+    let ui = at_confirm(false);
     ui.on_wizard(
         WizOp::ImportLink,
         Ok(vec![
@@ -627,12 +665,12 @@ fn link_import_goes_to_identity_and_clears_inputs() {
         (ui.link_text.get(), ui.link_pass.get()),
         (String::new(), String::new())
     );
-    assert!(!ui.link_mode.get());
+    assert!(!ui.link_mode.get() && ui.link_rows.get().is_empty());
 }
 
 #[test]
 fn link_import_without_identity_finishes() {
-    let ui = link_wizard(false);
+    let ui = at_confirm(false);
     ui.on_wizard(
         WizOp::ImportLink,
         Ok(vec![
@@ -645,14 +683,36 @@ fn link_import_without_identity_finishes() {
 }
 
 #[test]
-fn link_import_failure_stays_with_text_kept() {
-    let ui = link_wizard(false);
-    ui.link_text.set(ENC_LINK.into());
-    ui.link_pass.set("bad".into());
-    ui.on_wizard(WizOp::ImportLink, Err((0, "口令不对".into())));
+fn link_import_failure_stays_on_confirm_with_text_kept() {
+    let ui = at_confirm(false);
+    ui.on_wizard(WizOp::ImportLink, Err((0, "认证失败：401".into())));
     assert_eq!(ui.wiz_step.get(), WizStep::Storage);
-    assert_eq!(ui.wiz_err.get(), "口令不对");
-    assert_eq!(ui.link_text.get(), ENC_LINK, "失败不清，免得重贴");
+    assert_eq!(ui.wiz_err.get(), "导入配置文本失败：认证失败：401");
+    assert!(!ui.link_rows.get().is_empty());
+    assert_eq!(ui.link_text.get(), ENC_LINK);
+}
+
+#[test]
+fn link_import_timeout_is_unknown_not_error() {
+    let ui = at_confirm(false);
+    ui.link_importing.set(true);
+    ui.on_wizard(
+        WizOp::ImportLink,
+        Err((0, "导入仍在进行，结果未知，请稍后刷新同步状态".into())),
+    );
+    assert!(ui.link_unknown.get());
+    assert_eq!(ui.wiz_err.get(), "", "不当失败");
+    assert!(!ui.link_importing.get(), "结束了，向导可以关");
+    ui.close_wizard();
+    assert!(!ui.wizard.get());
+}
+
+#[test]
+fn wizard_cannot_close_while_importing() {
+    let ui = at_confirm(false);
+    ui.link_importing.set(true);
+    ui.close_wizard();
+    assert!(ui.wizard.get());
 }
 
 #[test]
@@ -663,29 +723,37 @@ fn link_import_checks_before_sending() {
     ui.link_text.set(ENC_LINK.into());
     ui.wizard_next();
     assert_eq!(ui.wiz_err.get(), "这段配置文本设了口令，请输入口令");
-    assert!(!ui.busy.get());
+    assert!(!ui.busy.get() && ui.link_rows.get().is_empty());
 }
 
 #[test]
 fn configured_device_must_ack_replacement() {
-    let ui = link_wizard(true);
-    ui.link_text.set("windinput-sync#eyJ2IjoxfQ".into());
+    let ui = at_confirm(true);
     ui.wizard_next();
     assert!(ui.wiz_err.get().contains("将替换当前存储与同步密钥"));
     ui.link_ack.set(true);
     ui.wizard_next();
     assert_eq!(ui.wiz_err.get(), "", "勾了就放行（单测无通道，不真发）");
+    assert!(!ui.link_importing.get(), "没发出去不算在途");
+}
+
+#[test]
+fn back_from_confirm_keeps_text_and_drops_ack() {
+    let ui = at_confirm(true);
+    ui.link_ack.set(true);
+    ui.link_back();
+    assert!(ui.link_rows.get().is_empty() && !ui.link_ack.get());
+    assert_eq!(ui.link_text.get(), ENC_LINK);
 }
 
 #[test]
 fn switching_back_to_manual_forgets_link_input() {
-    let ui = link_wizard(true);
-    ui.link_text.set(ENC_LINK.into());
+    let ui = at_confirm(true);
     ui.link_ack.set(true);
     ui.set_link_mode(false);
     assert!(!ui.link_mode.get());
     assert_eq!(ui.link_text.get(), "");
-    assert!(!ui.link_ack.get());
+    assert!(!ui.link_ack.get() && ui.link_rows.get().is_empty());
     ui.open_wizard();
     assert!(!ui.link_mode.get(), "「开始配置…」照旧从手动填写开始");
 }

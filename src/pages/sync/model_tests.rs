@@ -1195,9 +1195,17 @@ fn link_errors_say_config_text() {
 
 #[test]
 fn export_link_outcome_needs_link() {
-    let o = outcome("export_link", &Ok(json!({ "link": "windinput-sync#x" })));
+    let o = outcome(
+        "export_link",
+        &Ok(json!({ "link": "windinput-sync#e1.x", "encrypted": true })),
+    );
     assert!(o.ok);
-    assert_eq!(o.toast, "已复制配置文本");
+    assert_eq!(o.toast, "已复制配置文本（已加口令）");
+    let o = outcome(
+        "export_link",
+        &Ok(json!({ "link": "windinput-sync#x", "encrypted": false })),
+    );
+    assert_eq!(o.toast, "已复制配置文本（未加口令，别发到公开场合）");
     let o = outcome("export_link", &Ok(json!({})));
     assert!(!o.ok);
     assert_eq!(o.toast, "同步进程没有返回配置文本");
@@ -1205,6 +1213,79 @@ fn export_link_outcome_needs_link() {
     assert_eq!(o.toast, "导出配置文本失败：尚未保存存储凭据");
     assert_eq!(
         export_link_cmd(""),
-        ("export_link", json!({ "passphrase": "" }))
+        Ok(("export_link", json!({ "passphrase": "" })))
     );
+}
+
+#[test]
+fn export_passphrase_needs_eight_chars_unless_blank() {
+    assert!(export_link_cmd("   ").is_ok(), "全空白同不加口令");
+    assert_eq!(
+        export_link_cmd(" 1234567 "),
+        Err("口令至少 8 个字符，或留空不加密".to_string()),
+        "同 core：去掉首尾空白后计数"
+    );
+    assert!(
+        export_link_cmd("一二三四五六七八").is_ok(),
+        "按字符而非字节计"
+    );
+}
+
+#[test]
+fn inspect_link_steps_share_import_checks() {
+    assert_eq!(inspect_link_steps("", ""), Err("请粘贴配置文本"));
+    assert_eq!(
+        inspect_link_steps("windinput-sync#e1.x", ""),
+        Err("这段配置文本设了口令，请输入口令")
+    );
+    let steps = inspect_link_steps("windinput-sync#e1.x", "12345678").unwrap();
+    assert_eq!(
+        steps,
+        vec![(
+            "sync.command",
+            json!({ "op": "inspect_link", "args": { "link": "windinput-sync#e1.x", "passphrase": "12345678" } })
+        )]
+    );
+}
+
+#[test]
+fn link_preview_shows_location_account_and_cert() {
+    let rows = link_preview_rows(&json!({
+        "encrypted": true,
+        "backend": { "type": "webdav", "url": "https://dav.example.com/dav/", "user": "me" },
+        "skip_cert_verify": true
+    }));
+    let row = |k: &str, v: &str| (k.to_string(), v.to_string());
+    assert_eq!(
+        rows,
+        vec![
+            row("存储类型", "WebDAV"),
+            row("地址", "https://dav.example.com/dav/"),
+            row("用户名", "me"),
+            row("证书验证", "跳过（自签名证书的自建服务）"),
+        ]
+    );
+    let rows = link_preview_rows(&json!({
+        "backend": { "type": "s3", "endpoint": "https://s3.example.com", "region": "auto",
+                     "bucket": "b", "prefix": "windinput/", "access_key_id": "AK", "path_style": false }
+    }));
+    assert_eq!(
+        rows,
+        vec![
+            row("存储类型", "S3 兼容存储"),
+            row("Endpoint", "https://s3.example.com"),
+            row("Bucket", "b/windinput/"),
+            row("Access Key ID", "AK"),
+            row("证书验证", "正常验证"),
+        ]
+    );
+}
+
+#[test]
+fn import_timeout_is_unknown_not_failure() {
+    assert!(link_result_unknown(
+        "导入仍在进行，结果未知，请稍后刷新同步状态"
+    ));
+    assert!(link_result_unknown("core 无响应(超过 200s)"));
+    assert!(!link_result_unknown("口令不对"));
 }

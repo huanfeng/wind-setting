@@ -877,7 +877,7 @@ fn exported_link_is_copied_only_while_dialog_open() {
     let ui = SyncUi::new();
     let reply = || SyncMsg::Command {
         op: "export_link".into(),
-        result: Ok(json!({ "link": "windinput-sync#x" })),
+        result: Ok(json!({ "link": "windinput-sync#x", "encrypted": false })),
     };
     let res = windui::testing::run_with_ctx_in(&mut tree, root, |ctx| ui.on_msg(ctx, reply()));
     assert_eq!(*clip.borrow(), "", "框已关，凭据不进剪贴板");
@@ -885,7 +885,10 @@ fn exported_link_is_copied_only_while_dialog_open() {
     ui.export_dialog.set(true);
     let res = windui::testing::run_with_ctx_in(&mut tree, root, |ctx| ui.on_msg(ctx, reply()));
     assert_eq!(*clip.borrow(), "windinput-sync#x");
-    assert_eq!(res.toast.map(|t| t.text).as_deref(), Some("已复制配置文本"));
+    assert_eq!(
+        res.toast.map(|t| t.text).as_deref(),
+        Some("已复制配置文本（未加口令，别发到公开场合）")
+    );
 }
 
 #[test]
@@ -913,4 +916,16 @@ fn self_card_name_follows_status_then_settings() {
         "书房",
         "设置为空时显示同步进程取的默认名"
     );
+}
+
+#[test]
+fn short_export_passphrase_is_refused_without_sending() {
+    let ui = SyncUi::new();
+    ui.export_dialog.set(true);
+    ui.export_pass.set("short".into());
+    ui.export_link();
+    assert_eq!(ui.export_err.get(), "口令至少 8 个字符，或留空不加密");
+    assert!(!ui.busy.get());
+    ui.close_export();
+    assert_eq!(ui.export_err.get(), "");
 }

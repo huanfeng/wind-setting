@@ -658,13 +658,22 @@ pub(crate) fn link_needs_passphrase(text: &str) -> bool {
     compact.contains(LINK_ENC_PREFIX)
 }
 
-/// 导出配置文本；口令留空即不加密。
-pub(crate) fn export_link_cmd(passphrase: &str) -> (&'static str, Value) {
-    ("export_link", json!({ "passphrase": passphrase }))
+/// 导出口令的最短字符数（与 core `link::MIN_PASSPHRASE_CHARS` 对齐）。
+pub(crate) const MIN_PASSPHRASE_CHARS: usize = 8;
+
+/// 导出配置文本；口令留空（含全空白）即不加密，非空时至少 8 个字符（同 core，按去掉首尾空白后计）。
+pub(crate) fn export_link_cmd(passphrase: &str) -> Result<(&'static str, Value), String> {
+    let n = passphrase.trim().chars().count();
+    if n > 0 && n < MIN_PASSPHRASE_CHARS {
+        return Err(format!(
+            "口令至少 {MIN_PASSPHRASE_CHARS} 个字符，或留空不加密"
+        ));
+    }
+    Ok(("export_link", json!({ "passphrase": passphrase })))
 }
 
-/// 导入配置文本，之后读一次状态（看是否待确认身份）。原文原样转发，格式整理交给 core。
-pub(crate) fn import_link_steps(link: &str, passphrase: &str) -> Result<Vec<Step>, &'static str> {
+/// `import_link` / `inspect_link` 的参数：口令只在设了口令的文本上带。
+fn link_args(link: &str, passphrase: &str) -> Result<Value, &'static str> {
     if link.trim().is_empty() {
         return Err("请粘贴配置文本");
     }
@@ -675,6 +684,57 @@ pub(crate) fn import_link_steps(link: &str, passphrase: &str) -> Result<Vec<Step
         }
         args["passphrase"] = json!(passphrase);
     }
+    Ok(args)
+}
+
+/// 导入前先解析（不连接），给用户看存储位置再确认。
+pub(crate) fn inspect_link_steps(link: &str, passphrase: &str) -> Result<Vec<Step>, &'static str> {
+    let args = link_args(link, passphrase)?;
+    Ok(vec![(
+        "sync.command",
+        json!({ "op": "inspect_link", "args": args }),
+    )])
+}
+
+/// `inspect_link` 回执 → 确认页的各行 `(名称, 值)`。不含密码与密钥（回执里本就没有）。
+pub(crate) fn link_preview_rows(v: &Value) -> Vec<(String, String)> {
+    let f = Form::from_settings(&json!({
+        "backend": v.get("backend").cloned().unwrap_or(Value::Null),
+        "skip_cert_verify": v.get("skip_cert_verify").cloned().unwrap_or(Value::Null),
+    }));
+    let row = |k: &str, v: &str| (k.to_string(), v.to_string());
+    let mut rows = if f.s3 {
+        let mut bucket = f.s3_bucket.clone();
+        if !f.s3_prefix.is_empty() {
+            bucket = format!("{bucket}/{}", f.s3_prefix.trim_start_matches('/'));
+        }
+        vec![
+            row("存储类型", "S3 兼容存储"),
+            row("Endpoint", &f.s3_endpoint),
+            row("Bucket", &bucket),
+            row("Access Key ID", &f.s3_access_key_id),
+        ]
+    } else {
+        vec![
+            row("存储类型", "WebDAV"),
+            row("地址", &f.wd_url),
+            row("用户名", &f.wd_user),
+        ]
+    };
+    rows.push(row(
+        "证书验证",
+        if f.skip_cert_verify {
+            "跳过（自签名证书的自建服务）"
+        } else {
+            "正常验证"
+        },
+    ));
+    rows
+}
+
+/// 导入配置文本，之后读一次状态（看是否待确认身份）。原文原样转发，格式整理交给 core。
+pub(crate) fn import_link_steps(link: &str, passphrase: &str) -> Result<Vec<Step>, &'static str> {
+    let args = link_args(link, passphrase)?;
     Ok(vec![
         ("sync.command", json!({ "op": "import_link", "args": args })),
         ("sync.status", json!({})),
@@ -706,6 +766,23 @@ pub(crate) fn link_from_reply(v: &Value) -> Option<String> {
         .filter(|k| !k.is_empty())
         .map(String::from)
 }
+
+/// 导入超过 core 的等待时长：同步进程可能还在做，结果要看随后的状态，不当失败处理。
+/// core 回 `IMPORT_UNKNOWN`（「…结果未知…」）；设置端自己等超时时报「core 无响应」。
+pub(crate) fn link_result_unknown(e: &str) -> bool {
+    e.contains("结果未知") || e.contains("core 无响应")
+}
+
+pub(crate) const LINK_UNKNOWN_TEXT: &str =
+    "导入仍在进行，结果未知。稍后点「刷新状态」查看；导入成功时同步页会显示已配置。";
+/// 导入确认页的提示（全部设备）。
+pub(crate) const LINK_TRUST_HINT: &str =
+    "只导入你自己导出的配置文本。导入后本机的词库与设置会上传到这个存储。";
+/// 已配置的设备另加的提示。
+pub(crate) const LINK_REPLACE_HINT: &str =
+    "本机已配置同步：导入将替换当前存储与同步密钥，冲突副本与其他设备的统计不会清理。";
+/// 导入可能要几分钟（连接、核对密钥）。
+pub(crate) const LINK_IMPORTING: &str = "正在导入，可能需要几分钟，请勿关闭…";
 
 /// 配置文本的风险提示（导出处与导入处共用）。
 pub(crate) const LINK_WARN: &str =
@@ -1390,7 +1467,10 @@ pub(crate) fn outcome(op: &str, r: &Result<Value, String>) -> Outcome {
                 "export_link" if link_from_reply(v).is_none() => {
                     "同步进程没有返回配置文本".to_string()
                 }
-                "export_link" => "已复制配置文本".to_string(),
+                "export_link" if v.get("encrypted").and_then(Value::as_bool) == Some(true) => {
+                    "已复制配置文本（已加口令）".to_string()
+                }
+                "export_link" => "已复制配置文本（未加口令，别发到公开场合）".to_string(),
                 "reset_remote" => "远端已重置，将以本机数据为准重新上传".to_string(),
                 "remove_device" => "已移除该设备".to_string(),
                 "purge_devices" => "已清除".to_string(),

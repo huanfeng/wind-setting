@@ -222,7 +222,19 @@ pub const CONNECT_FAILED: &str = "连接 core 失败";
 
 /// 连接核心并完成一次 RPC 调用。
 pub fn call_core(method: &str, params: &Value) -> Result<Value, String> {
-    call_core_within(method, params, timeout_for(method))
+    call_core_within(method, params, timeout_for_call(method, params))
+}
+
+/// 导入配置文本：core 最多等同步进程 180 秒，超时回「结果未知」；客户端要等得比它久，
+/// 否则拿到的是自己的「core 无响应」，读不到 core 那句明确的提示。
+const SYNC_IMPORT_LINK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(200);
+
+fn timeout_for_call(method: &str, params: &Value) -> std::time::Duration {
+    if method == "sync.command" && params.get("op").and_then(Value::as_str) == Some("import_link") {
+        SYNC_IMPORT_LINK_TIMEOUT
+    } else {
+        timeout_for(method)
+    }
 }
 
 /// 同 [`call_core`]，但由调用方给超时。用于建窗前那类「拿不到就先用默认值」的调用：
@@ -402,6 +414,20 @@ mod tests {
         // core 等同步进程连上最多 5 秒、等命令回执最多 30 秒；客户端先超时会把已完成的重置报成失败、丢掉新密钥。
         assert!(timeout_for("sync.command") > std::time::Duration::from_secs(35));
         assert_eq!(timeout_for("sync.status"), CALL_TIMEOUT, "其余 sync.* 不变");
+    }
+
+    #[test]
+    fn import_link_outlasts_core_import_wait() {
+        let import = serde_json::json!({ "op": "import_link", "args": {} });
+        assert!(
+            timeout_for_call("sync.command", &import) > std::time::Duration::from_secs(180),
+            "core 等 180 秒后回「结果未知」"
+        );
+        let other = serde_json::json!({ "op": "export_link" });
+        assert_eq!(
+            timeout_for_call("sync.command", &other),
+            timeout_for("sync.command")
+        );
     }
 
     /// ★★ 超限的请求要在**写出任何字节之前**被拒。
@@ -1698,15 +1724,20 @@ fn mock_error(method: &str, params: &Value) -> Option<String> {
                 {
                     Some("同步密钥不对".to_string())
                 }
-                // 配置文本：`bad` 打头的不完整，口令 `wrong` 不对。
-                Some("import_link")
+                // 配置文本：`bad` 打头的不完整，口令 `wrong` 不对，口令 `slow` 导入超时。
+                Some("import_link") if params["args"]["passphrase"].as_str() == Some("slow") => {
+                    Some("导入仍在进行，结果未知，请稍后刷新同步状态".to_string())
+                }
+                Some("import_link" | "inspect_link")
                     if params["args"]["link"]
                         .as_str()
                         .is_some_and(|k| k.trim().starts_with("bad")) =>
                 {
                     Some("链接不完整或已损坏，请重新复制完整的链接".to_string())
                 }
-                Some("import_link") if params["args"]["passphrase"].as_str() == Some("wrong") => {
+                Some("import_link" | "inspect_link")
+                    if params["args"]["passphrase"].as_str() == Some("wrong") =>
+                {
                     Some("口令不对".to_string())
                 }
                 _ => None,
@@ -2448,9 +2479,18 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
         "sync.command" => match params.get("op").and_then(Value::as_str) {
             Some("export_key") => json!({ "key": MOCK_SYNC_KEY }),
             Some("export_link") => {
-                json!({ "link": "windinput-sync#eyJ2IjoxLCJiYWNrZW5kIjp7InR5cGUiOiJ3ZWJkYXYifX0" })
+                let pass = params["args"]["passphrase"].as_str().unwrap_or("").trim();
+                json!({
+                    "link": "windinput-sync#eyJ2IjoxLCJiYWNrZW5kIjp7InR5cGUiOiJ3ZWJkYXYifX0",
+                    "encrypted": !pass.is_empty()
+                })
             }
             Some("import_link") => json!({ "ok": true, "settings": { "enabled": true } }),
+            Some("inspect_link") => json!({
+                "encrypted": params["args"]["passphrase"].is_string(),
+                "backend": { "type": "webdav", "url": "https://dav.example.com/dav/", "user": "me" },
+                "skip_cert_verify": false
+            }),
             // 远端为空时建库回新密钥；已有同步库时报错见 `mock_error`。
             Some("create_key") => json!({ "ok": true, "key": MOCK_SYNC_KEY }),
             Some("reset_remote") => json!({ "ok": true, "key": MOCK_SYNC_RESET_KEY }),

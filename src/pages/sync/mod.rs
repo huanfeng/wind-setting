@@ -31,8 +31,9 @@
 //! | `export_key` | | `{key}` |
 //! | `reset_remote` | `{confirm: true}` | `{ok, key}`（新的同步密钥） |
 //! | `refresh_usage` | | `{queued}`（后台重算空间占用，结果见状态里的 `usage`） |
-//! | `export_link` | `{passphrase}`（空串 = 不加口令） | `{link}`（配置文本） |
-//! | `import_link` | `{link, passphrase?}` | `{ok, settings}`（设置已由 core 写下） |
+//! | `export_link` | `{passphrase}`（空串 = 不加口令，否则至少 8 个字符） | `{link, encrypted}`（配置文本） |
+//! | `inspect_link` | `{link, passphrase?}` | `{encrypted, backend, skip_cert_verify}`（只解析不连接） |
+//! | `import_link` | `{link, passphrase?}` | `{ok, settings}`（设置已由 core 写下；最长等约 3 分钟） |
 
 mod dialogs;
 pub(crate) mod model;
@@ -172,6 +173,8 @@ pub struct SyncUi {
     exported_key: Signal<String>,
     /// 导出配置文本时填的导入口令；关框即清。
     export_pass: Signal<String>,
+    /// 导出区的校验错误（口令太短）。
+    export_err: Signal<String>,
     /// 向导第 1 步改用「从配置文本导入」。
     link_mode: Signal<bool>,
     /// 粘贴的配置文本与口令；提交成功或关向导即清。
@@ -179,6 +182,12 @@ pub struct SyncUi {
     link_pass: Signal<String>,
     /// 已配置的设备导入前勾选的确认项。
     link_ack: Signal<bool>,
+    /// `inspect_link` 解析出的存储摘要；非空即处在导入确认页。
+    link_rows: Signal<Vec<(String, String)>>,
+    /// `import_link` 在途（可能几分钟）：向导不许关。
+    link_importing: Signal<bool>,
+    /// 导入超时、结果未知：不当失败，提示刷新状态。
+    link_unknown: Signal<bool>,
     export_dialog: Signal<bool>,
     reset_dialog: Signal<bool>,
     reset_ack: Signal<bool>,
@@ -331,10 +340,14 @@ impl SyncUi {
             key_pending: signal(false),
             exported_key: s(),
             export_pass: s(),
+            export_err: s(),
             link_mode: signal(false),
             link_text: s(),
             link_pass: s(),
             link_ack: signal(false),
+            link_rows: signal(Vec::new()),
+            link_importing: signal(false),
+            link_unknown: signal(false),
             export_dialog: signal(false),
             reset_dialog: signal(false),
             reset_ack: signal(false),
@@ -946,14 +959,18 @@ impl SyncUi {
         self.export_dialog.set(false);
         self.exported_key.set(String::new());
         self.export_pass.set(String::new());
+        self.export_err.set(String::new());
     }
 
     /// 「复制配置文本」：回执到了再写剪贴板（见 [`Self::on_msg`]）。
     fn export_link(&self) {
-        self.run(
-            "export_link",
-            vec![export_link_cmd(&self.export_pass.get())],
-        );
+        match export_link_cmd(&self.export_pass.get()) {
+            Err(e) => self.export_err.set(e),
+            Ok(cmd) => {
+                self.export_err.set(String::new());
+                self.run("export_link", vec![cmd]);
+            }
+        }
     }
 
     fn open_reset_dialog(&self) {

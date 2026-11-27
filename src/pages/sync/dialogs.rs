@@ -743,7 +743,7 @@ fn link_export_block(ui: &SyncUi) -> Element {
                 .cross(Align::Center)
                 .spacing(10)
                 .child(
-                    Element::text_input(ui.export_pass, "导入口令（留空则不加密）")
+                    Element::text_input(ui.export_pass, "导入口令（至少 8 位，留空则不加密）")
                         .password()
                         .reveal_toggle()
                         .weight(1.0),
@@ -754,6 +754,15 @@ fn link_export_block(ui: &SyncUi) -> Element {
                         .on_click(move |_| u.export_link()),
                 ),
         )
+        .child({
+            let err = ui.export_err;
+            Element::label_signal(err)
+                .font_size(12.5)
+                .fg_role(Role::Danger)
+                .width_match()
+                .max_lines(2)
+                .visible_when(move || !err.get().is_empty())
+        })
         .child(tone(LINK_WARN, Role::Warning))
 }
 
