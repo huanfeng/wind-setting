@@ -455,7 +455,7 @@ pub(super) fn key_box(key: Signal<String>) -> Element {
         )
         .child(btn2("复制").on_click(move |ctx| {
             ctx.clipboard_set(&key.get());
-            ctx.toast_ok("已复制同步密钥");
+            ctx.toast_ok("已复制同步密钥，粘贴后请清空剪贴板");
         }))
 }
 

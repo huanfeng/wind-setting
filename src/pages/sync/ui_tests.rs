@@ -889,7 +889,7 @@ fn exported_link_is_copied_only_while_dialog_open() {
     assert_eq!(*clip.borrow(), "windinput-sync#x");
     assert_eq!(
         res.toast.map(|t| t.text).as_deref(),
-        Some("已复制配置文本（未加口令，别发到公开场合）")
+        Some("已复制配置文本（未加口令），粘贴后请立即清空剪贴板")
     );
 }
 

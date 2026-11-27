@@ -196,6 +196,8 @@ pub struct SyncUi {
     link_importing: Signal<bool>,
     /// 导入超时、结果未知：不当失败，提示刷新状态。
     link_unknown: Signal<bool>,
+    /// 结果未知后点过「刷新状态」且仍未落地：放开「返回修改」，显示最近的错误。
+    link_refreshed: Signal<bool>,
     export_dialog: Signal<bool>,
     reset_dialog: Signal<bool>,
     reset_ack: Signal<bool>,
@@ -360,6 +362,7 @@ impl SyncUi {
             link_reject: s(),
             link_importing: signal(false),
             link_unknown: signal(false),
+            link_refreshed: signal(false),
             export_dialog: signal(false),
             reset_dialog: signal(false),
             reset_ack: signal(false),

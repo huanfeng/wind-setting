@@ -926,3 +926,25 @@ fn second_import_busy_is_shown_as_is() {
     assert_eq!(ui.wiz_err.get(), "正在导入配置文本，请稍后");
     assert!(!ui.link_unknown.get());
 }
+
+#[test]
+fn refreshing_without_landing_allows_going_back() {
+    let ui = unknown_after_confirm(false);
+    // 单测无通道：只记下点过刷新，状态由下面手动送达。
+    ui.refresh_link_status();
+    ui.apply_status(&json!({
+        "installed": true, "joined": false, "phase": "error", "last_error": "认证失败：401"
+    }));
+    assert!(ui.link_unknown.get(), "没落地，提示还在");
+    assert_eq!(
+        ui.error.get(),
+        "认证失败：401",
+        "确认页显示状态里的最近错误"
+    );
+    ui.link_back_clicked();
+    assert!(
+        ui.link_rows.get().is_empty(),
+        "刷新过仍未落地：可以返回修改重试"
+    );
+    assert!(!ui.link_unknown.get() && !ui.link_refreshed.get());
+}

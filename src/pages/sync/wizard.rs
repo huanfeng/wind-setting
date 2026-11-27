@@ -352,9 +352,16 @@ impl SyncUi {
 
     /// 确认页「返回修改」：结果未知时不许（免得二次导入）。
     fn link_back_clicked(&self) {
-        if !self.link_unknown.get() {
+        if !self.link_unknown.get() || self.link_refreshed.get() {
             self.link_back();
         }
+    }
+
+    /// 结果未知时的「刷新状态」：落地了 [`Self::check_link_landed`] 会接着走；没落地（还在导入或已失败）
+    /// 就放开「返回修改」，core 若仍在导入会回「正在导入」。
+    fn refresh_link_status(&self) {
+        self.link_refreshed.set(true);
+        self.refresh_all();
     }
 
     /// 导入结果未知期间，每次状态或设置刷新后看导入是否已落地，落地了就接着走。
@@ -383,6 +390,7 @@ impl SyncUi {
         self.link_reject.set(String::new());
         self.link_ack.set(false);
         self.link_unknown.set(false);
+        self.link_refreshed.set(false);
         self.wiz_err.set(String::new());
     }
 
@@ -709,6 +717,7 @@ impl SyncUi {
             WizOp::ImportLink if link_result_unknown(e) => {
                 self.wiz_err.set(String::new());
                 self.link_unknown.set(true);
+                self.link_refreshed.set(false);
             }
             // 兜底：经过 inspect 不应再出现，出现就回粘贴页露出口令框。
             WizOp::ImportLink if link_error_needs_passphrase(e) => {
@@ -1153,6 +1162,7 @@ fn link_paste(ui: &SyncUi) -> Element {
 /// 确认页：存储摘要 + 提示；已配置的设备要勾确认项。导入在途时显示进度，结果未知时给「刷新状态」。
 fn link_confirm(ui: &SyncUi) -> Element {
     let (cfg, importing, unknown) = (ui.configured, ui.link_importing, ui.link_unknown);
+    let (refreshed, last_error) = (ui.link_refreshed, ui.error);
     let reject = ui.link_reject;
     let (u_back, u_refresh) = (ui.clone(), ui.clone());
     let rows = Element::switcher(ui.link_rows, |rows: Vec<(String, String)>| {
@@ -1206,13 +1216,27 @@ fn link_confirm(ui: &SyncUi) -> Element {
                 .cross(Align::Center)
                 .spacing(8)
                 .child(tone(LINK_UNKNOWN_TEXT, Role::Warning).weight(1.0))
-                .child(btn2("刷新状态").on_click(move |_| u_refresh.refresh_all()))
+                .child(btn2("刷新状态").on_click(move |_| u_refresh.refresh_link_status()))
                 .visible_when(move || unknown.get()),
+        )
+        .child(
+            muted("还没换到这个存储：导入可能仍在进行，也可能已失败。可以「返回修改」重试。")
+                .visible_when(move || unknown.get() && refreshed.get()),
+        )
+        .child(
+            Element::label_signal(last_error.map(|e| format!("最近的同步错误：{e}")))
+                .font_size(12.5)
+                .fg_role(Role::Danger)
+                .width_match()
+                .max_lines(4)
+                .visible_when(move || {
+                    unknown.get() && refreshed.get() && !last_error.get().is_empty()
+                }),
         )
         .child(
             Element::link("返回修改")
                 .font_size(12.5)
-                .enabled_when(move || !unknown.get())
+                .enabled_when(move || !unknown.get() || refreshed.get())
                 .on_click(move |_| u_back.link_back_clicked())
                 .visible_when(move || !importing.get()),
         )

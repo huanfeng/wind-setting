@@ -1530,9 +1530,9 @@ pub(crate) fn outcome(op: &str, r: &Result<Value, String>) -> Outcome {
                     "同步进程没有返回配置文本".to_string()
                 }
                 "export_link" if v.get("encrypted").and_then(Value::as_bool) == Some(true) => {
-                    "已复制配置文本（已加口令）".to_string()
+                    "已复制配置文本（已加口令），粘贴后请清空剪贴板".to_string()
                 }
-                "export_link" => "已复制配置文本（未加口令，别发到公开场合）".to_string(),
+                "export_link" => "已复制配置文本（未加口令），粘贴后请立即清空剪贴板".to_string(),
                 "reset_remote" => "远端已重置，将以本机数据为准重新上传".to_string(),
                 "remove_device" => "已移除该设备".to_string(),
                 "purge_devices" => "已清除".to_string(),

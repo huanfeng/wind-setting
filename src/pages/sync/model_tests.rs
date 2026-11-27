@@ -1155,12 +1155,15 @@ fn export_link_outcome_needs_link() {
         &Ok(json!({ "link": "windinput-sync#e1.x", "encrypted": true })),
     );
     assert!(o.ok);
-    assert_eq!(o.toast, "已复制配置文本（已加口令）");
+    assert_eq!(o.toast, "已复制配置文本（已加口令），粘贴后请清空剪贴板");
     let o = outcome(
         "export_link",
         &Ok(json!({ "link": "windinput-sync#x", "encrypted": false })),
     );
-    assert_eq!(o.toast, "已复制配置文本（未加口令，别发到公开场合）");
+    assert_eq!(
+        o.toast,
+        "已复制配置文本（未加口令），粘贴后请立即清空剪贴板"
+    );
     let o = outcome("export_link", &Ok(json!({})));
     assert!(!o.ok);
     assert_eq!(o.toast, "同步进程没有返回配置文本");
