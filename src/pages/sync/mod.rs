@@ -32,7 +32,7 @@
 //! | `reset_remote` | `{confirm: true}` | `{ok, key}`（新的同步密钥） |
 //! | `refresh_usage` | | `{queued}`（后台重算空间占用，结果见状态里的 `usage`） |
 //! | `export_link` | `{passphrase}`（空串 = 不加口令，否则至少 8 个字符） | `{link, encrypted}`（配置文本） |
-//! | `inspect_link` | `{link, passphrase?}` | `{encrypted, backend, skip_cert_verify}`（只解析不连接） |
+//! | `inspect_link` | `{link, passphrase?}` | `{encrypted, backend, skip_cert_verify}`（只解析不连接）；解析失败回 `{error_code, error}` |
 //! | `import_link` | `{link, passphrase?}` | `{ok, settings}`（设置已由 core 写下；最长等约 3 分钟） |
 
 mod dialogs;
@@ -180,6 +180,8 @@ pub struct SyncUi {
     /// 粘贴的配置文本与口令；提交成功或关向导即清。
     link_text: Signal<String>,
     link_pass: Signal<String>,
+    /// core 说过这段文本设了口令：露出口令框、口令必填。
+    link_need_pass: Signal<bool>,
     /// 已配置的设备导入前勾选的确认项。
     link_ack: Signal<bool>,
     /// `inspect_link` 解析出的存储摘要；非空即处在导入确认页。
@@ -344,6 +346,7 @@ impl SyncUi {
             link_mode: signal(false),
             link_text: s(),
             link_pass: s(),
+            link_need_pass: signal(false),
             link_ack: signal(false),
             link_rows: signal(Vec::new()),
             link_importing: signal(false),

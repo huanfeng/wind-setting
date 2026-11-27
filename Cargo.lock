@@ -3146,6 +3146,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wind-sync-ipc"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "toml 0.8.23",
+]
+
+[[package]]
 name = "wind-transform"
 version = "0.1.0"
 dependencies = [
@@ -3192,6 +3201,7 @@ dependencies = [
  "wind-punct",
  "wind-rpc",
  "wind-softkeyboard",
+ "wind-sync-ipc",
  "wind-transform",
  "wind-wdict",
  "windows 0.62.2",

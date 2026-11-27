@@ -1728,16 +1728,14 @@ fn mock_error(method: &str, params: &Value) -> Option<String> {
                 Some("import_link") if params["args"]["passphrase"].as_str() == Some("slow") => {
                     Some("导入仍在进行，结果未知，请稍后刷新同步状态".to_string())
                 }
-                Some("import_link" | "inspect_link")
+                Some("import_link")
                     if params["args"]["link"]
                         .as_str()
                         .is_some_and(|k| k.trim().starts_with("bad")) =>
                 {
-                    Some("链接不完整或已损坏，请重新复制完整的链接".to_string())
+                    Some("配置文本不完整或已损坏，请重新复制完整内容".to_string())
                 }
-                Some("import_link" | "inspect_link")
-                    if params["args"]["passphrase"].as_str() == Some("wrong") =>
-                {
+                Some("import_link") if params["args"]["passphrase"].as_str() == Some("wrong") => {
                     Some("口令不对".to_string())
                 }
                 _ => None,
@@ -2486,11 +2484,25 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
                 })
             }
             Some("import_link") => json!({ "ok": true, "settings": { "enabled": true } }),
-            Some("inspect_link") => json!({
-                "encrypted": params["args"]["passphrase"].is_string(),
-                "backend": { "type": "webdav", "url": "https://dav.example.com/dav/", "user": "me" },
-                "skip_cert_verify": false
-            }),
+            // 解析失败走正常回执（error_code）：`bad` 打头不完整，含 `#e1.` 而没口令要口令，口令 `wrong` 不对。
+            Some("inspect_link") => {
+                let link = params["args"]["link"].as_str().unwrap_or("").trim();
+                let pass = params["args"]["passphrase"].as_str();
+                let enc = link.contains("#e1.");
+                if link.starts_with("bad") {
+                    json!({ "error_code": "broken", "error": "配置文本不完整或已损坏，请重新复制完整内容" })
+                } else if enc && pass.is_none() {
+                    json!({ "encrypted": true, "error_code": "need_passphrase", "error": "这段配置文本设了口令，请输入口令" })
+                } else if enc && pass == Some("wrong") {
+                    json!({ "encrypted": true, "error_code": "bad_passphrase", "error": "口令不对" })
+                } else {
+                    json!({
+                        "encrypted": enc,
+                        "backend": { "type": "webdav", "url": "https://dav.example.com/dav/", "user": "me" },
+                        "skip_cert_verify": false
+                    })
+                }
+            }
             // 远端为空时建库回新密钥；已有同步库时报错见 `mock_error`。
             Some("create_key") => json!({ "ok": true, "key": MOCK_SYNC_KEY }),
             Some("reset_remote") => json!({ "ok": true, "key": MOCK_SYNC_RESET_KEY }),

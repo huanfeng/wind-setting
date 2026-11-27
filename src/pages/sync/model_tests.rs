@@ -1137,63 +1137,6 @@ fn status_parses_device_name() {
 }
 
 #[test]
-fn passphrase_needed_only_for_e1_text() {
-    assert!(link_needs_passphrase("windinput-sync#e1.abc"));
-    assert!(
-        link_needs_passphrase("我的配置：\n WindInput-Sync#E1.\u{200b}abc"),
-        "与 core 一样宽松：前缀可夹空白、零宽字符，不分大小写"
-    );
-    assert!(link_needs_passphrase("windinput-sync# e1 .abc"));
-    assert!(!link_needs_passphrase("windinput-sync#eyJ2IjoxfQ"));
-    assert!(!link_needs_passphrase(""));
-}
-
-#[test]
-fn import_link_steps_check_text_and_passphrase() {
-    assert_eq!(import_link_steps("  ", ""), Err("请粘贴配置文本"));
-    assert_eq!(
-        import_link_steps("windinput-sync#e1.abc", ""),
-        Err("这段配置文本设了口令，请输入口令")
-    );
-    let steps = import_link_steps("windinput-sync#e1.abc", "pw").unwrap();
-    assert_eq!(steps[0].1["op"], "import_link");
-    assert_eq!(steps[0].1["args"]["passphrase"], "pw");
-    assert_eq!(steps[1].0, "sync.status");
-    // 明文的不带口令（框是藏着的，残留的输入不该发出去）。
-    let steps = import_link_steps("windinput-sync#eyJ2IjoxfQ", "stale").unwrap();
-    assert_eq!(
-        steps[0].1["args"],
-        json!({ "link": "windinput-sync#eyJ2IjoxfQ" })
-    );
-}
-
-#[test]
-fn link_errors_say_config_text() {
-    assert_eq!(
-        link_error_text("链接不完整或已损坏，请重新复制完整的链接"),
-        "配置文本不完整或已损坏，请重新复制完整的配置文本"
-    );
-    assert_eq!(
-        link_error_text("这条链接设了口令，请输入口令"),
-        "这段配置文本设了口令，请输入口令"
-    );
-    assert_eq!(link_error_text("口令不对"), "口令不对");
-    assert_eq!(
-        link_error_text("链接来自更新版本的清风输入法，请先升级本机"),
-        "配置文本来自更新版本的清风输入法，请先升级本机"
-    );
-    assert_eq!(link_error_text("同步密钥不对"), "同步密钥不对");
-    assert_eq!(
-        link_error_text("认证失败：401"),
-        "导入配置文本失败：认证失败：401"
-    );
-    assert_eq!(
-        link_error_text("远端还没有同步库"),
-        "导入配置文本失败：远端还没有同步库"
-    );
-}
-
-#[test]
 fn export_link_outcome_needs_link() {
     let o = outcome(
         "export_link",
@@ -1228,23 +1171,6 @@ fn export_passphrase_needs_eight_chars_unless_blank() {
     assert!(
         export_link_cmd("一二三四五六七八").is_ok(),
         "按字符而非字节计"
-    );
-}
-
-#[test]
-fn inspect_link_steps_share_import_checks() {
-    assert_eq!(inspect_link_steps("", ""), Err("请粘贴配置文本"));
-    assert_eq!(
-        inspect_link_steps("windinput-sync#e1.x", ""),
-        Err("这段配置文本设了口令，请输入口令")
-    );
-    let steps = inspect_link_steps("windinput-sync#e1.x", "12345678").unwrap();
-    assert_eq!(
-        steps,
-        vec![(
-            "sync.command",
-            json!({ "op": "inspect_link", "args": { "link": "windinput-sync#e1.x", "passphrase": "12345678" } })
-        )]
     );
 }
 
@@ -1288,4 +1214,79 @@ fn import_timeout_is_unknown_not_failure() {
     ));
     assert!(link_result_unknown("core 无响应(超过 200s)"));
     assert!(!link_result_unknown("口令不对"));
+}
+
+#[test]
+fn link_steps_send_passphrase_only_once_core_asked() {
+    assert_eq!(import_link_steps("  ", "", false), Err("请粘贴配置文本"));
+    assert_eq!(
+        inspect_link_steps("windinput-sync#e1.x", "", true),
+        Err("这段配置文本设了口令，请输入口令")
+    );
+    let steps = inspect_link_steps("windinput-sync#e1.x", "", false).unwrap();
+    assert_eq!(
+        steps,
+        vec![(
+            "sync.command",
+            json!({ "op": "inspect_link", "args": { "link": "windinput-sync#e1.x" } })
+        )],
+        "第一次不带口令，由 core 判断"
+    );
+    let steps = import_link_steps("windinput-sync#e1.x", "12345678", true).unwrap();
+    assert_eq!(steps[0].1["op"], "import_link");
+    assert_eq!(steps[0].1["args"]["passphrase"], "12345678");
+    assert_eq!(steps[1].0, "sync.status");
+}
+
+#[test]
+fn inspect_reply_is_classified_by_error_code() {
+    let e = |code: &str, text: &str| json!({ "error_code": code, "error": text });
+    assert_eq!(
+        parse_inspect(&e("need_passphrase", "这段配置文本设了口令，请输入口令")),
+        LinkInspect::NeedPassphrase("这段配置文本设了口令，请输入口令".into())
+    );
+    assert_eq!(
+        parse_inspect(&e("bad_passphrase", "口令不对")),
+        LinkInspect::NeedPassphrase("口令不对".into())
+    );
+    assert_eq!(
+        parse_inspect(&e(
+            "too_new",
+            "配置文本来自更新版本的清风输入法，请先升级本机"
+        )),
+        LinkInspect::Invalid("配置文本来自更新版本的清风输入法，请先升级本机".into())
+    );
+    assert_eq!(
+        parse_inspect(&json!({ "error_code": "broken" })),
+        LinkInspect::Invalid("配置文本不完整或已损坏，请重新复制完整内容".into()),
+        "没带文案时用 core 的原文常量"
+    );
+    assert!(matches!(
+        parse_inspect(&json!({ "encrypted": false, "backend": { "type": "webdav" } })),
+        LinkInspect::Preview(_)
+    ));
+}
+
+#[test]
+fn link_errors_shown_verbatim_others_labelled() {
+    for e in [
+        "配置文本不完整或已损坏，请重新复制完整内容",
+        "这段配置文本设了口令，请输入口令",
+        "口令不对",
+        "配置文本来自更新版本的清风输入法，请先升级本机",
+    ] {
+        assert_eq!(link_error_text(e), e);
+    }
+    assert!(link_error_needs_passphrase("口令不对"));
+    assert!(link_error_needs_passphrase(
+        "这段配置文本设了口令，请输入口令"
+    ));
+    assert!(!link_error_needs_passphrase(
+        "配置文本不完整或已损坏，请重新复制完整内容"
+    ));
+    assert_eq!(link_error_text("同步密钥不对"), "同步密钥不对");
+    assert_eq!(
+        link_error_text("认证失败：401"),
+        "导入配置文本失败：认证失败：401"
+    );
 }

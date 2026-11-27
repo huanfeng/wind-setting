@@ -4,6 +4,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use serde_json::{Value, json};
+use wind_sync_ipc::{
+    LINK_ERR_BAD_PASSPHRASE, LINK_ERR_BROKEN, LINK_ERR_NEED_PASSPHRASE, LINK_ERR_TOO_NEW,
+};
 
 // ───────────────────────────── 纯逻辑（可测） ─────────────────────────────
 
@@ -645,19 +648,6 @@ pub(crate) fn display_name(status_name: &str, settings_name: &str) -> String {
 
 // ───────────────────────────── 配置文本 ─────────────────────────────
 
-/// 加了口令的配置文本前缀（小写，比对前先去掉空白）。
-const LINK_ENC_PREFIX: &str = "windinput-sync#e1.";
-
-/// 粘贴的配置文本是否设了口令。与 core 的宽松解析一致：去掉空白与零宽字符、不分大小写，前面可以有别的文字。
-pub(crate) fn link_needs_passphrase(text: &str) -> bool {
-    let compact: String = text
-        .chars()
-        .filter(|c| !c.is_whitespace() && !matches!(c, '\u{200b}'..='\u{200d}' | '\u{feff}'))
-        .collect::<String>()
-        .to_lowercase();
-    compact.contains(LINK_ENC_PREFIX)
-}
-
 /// 导出口令的最短字符数（与 core `link::MIN_PASSPHRASE_CHARS` 对齐）。
 pub(crate) const MIN_PASSPHRASE_CHARS: usize = 8;
 
@@ -672,15 +662,16 @@ pub(crate) fn export_link_cmd(passphrase: &str) -> Result<(&'static str, Value),
     Ok(("export_link", json!({ "passphrase": passphrase })))
 }
 
-/// `import_link` / `inspect_link` 的参数：口令只在设了口令的文本上带。
-fn link_args(link: &str, passphrase: &str) -> Result<Value, &'static str> {
+/// `import_link` / `inspect_link` 的参数。`need_pass` 是 core 说过这段文本设了口令（口令框已露出）：
+/// 这时口令必填并随参数带上；否则不带，由 core 判断要不要。
+fn link_args(link: &str, passphrase: &str, need_pass: bool) -> Result<Value, &'static str> {
     if link.trim().is_empty() {
         return Err("请粘贴配置文本");
     }
     let mut args = json!({ "link": link });
-    if link_needs_passphrase(link) {
+    if need_pass {
         if passphrase.is_empty() {
-            return Err(LINK_NEEDS_PASSPHRASE);
+            return Err(LINK_ERR_NEED_PASSPHRASE);
         }
         args["passphrase"] = json!(passphrase);
     }
@@ -688,8 +679,12 @@ fn link_args(link: &str, passphrase: &str) -> Result<Value, &'static str> {
 }
 
 /// 导入前先解析（不连接），给用户看存储位置再确认。
-pub(crate) fn inspect_link_steps(link: &str, passphrase: &str) -> Result<Vec<Step>, &'static str> {
-    let args = link_args(link, passphrase)?;
+pub(crate) fn inspect_link_steps(
+    link: &str,
+    passphrase: &str,
+    need_pass: bool,
+) -> Result<Vec<Step>, &'static str> {
+    let args = link_args(link, passphrase, need_pass)?;
     Ok(vec![(
         "sync.command",
         json!({ "op": "inspect_link", "args": args }),
@@ -733,30 +728,62 @@ pub(crate) fn link_preview_rows(v: &Value) -> Vec<(String, String)> {
 }
 
 /// 导入配置文本，之后读一次状态（看是否待确认身份）。原文原样转发，格式整理交给 core。
-pub(crate) fn import_link_steps(link: &str, passphrase: &str) -> Result<Vec<Step>, &'static str> {
-    let args = link_args(link, passphrase)?;
+pub(crate) fn import_link_steps(
+    link: &str,
+    passphrase: &str,
+    need_pass: bool,
+) -> Result<Vec<Step>, &'static str> {
+    let args = link_args(link, passphrase, need_pass)?;
     Ok(vec![
         ("sync.command", json!({ "op": "import_link", "args": args })),
         ("sync.status", json!({})),
     ])
 }
 
-const LINK_NEEDS_PASSPHRASE: &str = "这段配置文本设了口令，请输入口令";
+/// `inspect_link` 回执的归类。解析失败走正常回执，带 `error_code`（见 core `wind_sync_ipc`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LinkInspect {
+    /// 解析成功：确认页的各行。
+    Preview(Vec<(String, String)>),
+    /// 设了口令：露出口令框（口令不对也是这一类，要重输）。
+    NeedPassphrase(String),
+    /// 不完整、版本过新等：改了文本才有用。
+    Invalid(String),
+}
 
-/// 导入配置文本的失败文案。core 的解析错误说的是「链接」，界面统一叫「配置文本」，且原样显示不带动作名；
-/// 其余（连接、认证、密钥不对、校验）同加入同步库。
+pub(crate) fn parse_inspect(v: &Value) -> LinkInspect {
+    let text = || {
+        v.get("error")
+            .and_then(Value::as_str)
+            .unwrap_or(LINK_ERR_BROKEN)
+            .to_string()
+    };
+    match v.get("error_code").and_then(Value::as_str) {
+        None => LinkInspect::Preview(link_preview_rows(v)),
+        Some("need_passphrase" | "bad_passphrase") => LinkInspect::NeedPassphrase(text()),
+        Some(_) => LinkInspect::Invalid(text()),
+    }
+}
+
+/// 导入失败的文案：配置文本的解析错误（core 原文，整串比对）原样显示；其余同加入同步库，带上动作名。
 pub(crate) fn link_error_text(e: &str) -> String {
     let e = e.trim();
-    if e == "口令不对" {
-        return "口令不对".to_string();
-    }
-    if e.contains("链接") {
-        if e.contains("口令") {
-            return LINK_NEEDS_PASSPHRASE.to_string();
-        }
-        return e.replace("链接", "配置文本");
+    if [
+        LINK_ERR_BROKEN,
+        LINK_ERR_NEED_PASSPHRASE,
+        LINK_ERR_BAD_PASSPHRASE,
+        LINK_ERR_TOO_NEW,
+    ]
+    .contains(&e)
+    {
+        return e.to_string();
     }
     key_error_text("导入配置文本", e)
+}
+
+/// `import_link` 直接报口令类错误（经 inspect 后不应出现，兜底）：回粘贴页露出口令框。
+pub(crate) fn link_error_needs_passphrase(e: &str) -> bool {
+    matches!(e.trim(), LINK_ERR_NEED_PASSPHRASE | LINK_ERR_BAD_PASSPHRASE)
 }
 
 /// 导出回执里的配置文本；空串当作没有。

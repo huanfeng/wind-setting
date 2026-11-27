@@ -329,6 +329,7 @@ impl SyncUi {
     fn set_link_mode(&self, on: bool) {
         self.link_text.set(String::new());
         self.link_pass.set(String::new());
+        self.link_need_pass.set(false);
         self.link_back();
         self.link_mode.set(on);
     }
@@ -347,7 +348,11 @@ impl SyncUi {
     }
 
     fn inspect_link(&self) {
-        match inspect_link_steps(&self.link_text.get(), &self.link_pass.get()) {
+        match inspect_link_steps(
+            &self.link_text.get(),
+            &self.link_pass.get(),
+            self.link_need_pass.get(),
+        ) {
             Err(e) => self.wiz_err.set(e.to_string()),
             Ok(steps) => {
                 self.wiz_err.set(String::new());
@@ -365,7 +370,11 @@ impl SyncUi {
             self.wiz_err.set(format!("请先勾选「{LINK_REPLACE_ACK}」"));
             return;
         }
-        match import_link_steps(&self.link_text.get(), &self.link_pass.get()) {
+        match import_link_steps(
+            &self.link_text.get(),
+            &self.link_pass.get(),
+            self.link_need_pass.get(),
+        ) {
             Err(e) => self.wiz_err.set(e.to_string()),
             Ok(steps) => {
                 self.wiz_err.set(String::new());
@@ -657,6 +666,12 @@ impl SyncUi {
                 self.wiz_err.set(String::new());
                 self.link_unknown.set(true);
             }
+            // 兜底：经过 inspect 不应再出现，出现就回粘贴页露出口令框。
+            WizOp::ImportLink if link_error_needs_passphrase(e) => {
+                self.link_back();
+                self.link_need_pass.set(true);
+                self.wiz_err.set(text);
+            }
             WizOp::CreateKey
             | WizOp::ImportKey
             | WizOp::InspectLink
@@ -754,13 +769,20 @@ impl SyncUi {
                 let next = next_step(WizStep::Key, false, "import", needs);
                 self.go(next, WizStep::Key, "import");
             }
-            WizOp::InspectLink => {
-                self.wiz_err.set(String::new());
-                self.link_ack.set(false);
-                self.link_unknown.set(false);
-                self.link_rows
-                    .set(link_preview_rows(rs.first().unwrap_or(&Value::Null)));
-            }
+            // 解析失败走正常回执：要口令（或口令不对）就露出口令框，其余就地报错。
+            WizOp::InspectLink => match parse_inspect(rs.first().unwrap_or(&Value::Null)) {
+                LinkInspect::Preview(rows) => {
+                    self.wiz_err.set(String::new());
+                    self.link_ack.set(false);
+                    self.link_unknown.set(false);
+                    self.link_rows.set(rows);
+                }
+                LinkInspect::NeedPassphrase(e) => {
+                    self.link_need_pass.set(true);
+                    self.wiz_err.set(e);
+                }
+                LinkInspect::Invalid(e) => self.wiz_err.set(e),
+            },
             // 同粘贴同步密钥加入之后：待确认身份就到第 4 步。
             WizOp::ImportLink => {
                 self.apply_status(&status);
@@ -816,7 +838,7 @@ impl SyncUi {
 
     /// 截图核对用：`WIND_RPC_MOCK_SYNC_WIZ=<步骤>` 直接把向导或对话框开到某一步。只在 mock 下由
     /// `load_mock_now` 调用（真实构建读不到这个变量），命令当场执行，不走后台线程。
-    /// 向导：`storage` `link` `link_confirm` `link_unknown` `test` `key` `key_created` `identity` `identity_restore` `identity_join` `done`；
+    /// 向导：`storage` `link` `link_pass` `link_confirm` `link_unknown` `test` `key` `key_created` `identity` `identity_restore` `identity_join` `done`；
     /// 对话框：`identity_dialog` `key_view` `reset` `reset_done` `storage_dialog` `storage_next` `storage_created`。
     /// 远端为空与否由 `WIND_RPC_MOCK_SYNC=fresh` 决定。
     pub(super) fn mock_wizard_jump(&self, to: &str) {
@@ -841,11 +863,14 @@ impl SyncUi {
                         .set(mock_cmd("reset_remote", json!({ "confirm": true })));
                 }
             }
-            "link" | "link_confirm" | "link_unknown" => {
+            "link" | "link_pass" | "link_confirm" | "link_unknown" => {
                 self.open_wizard_link();
                 self.link_text.set(MOCK_LINK_ENC.into());
+                // 先不带口令解析，mock 回「要口令」露出口令框；口令 `slow` 的导入回「结果未知」。
                 if to != "link" {
-                    // mock 下口令 `slow` 的导入回「结果未知」。
+                    self.wizard_next();
+                }
+                if !matches!(to, "link" | "link_pass") {
                     let pass = if to == "link_unknown" {
                         "slow"
                     } else {
@@ -1037,7 +1062,7 @@ fn body_col() -> Element {
 }
 
 fn link_paste(ui: &SyncUi) -> Element {
-    let text = ui.link_text;
+    let (text, need) = (ui.link_text, ui.link_need_pass);
     let u = ui.clone();
     body_col()
         .child(head(
@@ -1061,7 +1086,7 @@ fn link_paste(ui: &SyncUi) -> Element {
                     .reveal_toggle()
                     .width_match(),
             )
-            .visible_when(move || link_needs_passphrase(&text.get())),
+            .visible_when(move || need.get()),
         )
         .child(
             Element::link("改为手动填写")

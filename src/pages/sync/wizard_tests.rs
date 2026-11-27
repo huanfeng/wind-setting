@@ -617,13 +617,72 @@ fn inspected() -> Result<Vec<Value>, (usize, String)> {
     })])
 }
 
-/// 粘贴并解析通过，停在确认页。
+/// 粘贴、core 要口令、填口令后解析通过，停在确认页。
 fn at_confirm(configured: bool) -> SyncUi {
     let ui = link_wizard(configured);
     ui.link_text.set(ENC_LINK.into());
+    ui.on_wizard(
+        WizOp::InspectLink,
+        need_pass("need_passphrase", "这段配置文本设了口令，请输入口令"),
+    );
     ui.link_pass.set("12345678".into());
     ui.on_wizard(WizOp::InspectLink, inspected());
     ui
+}
+
+fn need_pass(code: &str, text: &str) -> Result<Vec<Value>, (usize, String)> {
+    Ok(vec![
+        json!({ "encrypted": true, "error_code": code, "error": text }),
+    ])
+}
+
+#[test]
+fn passphrase_box_appears_when_core_asks() {
+    let ui = link_wizard(false);
+    ui.link_text.set(ENC_LINK.into());
+    assert!(!ui.link_need_pass.get(), "先不带口令解析");
+    ui.on_wizard(
+        WizOp::InspectLink,
+        need_pass("need_passphrase", "这段配置文本设了口令，请输入口令"),
+    );
+    assert!(ui.link_need_pass.get());
+    assert_eq!(ui.wiz_err.get(), "这段配置文本设了口令，请输入口令");
+    assert!(ui.link_rows.get().is_empty());
+    ui.wizard_next();
+    assert_eq!(
+        ui.wiz_err.get(),
+        "这段配置文本设了口令，请输入口令",
+        "口令框露出后必填"
+    );
+    ui.link_pass.set("wrong-pass".into());
+    ui.on_wizard(WizOp::InspectLink, need_pass("bad_passphrase", "口令不对"));
+    assert_eq!(ui.wiz_err.get(), "口令不对");
+    assert!(ui.link_need_pass.get() && ui.link_rows.get().is_empty());
+}
+
+#[test]
+fn broken_text_reported_inline() {
+    let ui = link_wizard(false);
+    ui.link_text.set("bad".into());
+    ui.on_wizard(
+        WizOp::InspectLink,
+        Ok(vec![json!({ "error_code": "broken", "error": "配置文本不完整或已损坏，请重新复制完整内容" })]),
+    );
+    assert_eq!(
+        ui.wiz_err.get(),
+        "配置文本不完整或已损坏，请重新复制完整内容"
+    );
+    assert!(!ui.link_need_pass.get());
+}
+
+#[test]
+fn import_rejecting_passphrase_goes_back_to_paste_with_box() {
+    let ui = at_confirm(false);
+    ui.link_need_pass.set(false);
+    ui.on_wizard(WizOp::ImportLink, Err((0, "口令不对".into())));
+    assert!(ui.link_rows.get().is_empty(), "回粘贴页");
+    assert!(ui.link_need_pass.get());
+    assert_eq!(ui.wiz_err.get(), "口令不对");
 }
 
 #[test]
@@ -643,10 +702,9 @@ fn inspect_shows_storage_for_confirmation() {
 fn inspect_failure_stays_on_paste() {
     let ui = link_wizard(false);
     ui.link_text.set(ENC_LINK.into());
-    ui.link_pass.set("bad-pass".into());
-    ui.on_wizard(WizOp::InspectLink, Err((0, "口令不对".into())));
+    ui.on_wizard(WizOp::InspectLink, Err((0, "缺少参数 link".into())));
     assert!(ui.link_rows.get().is_empty());
-    assert_eq!(ui.wiz_err.get(), "口令不对");
+    assert_eq!(ui.wiz_err.get(), "导入配置文本失败：缺少参数 link");
     assert_eq!(ui.link_text.get(), ENC_LINK, "失败不清，免得重贴");
 }
 
@@ -721,6 +779,7 @@ fn link_import_checks_before_sending() {
     ui.wizard_next();
     assert_eq!(ui.wiz_err.get(), "请粘贴配置文本");
     ui.link_text.set(ENC_LINK.into());
+    ui.link_need_pass.set(true);
     ui.wizard_next();
     assert_eq!(ui.wiz_err.get(), "这段配置文本设了口令，请输入口令");
     assert!(!ui.busy.get() && ui.link_rows.get().is_empty());
@@ -754,6 +813,7 @@ fn switching_back_to_manual_forgets_link_input() {
     assert!(!ui.link_mode.get());
     assert_eq!(ui.link_text.get(), "");
     assert!(!ui.link_ack.get() && ui.link_rows.get().is_empty());
+    assert!(!ui.link_need_pass.get(), "换一段文本重新来");
     ui.open_wizard();
     assert!(!ui.link_mode.get(), "「开始配置…」照旧从手动填写开始");
 }
