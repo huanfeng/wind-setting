@@ -854,3 +854,63 @@ fn usage_dialog_opens_and_closes() {
     ui.usage_dialog.set(false);
     assert_eq!(super::page::ROW_USAGE, "已用空间");
 }
+
+#[test]
+fn exported_link_is_copied_only_while_dialog_open() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use windui::core::{ClipboardProvider, Tree};
+    struct Clip(Rc<RefCell<String>>);
+    impl ClipboardProvider for Clip {
+        fn get_text(&self) -> Option<String> {
+            Some(self.0.borrow().clone())
+        }
+        fn set_text(&self, t: &str) {
+            *self.0.borrow_mut() = t.to_string();
+        }
+    }
+    let clip = Rc::new(RefCell::new(String::new()));
+    let mut tree = Tree::new();
+    let root = Element::leaf().build(&mut tree);
+    tree.root = Some(root);
+    tree.clipboard = Some(Box::new(Clip(clip.clone())));
+    let ui = SyncUi::new();
+    let reply = || SyncMsg::Command {
+        op: "export_link".into(),
+        result: Ok(json!({ "link": "windinput-sync#x" })),
+    };
+    let res = windui::testing::run_with_ctx_in(&mut tree, root, |ctx| ui.on_msg(ctx, reply()));
+    assert_eq!(*clip.borrow(), "", "框已关，凭据不进剪贴板");
+    assert!(res.toast.is_none(), "也不报「已复制」");
+    ui.export_dialog.set(true);
+    let res = windui::testing::run_with_ctx_in(&mut tree, root, |ctx| ui.on_msg(ctx, reply()));
+    assert_eq!(*clip.borrow(), "windinput-sync#x");
+    assert_eq!(res.toast.map(|t| t.text).as_deref(), Some("已复制配置文本"));
+}
+
+#[test]
+fn closing_export_forgets_passphrase() {
+    let ui = SyncUi::new();
+    ui.export_dialog.set(true);
+    ui.export_pass.set("pw".into());
+    ui.close_export();
+    assert_eq!(ui.export_pass.get(), "");
+}
+
+#[test]
+fn self_card_name_follows_status_then_settings() {
+    let ui = SyncUi::new();
+    assert_eq!(ui.name_line.get(), "未设置");
+    ui.apply_form(&Form {
+        device_name: "书房".into(),
+        ..Form::default()
+    });
+    assert_eq!(ui.name_line.get(), "书房");
+    ui.apply_status(&json!({ "installed": true, "device_name": "书房" }));
+    ui.apply_form(&Form::default());
+    assert_eq!(
+        ui.name_line.get(),
+        "书房",
+        "设置为空时显示同步进程取的默认名"
+    );
+}

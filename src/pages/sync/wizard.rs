@@ -6,6 +6,7 @@
 //!
 //! - 第 2 步：先存设置（`enabled: true`），再 `set_secret`、`test_connection`（顺序见
 //!   [`save_steps`]），远端是否已初始化决定第 3 步是「生成同步密钥」还是「粘贴同步密钥」。
+//! - 第 1 步也可改用「从配置文本导入」：core 一次做完存设置、存密码、测连接、核对密钥，成功后直接到第 4 步。
 //! - 第 3 步：生成同步密钥即建库，core 自动确认身份；显示密钥、勾选「我已保存同步密钥」后直接完成。
 //!   粘贴同步密钥加入之后必须确认身份，core 在那之前不同步。
 //!
@@ -14,7 +15,7 @@
 use serde_json::{Value, json};
 use windui::prelude::*;
 
-use super::dialogs::{btn, btn2, field, key_input, muted, new_key_block, storage_fields};
+use super::dialogs::{btn, btn2, field, key_input, muted, new_key_block, storage_fields, tone};
 use super::*;
 
 const DIALOG_W: i32 = 600;
@@ -69,6 +70,8 @@ pub enum WizOp {
     Devices,
     /// 按所选身份发命令。
     Confirm,
+    /// 第 1 步从配置文本导入。
+    ImportLink,
 }
 
 impl WizOp {
@@ -307,8 +310,44 @@ impl SyncUi {
         self.wiz_needs_identity.set(false);
         self.wiz_err.set(String::new());
         self.wiz_done.set(String::new());
+        self.link_mode.set(false);
+        self.link_ack.set(false);
         self.reset_identity();
         self.wizard.set(true);
+    }
+
+    /// 存储卡「从配置文本导入…」：向导直接开在导入形态。
+    pub(super) fn open_wizard_link(&self) {
+        self.open_wizard();
+        self.link_mode.set(true);
+    }
+
+    /// 第 1 步在手动填写与从配置文本导入之间切换；切走时清掉另一边的输入与报错。
+    fn set_link_mode(&self, on: bool) {
+        self.link_text.set(String::new());
+        self.link_pass.set(String::new());
+        self.link_ack.set(false);
+        self.wiz_err.set(String::new());
+        self.link_mode.set(on);
+    }
+
+    /// 已配置的设备导入会换掉存储与同步密钥：先勾确认项。
+    fn link_ready(&self) -> bool {
+        !self.configured.get() || self.link_ack.get()
+    }
+
+    fn import_link(&self) {
+        if !self.link_ready() {
+            self.wiz_err.set(format!("请先勾选「{LINK_REPLACE_ACK}」"));
+            return;
+        }
+        match import_link_steps(&self.link_text.get(), &self.link_pass.get()) {
+            Err(e) => self.wiz_err.set(e.to_string()),
+            Ok(steps) => {
+                self.wiz_err.set(String::new());
+                self.spawn_wizard(WizOp::ImportLink, steps);
+            }
+        }
     }
 
     /// 关向导（取消、×、ESC、完成）：已完成的步骤不回滚，输入的机密清掉。
@@ -354,6 +393,7 @@ impl SyncUi {
             return;
         }
         match self.wiz_step.get() {
+            WizStep::Storage if self.link_mode.get() => self.import_link(),
             WizStep::Storage => {
                 let new = self.storage_form();
                 let (wd, s3) = (self.wd_password.get(), self.s3_secret.get());
@@ -495,7 +535,9 @@ impl SyncUi {
             self.adopt_sent_storage(&result);
         }
         let open = match op {
-            WizOp::Test | WizOp::CreateKey | WizOp::ImportKey => self.wizard.get(),
+            WizOp::Test | WizOp::CreateKey | WizOp::ImportKey | WizOp::ImportLink => {
+                self.wizard.get()
+            }
             WizOp::Recover { storage } | WizOp::RecoverExport { storage } => {
                 if storage {
                     self.storage_dialog.get()
@@ -542,8 +584,13 @@ impl SyncUi {
             WizOp::StorageSave => "保存存储设置",
             WizOp::Devices => "读取设备列表",
             WizOp::Confirm => "确认身份",
+            WizOp::ImportLink => "导入配置文本",
         };
-        let text = key_error_text(label, e);
+        let text = if op == WizOp::ImportLink {
+            link_error_text(e)
+        } else {
+            key_error_text(label, e)
+        };
         match op {
             WizOp::Test => {
                 let secret_step = self.wiz_sent.borrow().as_ref().and_then(|(_, i)| *i);
@@ -568,9 +615,10 @@ impl SyncUi {
             }
             // 本机密钥解不开或读不到：只能粘贴加入。
             WizOp::RecoverExport { storage } => self.key_form(storage, true, REMOTE_TAKEN_MSG),
-            WizOp::CreateKey | WizOp::ImportKey | WizOp::Recover { storage: false } => {
-                self.wiz_err.set(text)
-            }
+            WizOp::CreateKey
+            | WizOp::ImportKey
+            | WizOp::ImportLink
+            | WizOp::Recover { storage: false } => self.wiz_err.set(text),
             // 测试连接是最后一步：失败在它上面时设置与密码已经存下。
             WizOp::StorageSave if at > 0 => self
                 .storage_err
@@ -663,6 +711,20 @@ impl SyncUi {
                 let next = next_step(WizStep::Key, false, "import", needs);
                 self.go(next, WizStep::Key, "import");
             }
+            // 同粘贴同步密钥加入之后：待确认身份就到第 4 步。
+            WizOp::ImportLink => {
+                self.apply_status(&status);
+                self.clear_secrets();
+                self.link_mode.set(false);
+                self.link_ack.set(false);
+                // 重复导入同一段配置文本时身份不变，不用再确认。
+                let next = if StatusView::parse(&status).needs_identity {
+                    WizStep::Identity
+                } else {
+                    WizStep::Done
+                };
+                self.go(next, WizStep::Key, "import");
+            }
             WizOp::StorageSave => {
                 let reply = rs.last().cloned().unwrap_or(Value::Null);
                 match storage_stage_after_test(&reply) {
@@ -705,7 +767,7 @@ impl SyncUi {
 
     /// 截图核对用：`WIND_RPC_MOCK_SYNC_WIZ=<步骤>` 直接把向导或对话框开到某一步。只在 mock 下由
     /// `load_mock_now` 调用（真实构建读不到这个变量），命令当场执行，不走后台线程。
-    /// 向导：`storage` `test` `key` `key_created` `identity` `identity_restore` `identity_join` `done`；
+    /// 向导：`storage` `link` `test` `key` `key_created` `identity` `identity_restore` `identity_join` `done`；
     /// 对话框：`identity_dialog` `key_view` `reset` `reset_done` `storage_dialog` `storage_next` `storage_created`。
     /// 远端为空与否由 `WIND_RPC_MOCK_SYNC=fresh` 决定。
     pub(super) fn mock_wizard_jump(&self, to: &str) {
@@ -729,6 +791,10 @@ impl SyncUi {
                     self.new_key
                         .set(mock_cmd("reset_remote", json!({ "confirm": true })));
                 }
+            }
+            "link" => {
+                self.open_wizard_link();
+                self.link_text.set(MOCK_LINK_ENC.into());
             }
             "storage_dialog" => self.open_storage_dialog(),
             "storage_next" | "storage_created" => {
@@ -773,6 +839,9 @@ impl SyncUi {
         }
     }
 }
+
+/// mock 截图里粘贴的配置文本（加了口令的形态，会露出口令框）。
+const MOCK_LINK_ENC: &str = "windinput-sync#e1.q3Vf0kTz8mWc2YpL7hRb4nXs9dJg6aEu1oKiF5tGyHwQ";
 
 /// mock 截图里粘贴的同步密钥（与 `rpc` mock 的格式相同：52 个 base32 字符，每 4 个一组）。
 const MOCK_KEY: &str = "4cra-v4aq-os7p-s5zw-tw6e-6a5a-mtfw-rhkv-cruv-cppg-6wam-jbo5-4rta";
@@ -871,13 +940,74 @@ fn error_line(err: Signal<String>) -> Element {
 }
 
 fn storage_body(ui: &SyncUi) -> Element {
-    body()
+    let link_mode = ui.link_mode;
+    let u = ui.clone();
+    let manual = Element::col()
+        .width_match()
+        .spacing(14)
         .child(head(
             "连接存储",
             "同步数据加密后存放在你自己的 WebDAV 或 S3 兼容存储里。",
         ))
+        .child(
+            Element::link("已有配置好的设备？从配置文本导入")
+                .font_size(12.5)
+                .on_click(move |_| u.set_link_mode(true)),
+        )
         .child(storage_fields(ui))
+        .visible_when(move || !link_mode.get());
+    body()
+        .child(manual)
+        .child(link_form(ui).visible_when(move || link_mode.get()))
         .child(error_line(ui.wiz_err))
+}
+
+/// 第 1 步的「从配置文本导入」：粘贴框 + 口令（设了口令的文本才要）；已配置的设备要先勾确认项。
+fn link_form(ui: &SyncUi) -> Element {
+    let (text, cfg) = (ui.link_text, ui.configured);
+    let u = ui.clone();
+    Element::col()
+        .width_match()
+        .spacing(12)
+        .child(head(
+            "从配置文本导入",
+            "粘贴在已配置的设备上「安全」→「同步密钥」→「查看…」里复制的配置文本，存储与同步密钥一次设好。",
+        ))
+        .child(field(
+            "配置文本",
+            Element::text_input(text, "windinput-sync#…")
+                .multiline()
+                .wrap(true)
+                .font_family("Consolas")
+                .width_match()
+                .height(110),
+        ))
+        .child(
+            field(
+                "导入口令",
+                Element::text_input(ui.link_pass, "导出时设的口令")
+                    .password()
+                    .reveal_toggle()
+                    .width_match(),
+            )
+            .visible_when(move || link_needs_passphrase(&text.get())),
+        )
+        .child(
+            Element::col()
+                .width_match()
+                .spacing(6)
+                .child(tone(
+                    "本机已配置同步。导入后改用配置文本里的存储与同步密钥，原存储里的数据不会被删除。",
+                    Role::Warning,
+                ))
+                .child(Element::checkbox(LINK_REPLACE_ACK, ui.link_ack))
+                .visible_when(move || cfg.get()),
+        )
+        .child(
+            Element::link("改为手动填写")
+                .font_size(12.5)
+                .on_click(move |_| u.set_link_mode(false)),
+        )
 }
 
 fn test_body(ui: &SyncUi) -> Element {
@@ -1070,7 +1200,9 @@ fn identity_options_el(
 fn wizard_footer(ui: &SyncUi) -> Element {
     let (step, busy, ok, loaded) = (ui.wiz_step, ui.busy, ui.wiz_test_ok, ui.id_loaded);
     let (remote, key, ack) = (ui.wiz_remote_init, ui.new_key, ui.key_ack);
-    let (u_cancel, u_back, u_next) = (ui.clone(), ui.clone(), ui.clone());
+    let (link_mode, cfg, link_ack) = (ui.link_mode, ui.configured, ui.link_ack);
+    let (u_cancel, u_back, u_next, u_link) = (ui.clone(), ui.clone(), ui.clone(), ui.clone());
+    let linking = move || step.get() == WizStep::Storage && link_mode.get();
     let primary = step.map(|s| {
         match s {
             WizStep::Identity => "确定",
@@ -1096,21 +1228,30 @@ fn wizard_footer(ui: &SyncUi) -> Element {
                 .on_click(move |_| u_back.wizard_back())
                 .visible_when(move || back_step(step.get()).is_some() && key.get().is_empty()),
         )
-        .child(Element::switcher(primary, move |text: String| {
-            let u = u_next.clone();
-            btn(&text)
-                .enabled_when(move || {
-                    !busy.get()
-                        && match step.get() {
-                            WizStep::Test => ok.get(),
-                            // 远端为空：用正文的「生成同步密钥」，生成后勾了「我已保存」才能下一步。
-                            WizStep::Key if !remote.get() => !key.get().is_empty() && ack.get(),
-                            WizStep::Identity => loaded.get(),
-                            _ => true,
-                        }
-                })
-                .on_click(move |_| u.wizard_next())
-        }))
+        .child(
+            Element::switcher(primary, move |text: String| {
+                let u = u_next.clone();
+                btn(&text)
+                    .enabled_when(move || {
+                        !busy.get()
+                            && match step.get() {
+                                WizStep::Test => ok.get(),
+                                // 远端为空：用正文的「生成同步密钥」，生成后勾了「我已保存」才能下一步。
+                                WizStep::Key if !remote.get() => !key.get().is_empty() && ack.get(),
+                                WizStep::Identity => loaded.get(),
+                                _ => true,
+                            }
+                    })
+                    .on_click(move |_| u.wizard_next())
+            })
+            .visible_when(move || !linking()),
+        )
+        .child(
+            btn("导入")
+                .enabled_when(move || !busy.get() && (!cfg.get() || link_ack.get()))
+                .on_click(move |_| u_link.wizard_next())
+                .visible_when(linking),
+        )
 }
 
 /// 状态卡「确认身份…」打开的对话框：内容同向导第 4 步。

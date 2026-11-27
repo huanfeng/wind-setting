@@ -31,6 +31,8 @@
 //! | `export_key` | | `{key}` |
 //! | `reset_remote` | `{confirm: true}` | `{ok, key}`（新的同步密钥） |
 //! | `refresh_usage` | | `{queued}`（后台重算空间占用，结果见状态里的 `usage`） |
+//! | `export_link` | `{passphrase}`（空串 = 不加口令） | `{link}`（配置文本） |
+//! | `import_link` | `{link, passphrase?}` | `{ok, settings}`（设置已由 core 写下） |
 
 mod dialogs;
 pub(crate) mod model;
@@ -115,6 +117,10 @@ pub struct SyncUi {
     mass_guard: MassDeleteGuard,
     /// 本机设备号、所在组号与组名。
     device: Signal<String>,
+    /// 状态里的本机显示名（设置里没填时是默认名）。
+    status_device_name: Signal<String>,
+    /// 本机卡「显示名称」的值（见 [`display_name`]）。
+    name_line: Signal<String>,
     group: Signal<String>,
     group_name: Signal<String>,
     /// 本机卡「同步组」的值（组名 · N 台设备）。
@@ -164,6 +170,15 @@ pub struct SyncUi {
     key_pending: Signal<bool>,
     /// 「查看…」读到的同步密钥；关框即清。
     exported_key: Signal<String>,
+    /// 导出配置文本时填的导入口令；关框即清。
+    export_pass: Signal<String>,
+    /// 向导第 1 步改用「从配置文本导入」。
+    link_mode: Signal<bool>,
+    /// 粘贴的配置文本与口令；提交成功或关向导即清。
+    link_text: Signal<String>,
+    link_pass: Signal<String>,
+    /// 已配置的设备导入前勾选的确认项。
+    link_ack: Signal<bool>,
     export_dialog: Signal<bool>,
     reset_dialog: Signal<bool>,
     reset_ack: Signal<bool>,
@@ -281,6 +296,8 @@ impl SyncUi {
             mass_dialog: signal(false),
             mass_guard: MassDeleteGuard::default(),
             device: s(),
+            status_device_name: s(),
+            name_line: signal(display_name("", "")),
             group: s(),
             group_name: s(),
             group_line: s(),
@@ -313,6 +330,11 @@ impl SyncUi {
             key_ack: signal(false),
             key_pending: signal(false),
             exported_key: s(),
+            export_pass: s(),
+            link_mode: signal(false),
+            link_text: s(),
+            link_pass: s(),
+            link_ack: signal(false),
             export_dialog: signal(false),
             reset_dialog: signal(false),
             reset_ack: signal(false),
@@ -499,6 +521,8 @@ impl SyncUi {
         self.dup_device.set(s.duplicate_device());
         self.can_sync.set(can_sync_now(&s));
         self.device.set(s.device.clone());
+        self.status_device_name.set(s.device_name.clone());
+        self.update_name_line();
         self.group.set(s.group.clone());
         self.group_name.set(s.group_name.clone());
         self.update_group_line();
@@ -569,10 +593,18 @@ impl SyncUi {
         }
         self.interval.set(f.interval_min as f64);
         self.device_name.set(f.device_name.clone());
+        self.update_name_line();
         self.content_learned.set(f.content.learned);
         self.content_completion.set(f.content.completion);
         self.content_stats.set(f.content.stats);
         self.update_secret_hint();
+    }
+
+    fn update_name_line(&self) {
+        self.name_line.set(display_name(
+            &self.status_device_name.get(),
+            &self.device_name.get(),
+        ));
     }
 
     fn update_secret_hint(&self) {
@@ -602,6 +634,8 @@ impl SyncUi {
         self.wd_password.set(String::new());
         self.s3_secret.set(String::new());
         self.import_key.set(String::new());
+        self.link_text.set(String::new());
+        self.link_pass.set(String::new());
     }
 
     /// 忘掉刚生成的同步密钥与「我已保存」。
@@ -659,7 +693,10 @@ impl SyncUi {
             }
             SyncMsg::Command { op, result } => {
                 self.busy.set(false);
-                let o = outcome(&op, &result);
+                let mut o = outcome(&op, &result);
+                if op == "export_link" && !self.export_dialog.get() {
+                    o.toast.clear();
+                }
                 match (o.toast.is_empty(), o.ok, o.notice) {
                     (true, ..) => {}
                     (_, true, _) => ctx.toast_ok(o.toast),
@@ -670,6 +707,12 @@ impl SyncUi {
                 match op.as_str() {
                     "export_key" if self.export_dialog.get() => {
                         self.exported_key.set(o.key.clone().unwrap_or_default());
+                    }
+                    // 框已关就不再往剪贴板里放凭据。
+                    "export_link" if o.ok && self.export_dialog.get() => {
+                        if let Some(link) = result.as_ref().ok().and_then(link_from_reply) {
+                            ctx.clipboard_set(&link);
+                        }
                     }
                     "reset_remote" if self.reset_dialog.get() => {
                         self.key_ack.set(false);
@@ -902,6 +945,15 @@ impl SyncUi {
     fn close_export(&self) {
         self.export_dialog.set(false);
         self.exported_key.set(String::new());
+        self.export_pass.set(String::new());
+    }
+
+    /// 「复制配置文本」：回执到了再写剪贴板（见 [`Self::on_msg`]）。
+    fn export_link(&self) {
+        self.run(
+            "export_link",
+            vec![export_link_cmd(&self.export_pass.get())],
+        );
     }
 
     fn open_reset_dialog(&self) {

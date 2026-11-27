@@ -1698,6 +1698,17 @@ fn mock_error(method: &str, params: &Value) -> Option<String> {
                 {
                     Some("同步密钥不对".to_string())
                 }
+                // 配置文本：`bad` 打头的不完整，口令 `wrong` 不对。
+                Some("import_link")
+                    if params["args"]["link"]
+                        .as_str()
+                        .is_some_and(|k| k.trim().starts_with("bad")) =>
+                {
+                    Some("链接不完整或已损坏，请重新复制完整的链接".to_string())
+                }
+                Some("import_link") if params["args"]["passphrase"].as_str() == Some("wrong") => {
+                    Some("口令不对".to_string())
+                }
                 _ => None,
             }
         }
@@ -2350,7 +2361,7 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
                 "last_ok": 1_795_000_000, "last_error": null, "pending": 2, "conflicts": 2,
                 "conflict_paths": ["themes/dark.conflict-laptop-2026-11-23.json", "data/phrases.dict.yaml.conflict-laptop-2026-11-22"],
                 "has_secret": true, "joined": true,
-                "device": "desktop-7f3k", "group": "g-home", "group_name": "家里", "needs_identity": false,
+                "device": "desktop-7f3k", "device_name": "书房台式机", "group": "g-home", "group_name": "家里", "needs_identity": false,
                 // 空间占用：本机、Mac、一台已移除的设备；WebDAV 给了已用与剩余。
                 "usage": {
                     "computed_at": chrono::Utc::now().timestamp() - 3 * 3600,
@@ -2436,6 +2447,10 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
         "sync.now" => json!({ "outcome": "requested" }),
         "sync.command" => match params.get("op").and_then(Value::as_str) {
             Some("export_key") => json!({ "key": MOCK_SYNC_KEY }),
+            Some("export_link") => {
+                json!({ "link": "windinput-sync#eyJ2IjoxLCJiYWNrZW5kIjp7InR5cGUiOiJ3ZWJkYXYifX0" })
+            }
+            Some("import_link") => json!({ "ok": true, "settings": { "enabled": true } }),
             // 远端为空时建库回新密钥；已有同步库时报错见 `mock_error`。
             Some("create_key") => json!({ "ok": true, "key": MOCK_SYNC_KEY }),
             Some("reset_remote") => json!({ "ok": true, "key": MOCK_SYNC_RESET_KEY }),

@@ -1122,3 +1122,89 @@ fn refresh_usage_outcome_is_silent_on_success() {
     let o = outcome("refresh_usage", &Err("正在同步，请稍后再试".into()));
     assert!(!o.ok && o.notice, "{o:?}");
 }
+
+#[test]
+fn display_name_prefers_status_then_settings() {
+    assert_eq!(display_name("Pixel 8", "书房"), "Pixel 8");
+    assert_eq!(display_name("  ", "书房"), "书房", "状态没有就退回设置");
+    assert_eq!(display_name("", ""), "未设置");
+}
+
+#[test]
+fn status_parses_device_name() {
+    let s = StatusView::parse(&json!({ "device_name": "desktop" }));
+    assert_eq!(s.device_name, "desktop");
+}
+
+#[test]
+fn passphrase_needed_only_for_e1_text() {
+    assert!(link_needs_passphrase("windinput-sync#e1.abc"));
+    assert!(
+        link_needs_passphrase("我的配置：\n WindInput-Sync#E1.\u{200b}abc"),
+        "与 core 一样宽松：前缀可夹空白、零宽字符，不分大小写"
+    );
+    assert!(link_needs_passphrase("windinput-sync# e1 .abc"));
+    assert!(!link_needs_passphrase("windinput-sync#eyJ2IjoxfQ"));
+    assert!(!link_needs_passphrase(""));
+}
+
+#[test]
+fn import_link_steps_check_text_and_passphrase() {
+    assert_eq!(import_link_steps("  ", ""), Err("请粘贴配置文本"));
+    assert_eq!(
+        import_link_steps("windinput-sync#e1.abc", ""),
+        Err("这段配置文本设了口令，请输入口令")
+    );
+    let steps = import_link_steps("windinput-sync#e1.abc", "pw").unwrap();
+    assert_eq!(steps[0].1["op"], "import_link");
+    assert_eq!(steps[0].1["args"]["passphrase"], "pw");
+    assert_eq!(steps[1].0, "sync.status");
+    // 明文的不带口令（框是藏着的，残留的输入不该发出去）。
+    let steps = import_link_steps("windinput-sync#eyJ2IjoxfQ", "stale").unwrap();
+    assert_eq!(
+        steps[0].1["args"],
+        json!({ "link": "windinput-sync#eyJ2IjoxfQ" })
+    );
+}
+
+#[test]
+fn link_errors_say_config_text() {
+    assert_eq!(
+        link_error_text("链接不完整或已损坏，请重新复制完整的链接"),
+        "配置文本不完整或已损坏，请重新复制完整的配置文本"
+    );
+    assert_eq!(
+        link_error_text("这条链接设了口令，请输入口令"),
+        "这段配置文本设了口令，请输入口令"
+    );
+    assert_eq!(link_error_text("口令不对"), "口令不对");
+    assert_eq!(
+        link_error_text("链接来自更新版本的清风输入法，请先升级本机"),
+        "配置文本来自更新版本的清风输入法，请先升级本机"
+    );
+    assert_eq!(link_error_text("同步密钥不对"), "同步密钥不对");
+    assert_eq!(
+        link_error_text("认证失败：401"),
+        "导入配置文本失败：认证失败：401"
+    );
+    assert_eq!(
+        link_error_text("远端还没有同步库"),
+        "导入配置文本失败：远端还没有同步库"
+    );
+}
+
+#[test]
+fn export_link_outcome_needs_link() {
+    let o = outcome("export_link", &Ok(json!({ "link": "windinput-sync#x" })));
+    assert!(o.ok);
+    assert_eq!(o.toast, "已复制配置文本");
+    let o = outcome("export_link", &Ok(json!({})));
+    assert!(!o.ok);
+    assert_eq!(o.toast, "同步进程没有返回配置文本");
+    let o = outcome("export_link", &Err("尚未保存存储凭据".into()));
+    assert_eq!(o.toast, "导出配置文本失败：尚未保存存储凭据");
+    assert_eq!(
+        export_link_cmd(""),
+        ("export_link", json!({ "passphrase": "" }))
+    );
+}

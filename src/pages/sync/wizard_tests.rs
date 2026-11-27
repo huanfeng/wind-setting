@@ -597,3 +597,95 @@ fn dialogs_stay_open_while_a_key_is_on_its_way() {
     ui.close_storage_dialog();
     assert!(!ui.wizard.get() && !ui.storage_dialog.get());
 }
+
+const ENC_LINK: &str = "windinput-sync#e1.abcdef";
+
+fn link_wizard(configured: bool) -> SyncUi {
+    let ui = SyncUi::new();
+    if configured {
+        ui.apply_status(&json!({ "installed": true, "joined": true }));
+    }
+    ui.open_wizard_link();
+    ui
+}
+
+#[test]
+fn link_import_goes_to_identity_and_clears_inputs() {
+    let ui = link_wizard(false);
+    assert!(ui.link_mode.get() && ui.wiz_step.get() == WizStep::Storage);
+    ui.link_text.set(ENC_LINK.into());
+    ui.link_pass.set("pw".into());
+    ui.on_wizard(
+        WizOp::ImportLink,
+        Ok(vec![
+            json!({ "ok": true, "settings": {} }),
+            json!({ "installed": true, "joined": true, "needs_identity": true }),
+        ]),
+    );
+    assert_eq!(ui.wiz_step.get(), WizStep::Identity, "同粘贴密钥加入之后");
+    assert_eq!(
+        (ui.link_text.get(), ui.link_pass.get()),
+        (String::new(), String::new())
+    );
+    assert!(!ui.link_mode.get());
+}
+
+#[test]
+fn link_import_without_identity_finishes() {
+    let ui = link_wizard(false);
+    ui.on_wizard(
+        WizOp::ImportLink,
+        Ok(vec![
+            json!({ "ok": true }),
+            json!({ "installed": true, "joined": true }),
+        ]),
+    );
+    assert_eq!(ui.wiz_step.get(), WizStep::Done);
+    assert_eq!(ui.wiz_done.get(), "已加入同步库，同步会在后台开始。");
+}
+
+#[test]
+fn link_import_failure_stays_with_text_kept() {
+    let ui = link_wizard(false);
+    ui.link_text.set(ENC_LINK.into());
+    ui.link_pass.set("bad".into());
+    ui.on_wizard(WizOp::ImportLink, Err((0, "口令不对".into())));
+    assert_eq!(ui.wiz_step.get(), WizStep::Storage);
+    assert_eq!(ui.wiz_err.get(), "口令不对");
+    assert_eq!(ui.link_text.get(), ENC_LINK, "失败不清，免得重贴");
+}
+
+#[test]
+fn link_import_checks_before_sending() {
+    let ui = link_wizard(false);
+    ui.wizard_next();
+    assert_eq!(ui.wiz_err.get(), "请粘贴配置文本");
+    ui.link_text.set(ENC_LINK.into());
+    ui.wizard_next();
+    assert_eq!(ui.wiz_err.get(), "这段配置文本设了口令，请输入口令");
+    assert!(!ui.busy.get());
+}
+
+#[test]
+fn configured_device_must_ack_replacement() {
+    let ui = link_wizard(true);
+    ui.link_text.set("windinput-sync#eyJ2IjoxfQ".into());
+    ui.wizard_next();
+    assert!(ui.wiz_err.get().contains("将替换当前存储与同步密钥"));
+    ui.link_ack.set(true);
+    ui.wizard_next();
+    assert_eq!(ui.wiz_err.get(), "", "勾了就放行（单测无通道，不真发）");
+}
+
+#[test]
+fn switching_back_to_manual_forgets_link_input() {
+    let ui = link_wizard(true);
+    ui.link_text.set(ENC_LINK.into());
+    ui.link_ack.set(true);
+    ui.set_link_mode(false);
+    assert!(!ui.link_mode.get());
+    assert_eq!(ui.link_text.get(), "");
+    assert!(!ui.link_ack.get());
+    ui.open_wizard();
+    assert!(!ui.link_mode.get(), "「开始配置…」照旧从手动填写开始");
+}

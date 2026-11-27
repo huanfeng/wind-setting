@@ -707,7 +707,9 @@ fn key_view_dialog(ui: &SyncUi) -> Element {
         .child(tone(
             "请离线保存（如密码管理器），不要发到聊天或网盘。任何拿到它的人都能读取你的同步数据。",
             Role::Warning,
-        ));
+        ))
+        .child(Element::divider())
+        .child(link_export_block(ui));
     let (u, u2) = (ui.clone(), ui.clone());
     Element::dialog_closable(
         ui.export_dialog,
@@ -718,6 +720,41 @@ fn key_view_dialog(ui: &SyncUi) -> Element {
         ),
         move |_| u2.close_export(),
     )
+}
+
+/// 「复制配置文本」：另一台设备在向导里粘贴即可设好存储与同步密钥。口令可留空。
+fn link_export_block(ui: &SyncUi) -> Element {
+    let (u, busy) = (ui.clone(), ui.busy);
+    Element::col()
+        .width_match()
+        .spacing(8)
+        .child(
+            Element::label("配置文本")
+                .font_size(13.0)
+                .font_weight(600)
+                .fg_role(Role::Text),
+        )
+        .child(muted(
+            "含存储设置与同步密钥。其他设备在同步向导里选「从配置文本导入」，粘贴即可加入。",
+        ))
+        .child(
+            Element::row()
+                .width_match()
+                .cross(Align::Center)
+                .spacing(10)
+                .child(
+                    Element::text_input(ui.export_pass, "导入口令（留空则不加密）")
+                        .password()
+                        .reveal_toggle()
+                        .weight(1.0),
+                )
+                .child(
+                    btn2("复制配置文本")
+                        .enabled_when(move || !busy.get())
+                        .on_click(move |_| u.export_link()),
+                ),
+        )
+        .child(tone(LINK_WARN, Role::Warning))
 }
 
 /// 冲突副本列表（同步进程给的路径，新到旧）。

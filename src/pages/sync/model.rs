@@ -43,6 +43,8 @@ pub(crate) struct StatusView {
     pub joined: bool,
     /// 本机设备号。
     pub device: String,
+    /// 本机在名册里的显示名（设置里没填时是同步进程取的默认名；从没跑过同步时为空）。
+    pub device_name: String,
     /// 本机所在组号与组名（组名可空）。
     pub group: String,
     pub group_name: String,
@@ -295,6 +297,7 @@ impl StatusView {
             has_secret: b("has_secret"),
             joined: b("joined"),
             device: s("device"),
+            device_name: s("device_name"),
             group: s("group"),
             group_name: s("group_name"),
             needs_identity: b("needs_identity"),
@@ -629,6 +632,86 @@ pub(crate) fn key_error_text(label: &str, e: &str) -> String {
         failure_text(label, e).0
     }
 }
+
+/// 本机卡「显示名称」：状态里的显示名优先（含默认名），没有就用设置里的。
+pub(crate) fn display_name(status_name: &str, settings_name: &str) -> String {
+    [status_name, settings_name]
+        .iter()
+        .map(|n| n.trim())
+        .find(|n| !n.is_empty())
+        .unwrap_or("未设置")
+        .to_string()
+}
+
+// ───────────────────────────── 配置文本 ─────────────────────────────
+
+/// 加了口令的配置文本前缀（小写，比对前先去掉空白）。
+const LINK_ENC_PREFIX: &str = "windinput-sync#e1.";
+
+/// 粘贴的配置文本是否设了口令。与 core 的宽松解析一致：去掉空白与零宽字符、不分大小写，前面可以有别的文字。
+pub(crate) fn link_needs_passphrase(text: &str) -> bool {
+    let compact: String = text
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '\u{200b}'..='\u{200d}' | '\u{feff}'))
+        .collect::<String>()
+        .to_lowercase();
+    compact.contains(LINK_ENC_PREFIX)
+}
+
+/// 导出配置文本；口令留空即不加密。
+pub(crate) fn export_link_cmd(passphrase: &str) -> (&'static str, Value) {
+    ("export_link", json!({ "passphrase": passphrase }))
+}
+
+/// 导入配置文本，之后读一次状态（看是否待确认身份）。原文原样转发，格式整理交给 core。
+pub(crate) fn import_link_steps(link: &str, passphrase: &str) -> Result<Vec<Step>, &'static str> {
+    if link.trim().is_empty() {
+        return Err("请粘贴配置文本");
+    }
+    let mut args = json!({ "link": link });
+    if link_needs_passphrase(link) {
+        if passphrase.is_empty() {
+            return Err(LINK_NEEDS_PASSPHRASE);
+        }
+        args["passphrase"] = json!(passphrase);
+    }
+    Ok(vec![
+        ("sync.command", json!({ "op": "import_link", "args": args })),
+        ("sync.status", json!({})),
+    ])
+}
+
+const LINK_NEEDS_PASSPHRASE: &str = "这段配置文本设了口令，请输入口令";
+
+/// 导入配置文本的失败文案。core 的解析错误说的是「链接」，界面统一叫「配置文本」，且原样显示不带动作名；
+/// 其余（连接、认证、密钥不对、校验）同加入同步库。
+pub(crate) fn link_error_text(e: &str) -> String {
+    let e = e.trim();
+    if e == "口令不对" {
+        return "口令不对".to_string();
+    }
+    if e.contains("链接") {
+        if e.contains("口令") {
+            return LINK_NEEDS_PASSPHRASE.to_string();
+        }
+        return e.replace("链接", "配置文本");
+    }
+    key_error_text("导入配置文本", e)
+}
+
+/// 导出回执里的配置文本；空串当作没有。
+pub(crate) fn link_from_reply(v: &Value) -> Option<String> {
+    v.get("link")
+        .and_then(Value::as_str)
+        .filter(|k| !k.is_empty())
+        .map(String::from)
+}
+
+/// 配置文本的风险提示（导出处与导入处共用）。
+pub(crate) const LINK_WARN: &str =
+    "配置文本含存储密码和同步密钥，拿到的人能读写你的同步数据；不设口令时别发到公开场合。";
+/// 已配置的设备导入时的确认项。
+pub(crate) const LINK_REPLACE_ACK: &str = "将替换当前存储与同步密钥，并重新确认本机身份";
 
 /// 同步密钥按组分两行显示（前 7 组一行），一行放不下整串。
 pub(crate) fn key_lines(key: &str) -> String {
@@ -1277,6 +1360,7 @@ pub(crate) fn outcome(op: &str, r: &Result<Value, String>) -> Outcome {
         "content" => "保存同步内容",
         "purge_devices" => "清除已移除设备的数据",
         "refresh_usage" => "统计空间占用",
+        "export_link" => "导出配置文本",
         other => other,
     };
     match r {
@@ -1303,6 +1387,10 @@ pub(crate) fn outcome(op: &str, r: &Result<Value, String>) -> Outcome {
                 "test_connection" => connection_text(v),
                 "export_key" if key.is_none() => "同步进程没有返回同步密钥".to_string(),
                 "export_key" => String::new(),
+                "export_link" if link_from_reply(v).is_none() => {
+                    "同步进程没有返回配置文本".to_string()
+                }
+                "export_link" => "已复制配置文本".to_string(),
                 "reset_remote" => "远端已重置，将以本机数据为准重新上传".to_string(),
                 "remove_device" => "已移除该设备".to_string(),
                 "purge_devices" => "已清除".to_string(),
@@ -1310,7 +1398,8 @@ pub(crate) fn outcome(op: &str, r: &Result<Value, String>) -> Outcome {
                 _ => format!("{label}成功"),
             };
             Outcome {
-                ok: !(op == "export_key" && key.is_none()),
+                ok: !(op == "export_key" && key.is_none())
+                    && !(op == "export_link" && link_from_reply(v).is_none()),
                 toast,
                 key,
                 notice: false,

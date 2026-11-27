@@ -247,13 +247,7 @@ fn status_card(ui: &SyncUi) -> Element {
 /// 本机卡：设备号、显示名称、同步组；改号与更换组走各自的对话框。
 fn self_card(ui: &SyncUi) -> Element {
     let (u_rename, u_group, needs_identity) = (ui.clone(), ui.clone(), ui.needs_identity);
-    let name = ui.device_name.map(|n| {
-        if n.trim().is_empty() {
-            "未设置".to_string()
-        } else {
-            n.clone()
-        }
-    });
+    let name = ui.name_line;
     let u_rename2 = u_rename.clone();
     section_items(
         NAV[2],
@@ -403,7 +397,7 @@ fn content_card(ui: &SyncUi) -> Element {
 
 fn storage_card(ui: &SyncUi) -> Element {
     let (u, busy) = (ui.clone(), ui.busy);
-    let (u_refresh, u_detail) = (ui.clone(), ui.clone());
+    let (u_refresh, u_detail, u_link) = (ui.clone(), ui.clone(), ui.clone());
     let (usage_busy, ready, syncing) = (ui.usage_busy, ui.usage_ready, ui.syncing);
     section_items(
         NAV[5],
@@ -414,6 +408,13 @@ fn storage_card(ui: &SyncUi) -> Element {
                 btn2("更换存储…")
                     .enabled_when(move || !busy.get())
                     .on_click(move |_| u.open_storage_dialog()),
+            )),
+            CardItem::Row(setting_row(
+                "从配置文本导入",
+                Some("用另一台设备导出的配置文本换成它的存储与同步密钥"),
+                btn2("导入…")
+                    .enabled_when(move || !busy.get())
+                    .on_click(move |_| u_link.open_wizard_link()),
             )),
             CardItem::Row(setting_row_desc_signal(
                 ROW_USAGE,
