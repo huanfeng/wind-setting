@@ -190,6 +190,8 @@ pub struct SyncUi {
     link_ack: Signal<bool>,
     /// `inspect_link` 解析出的存储摘要；非空即处在导入确认页。
     link_rows: Signal<Vec<(String, String)>>,
+    /// 解析出的设置过不了校验（`invalid_settings`）的原因；非空时确认页不给「导入」。
+    link_reject: Signal<String>,
     /// `import_link` 在途（可能几分钟）：向导不许关。
     link_importing: Signal<bool>,
     /// 导入超时、结果未知：不当失败，提示刷新状态。
@@ -355,6 +357,7 @@ impl SyncUi {
             link_need_pass: signal(false),
             link_ack: signal(false),
             link_rows: signal(Vec::new()),
+            link_reject: s(),
             link_importing: signal(false),
             link_unknown: signal(false),
             export_dialog: signal(false),

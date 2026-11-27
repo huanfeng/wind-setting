@@ -9,6 +9,7 @@ fn dev_in(id: &str, group: &str, gname: &str, platform: &str, ts: i64) -> Device
         app_version: "0.132.0".into(),
         last_seen: ts,
         is_self: false,
+        can_remove: true,
         readable: true,
         group: group.into(),
         group_name: gname.into(),
@@ -889,4 +890,39 @@ fn landed_step_rules() {
     assert_eq!(link_landed_step(&t, &t, true, false), Some(WizStep::Done));
     assert_eq!(link_landed_step(&t, &t, false, false), None);
     assert_eq!(link_landed_step(&Form::default(), &t, true, true), None);
+}
+
+#[test]
+fn rejected_settings_show_reason_and_block_import() {
+    let ui = link_wizard(false);
+    ui.link_text.set("windinput-sync#eyJ2IjoxfQ".into());
+    ui.on_wizard(
+        WizOp::InspectLink,
+        Ok(vec![json!({
+            "encrypted": false, "error_code": "invalid_settings",
+            "error": "WebDAV 明文 http 只允许内网地址",
+            "backend": { "type": "webdav", "url": "http://dav.example.com/", "user": "me" }
+        })]),
+    );
+    assert!(!ui.link_rows.get().is_empty(), "仍列出存储");
+    assert_eq!(ui.link_reject.get(), "WebDAV 明文 http 只允许内网地址");
+    assert_eq!(ui.wiz_err.get(), "");
+    ui.wizard_next();
+    assert!(
+        !ui.link_importing.get() && ui.wiz_err.get().is_empty(),
+        "不发导入"
+    );
+    ui.link_back_clicked();
+    assert!(ui.link_rows.get().is_empty() && ui.link_reject.get().is_empty());
+}
+
+#[test]
+fn second_import_busy_is_shown_as_is() {
+    let ui = at_confirm(false);
+    ui.on_wizard(
+        WizOp::ImportLink,
+        Err((0, "正在导入配置文本，请稍后".into())),
+    );
+    assert_eq!(ui.wiz_err.get(), "正在导入配置文本，请稍后");
+    assert!(!ui.link_unknown.get());
 }

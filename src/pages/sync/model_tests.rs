@@ -271,6 +271,7 @@ fn dev(id: &str, self_: bool, readable: bool, ts: i64) -> DeviceView {
         app_version: "0.132.0".into(),
         last_seen: ts,
         is_self: self_,
+        can_remove: !self_,
         readable,
         group: "g1".into(),
         group_name: String::new(),
@@ -323,10 +324,21 @@ fn last_seen_is_today_yesterday_or_date() {
 }
 
 #[test]
-fn self_device_has_no_remove_button() {
-    assert!(!dev("a", true, true, 1).removable());
-    assert!(dev("b", false, true, 1).removable());
-    assert!(dev("c", false, false, 1).removable(), "读不出的也能清理");
+fn remove_button_follows_core_removable() {
+    let devs = parse_devices(&json!({ "devices": [
+        { "id": "me", "is_self": true, "removable": false },
+        { "id": "same", "is_self": false, "removable": false },
+        { "id": "other", "is_self": false, "removable": true, "readable": false },
+        { "id": "old" }
+    ] }));
+    let get = |id: &str| devs.iter().find(|d| d.id == id).unwrap();
+    assert!(!get("me").removable());
+    assert!(
+        !get("same").removable() && !get("same").is_self,
+        "未确认身份时别人的同号条目：不是本机，也不能移除"
+    );
+    assert!(get("other").removable(), "读不出的也能清理");
+    assert!(!get("old").removable(), "缺字段不给移除");
 }
 
 #[test]
@@ -1349,4 +1361,40 @@ fn link_target_matches_saved_storage() {
         ..saved
     };
     assert!(!storage_is(&other, &target));
+}
+
+#[test]
+fn import_busy_is_a_notice() {
+    assert_eq!(
+        failure_text("保存同步间隔", "正在导入配置文本，请稍后"),
+        ("正在导入配置文本，请稍后".to_string(), true)
+    );
+    let o = outcome("interval", &Err(wind_sync_ipc::LINK_IMPORT_BUSY.into()));
+    assert!(o.notice && !o.ok, "提示而非失败弹框");
+}
+
+#[test]
+fn invalid_settings_lists_storage_with_reason() {
+    let v = json!({
+        "encrypted": false, "error_code": "invalid_settings",
+        "error": "WebDAV 明文 http 只允许内网地址",
+        "backend": { "type": "webdav", "url": "http://***@dav.example.com/", "user": "me" },
+        "skip_cert_verify": false
+    });
+    match parse_inspect(&v) {
+        LinkInspect::Rejected(rows, why) => {
+            assert_eq!(why, "WebDAV 明文 http 只允许内网地址");
+            assert!(
+                rows.contains(&("地址".into(), "http://***@dav.example.com/".into())),
+                "遮过的地址原样显示"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    let too_new = json!({ "encrypted": true, "error_code": "too_new", "error": "配置文本来自更新版本的清风输入法，请先升级本机" });
+    assert_eq!(
+        parse_inspect(&too_new),
+        LinkInspect::Invalid("配置文本来自更新版本的清风输入法，请先升级本机".into()),
+        "too_new 带 encrypted 也只报原因，不要口令"
+    );
 }

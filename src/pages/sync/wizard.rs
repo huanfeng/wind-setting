@@ -380,6 +380,7 @@ impl SyncUi {
     /// 回到粘贴框，粘贴的内容留着。
     fn link_back(&self) {
         self.link_rows.set(Vec::new());
+        self.link_reject.set(String::new());
         self.link_ack.set(false);
         self.link_unknown.set(false);
         self.wiz_err.set(String::new());
@@ -405,8 +406,8 @@ impl SyncUi {
     }
 
     fn import_link(&self) {
-        // 上一次还没出结果：再发只会撞上 core 的「正在同步」。
-        if self.link_unknown.get() {
+        // 上一次还没出结果：再发只会撞上 core 的「正在导入」；设置过不了校验的不发。
+        if self.link_unknown.get() || !self.link_reject.get().is_empty() {
             return;
         }
         if !self.link_ready() {
@@ -820,11 +821,20 @@ impl SyncUi {
                     self.wiz_err.set(String::new());
                     self.link_ack.set(false);
                     self.link_unknown.set(false);
+                    self.link_reject.set(String::new());
                     self.link_rows.set(rows);
                 }
                 LinkInspect::NeedPassphrase(e) => {
                     self.link_need_pass.set(true);
                     self.wiz_err.set(e);
+                }
+                // 存储设置过不了校验（如公网明文 http）：列出来并说明原因，不给导入。
+                LinkInspect::Rejected(rows, why) => {
+                    *self.link_target.borrow_mut() = None;
+                    self.wiz_err.set(String::new());
+                    self.link_ack.set(false);
+                    self.link_reject.set(why);
+                    self.link_rows.set(rows);
                 }
                 LinkInspect::Invalid(e) => self.wiz_err.set(e),
             },
@@ -1143,6 +1153,7 @@ fn link_paste(ui: &SyncUi) -> Element {
 /// 确认页：存储摘要 + 提示；已配置的设备要勾确认项。导入在途时显示进度，结果未知时给「刷新状态」。
 fn link_confirm(ui: &SyncUi) -> Element {
     let (cfg, importing, unknown) = (ui.configured, ui.link_importing, ui.link_unknown);
+    let reject = ui.link_reject;
     let (u_back, u_refresh) = (ui.clone(), ui.clone());
     let rows = Element::switcher(ui.link_rows, |rows: Vec<(String, String)>| {
         let mut col = Element::col().width_match().spacing(6);
@@ -1171,14 +1182,22 @@ fn link_confirm(ui: &SyncUi) -> Element {
     body_col()
         .child(head("确认导入", "请核对下面的存储位置，确认是你自己的。"))
         .child(rows)
-        .child(tone(LINK_TRUST_HINT, Role::Warning))
+        .child(
+            Element::label_signal(reject.map(|r| format!("这段配置文本不能导入：{r}")))
+                .font_size(12.5)
+                .fg_role(Role::Danger)
+                .width_match()
+                .max_lines(4)
+                .visible_when(move || !reject.get().is_empty()),
+        )
+        .child(tone(LINK_TRUST_HINT, Role::Warning).visible_when(move || reject.get().is_empty()))
         .child(
             Element::col()
                 .width_match()
                 .spacing(6)
                 .child(tone(LINK_REPLACE_HINT, Role::Warning))
                 .child(Element::checkbox(LINK_REPLACE_ACK, ui.link_ack))
-                .visible_when(move || cfg.get()),
+                .visible_when(move || cfg.get() && reject.get().is_empty()),
         )
         .child(muted(LINK_IMPORTING).visible_when(move || importing.get()))
         .child(
@@ -1391,6 +1410,7 @@ fn wizard_footer(ui: &SyncUi) -> Element {
     let (remote, key, ack) = (ui.wiz_remote_init, ui.new_key, ui.key_ack);
     let (link_mode, cfg, link_ack) = (ui.link_mode, ui.configured, ui.link_ack);
     let (link_rows, importing, unknown) = (ui.link_rows, ui.link_importing, ui.link_unknown);
+    let link_reject = ui.link_reject;
     let (u_cancel, u_back, u_next) = (ui.clone(), ui.clone(), ui.clone());
     let (u_inspect, u_link) = (ui.clone(), ui.clone());
     let linking = move || step.get() == WizStep::Storage && link_mode.get();
@@ -1451,7 +1471,7 @@ fn wizard_footer(ui: &SyncUi) -> Element {
                     !busy.get() && !unknown.get() && (!cfg.get() || link_ack.get())
                 })
                 .on_click(move |_| u_link.wizard_next())
-                .visible_when(confirming),
+                .visible_when(move || confirming() && link_reject.get().is_empty()),
         )
 }
 

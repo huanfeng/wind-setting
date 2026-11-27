@@ -2514,19 +2514,19 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
                 let now = chrono::Utc::now().timestamp();
                 json!({ "devices": [
                     { "id": "desktop-7f3k", "name": "书房台式机", "platform": "windows", "app_version": "0.132.0",
-                      "caps": ["files"], "last_seen": now, "is_self": true, "readable": true,
+                      "caps": ["files"], "last_seen": now, "is_self": true, "removable": false, "readable": true,
                       "group": "g-home", "group_name": "家里" },
                     { "id": "mac-2m9q", "name": "MacBook Pro", "platform": "macos", "app_version": "0.131.0",
-                      "caps": ["files"], "last_seen": now - 86_400, "is_self": false, "readable": true,
+                      "caps": ["files"], "last_seen": now - 86_400, "is_self": false, "removable": true, "readable": true,
                       "group": "g-home", "group_name": "家里" },
                     { "id": "d-unk", "name": "", "platform": "", "app_version": "",
-                      "caps": [], "last_seen": now - 9 * 86_400, "is_self": false, "readable": false,
+                      "caps": [], "last_seen": now - 9 * 86_400, "is_self": false, "removable": true, "readable": false,
                       "group": "g-home", "group_name": "家里" },
                     { "id": "desktop-c8x2", "name": "公司电脑", "platform": "windows", "app_version": "0.132.0",
-                      "caps": ["files"], "last_seen": now - 3 * 86_400, "is_self": false, "readable": true,
+                      "caps": ["files"], "last_seen": now - 3 * 86_400, "is_self": false, "removable": true, "readable": true,
                       "group": "g-work", "group_name": "公司" },
                     { "id": "phone-4h6n", "name": "Pixel 8", "platform": "android", "app_version": "0.132.0",
-                      "caps": ["files"], "last_seen": now - 2 * 86_400, "is_self": false, "readable": true,
+                      "caps": ["files"], "last_seen": now - 2 * 86_400, "is_self": false, "removable": true, "readable": true,
                       "group": "g-phone", "group_name": "" }
                 ] })
             }

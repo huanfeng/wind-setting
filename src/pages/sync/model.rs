@@ -6,7 +6,7 @@ use std::rc::Rc;
 use serde_json::{Value, json};
 use wind_sync_ipc::{
     LINK_ERR_BAD_PASSPHRASE, LINK_ERR_BROKEN, LINK_ERR_NEED_PASSPHRASE, LINK_ERR_TOO_NEW,
-    LINK_IMPORT_UNKNOWN,
+    LINK_IMPORT_BUSY, LINK_IMPORT_UNKNOWN,
 };
 
 // ───────────────────────────── 纯逻辑（可测） ─────────────────────────────
@@ -417,7 +417,7 @@ pub(crate) fn classify_error(phase: &str, err: &str) -> ErrorKind {
 
 /// 命令 / 保存失败的文案与是否只是提示（非故障，不用红色）。
 pub(crate) fn failure_text(label: &str, e: &str) -> (String, bool) {
-    if e.contains(BUSY_MSG) {
+    if e.contains(BUSY_MSG) || e.trim() == LINK_IMPORT_BUSY {
         (e.to_string(), true)
     } else if e.contains(DENY_MSG) {
         (
@@ -762,6 +762,8 @@ pub(crate) enum LinkInspect {
     Preview(Vec<(String, String)>),
     /// 设了口令：露出口令框（口令不对也是这一类，要重输）。
     NeedPassphrase(String),
+    /// 能解析但设置过不了校验：确认页列出存储并给原因，不许导入。
+    Rejected(Vec<(String, String)>, String),
     /// 不完整、版本过新等：改了文本才有用。
     Invalid(String),
 }
@@ -776,6 +778,7 @@ pub(crate) fn parse_inspect(v: &Value) -> LinkInspect {
     match v.get("error_code").and_then(Value::as_str) {
         None => LinkInspect::Preview(link_preview_rows(v)),
         Some("need_passphrase" | "bad_passphrase") => LinkInspect::NeedPassphrase(text()),
+        Some("invalid_settings") => LinkInspect::Rejected(link_preview_rows(v), text()),
         Some(_) => LinkInspect::Invalid(text()),
     }
 }
@@ -1145,7 +1148,10 @@ pub(crate) struct DeviceView {
     pub platform: String,
     pub app_version: String,
     pub last_seen: i64,
+    /// 只用来标「本机」。
     pub is_self: bool,
+    /// core 给的能否移除（与本机同号的条目为 false，含未确认身份时别人的同号条目）。
+    pub can_remove: bool,
     /// false = 设备信息解不开（别的密钥写的或已损坏），名称为空。
     pub readable: bool,
     /// 所在组号与组名（旧数据可空）。
@@ -1175,9 +1181,9 @@ impl DeviceView {
         parts.join(" · ")
     }
 
-    /// 只有其他设备能移除。
+    /// 「移除」按钮：按 core 的 `removable`，与 `remove_device` 的拒绝规则一致。
     pub fn removable(&self) -> bool {
-        !self.is_self
+        self.can_remove
     }
 }
 
@@ -1201,6 +1207,7 @@ pub(crate) fn parse_devices(v: &Value) -> Vec<DeviceView> {
                     app_version: str_of(d, "app_version"),
                     last_seen: d.get("last_seen").and_then(Value::as_i64).unwrap_or(0),
                     is_self: d.get("is_self").and_then(Value::as_bool).unwrap_or(false),
+                    can_remove: d.get("removable").and_then(Value::as_bool).unwrap_or(false),
                     readable: d.get("readable").and_then(Value::as_bool).unwrap_or(true),
                     group: str_of(d, "group"),
                     group_name: str_of(d, "group_name"),
