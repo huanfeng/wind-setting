@@ -271,6 +271,7 @@ fn dev(id: &str, self_: bool, readable: bool, ts: i64) -> DeviceView {
         app_version: "0.132.0".into(),
         last_seen: ts,
         is_self: self_,
+        can_remove: !self_,
         readable,
         group: "g1".into(),
         group_name: String::new(),
@@ -323,10 +324,21 @@ fn last_seen_is_today_yesterday_or_date() {
 }
 
 #[test]
-fn self_device_has_no_remove_button() {
-    assert!(!dev("a", true, true, 1).removable());
-    assert!(dev("b", false, true, 1).removable());
-    assert!(dev("c", false, false, 1).removable(), "读不出的也能清理");
+fn remove_button_follows_core_removable() {
+    let devs = parse_devices(&json!({ "devices": [
+        { "id": "me", "is_self": true, "removable": false },
+        { "id": "same", "is_self": false, "removable": false },
+        { "id": "other", "is_self": false, "removable": true, "readable": false },
+        { "id": "old" }
+    ] }));
+    let get = |id: &str| devs.iter().find(|d| d.id == id).unwrap();
+    assert!(!get("me").removable());
+    assert!(
+        !get("same").removable() && !get("same").is_self,
+        "未确认身份时别人的同号条目：不是本机，也不能移除"
+    );
+    assert!(get("other").removable(), "读不出的也能清理");
+    assert!(!get("old").removable(), "缺字段不给移除");
 }
 
 #[test]
@@ -445,7 +457,7 @@ fn identity_options_restore_self_when_remote_has_my_id() {
         dev_in("me", "g1", "", "windows", 5),
         dev_in("o", "g2", "", "windows", 9),
     ];
-    let (opts, def) = identity_options_for(PlatformClass::Desktop, "me", &devs);
+    let (opts, def) = identity_options_for(PlatformClass::Desktop, "me", &devs, false);
     assert_eq!(
         opts,
         [
@@ -466,7 +478,7 @@ fn identity_options_otherwise_list_same_class_only() {
         dev_in("ph", "g3", "", "android", 99),
         unreadable,
     ];
-    let (opts, def) = identity_options_for(PlatformClass::Desktop, "mine", &devs);
+    let (opts, def) = identity_options_for(PlatformClass::Desktop, "mine", &devs, false);
     assert_eq!(
         opts,
         [
@@ -479,7 +491,7 @@ fn identity_options_otherwise_list_same_class_only() {
         "不列手机与不可读设备；按最近活跃"
     );
     assert_eq!(def, IdentityChoice::NewGroup);
-    let (m, _) = identity_options_for(PlatformClass::Mobile, "mine", &devs);
+    let (m, _) = identity_options_for(PlatformClass::Mobile, "mine", &devs, false);
     assert_eq!(
         m,
         [
@@ -488,7 +500,7 @@ fn identity_options_otherwise_list_same_class_only() {
             IdentityChoice::NewGroup
         ]
     );
-    let (empty, d) = identity_options_for(PlatformClass::Desktop, "mine", &[]);
+    let (empty, d) = identity_options_for(PlatformClass::Desktop, "mine", &[], false);
     assert_eq!(empty, [IdentityChoice::NewGroup]);
     assert_eq!(d, IdentityChoice::NewGroup);
 }
@@ -498,7 +510,7 @@ fn identity_options_skip_empty_group_and_unreadable_self() {
     let mut me = dev_in("me", "g1", "", "windows", 5);
     me.readable = false;
     let devs = vec![me, dev_in("w", "", "", "windows", 9)];
-    let (opts, def) = identity_options_for(PlatformClass::Desktop, "me", &devs);
+    let (opts, def) = identity_options_for(PlatformClass::Desktop, "me", &devs, false);
     assert_eq!(
         opts,
         [
@@ -1121,4 +1133,279 @@ fn refresh_usage_outcome_is_silent_on_success() {
     assert!(o.ok && o.toast.is_empty());
     let o = outcome("refresh_usage", &Err("正在同步，请稍后再试".into()));
     assert!(!o.ok && o.notice, "{o:?}");
+}
+
+#[test]
+fn display_name_prefers_status_then_settings() {
+    assert_eq!(display_name("Pixel 8", "书房"), "Pixel 8");
+    assert_eq!(display_name("  ", "书房"), "书房", "状态没有就退回设置");
+    assert_eq!(display_name("", ""), "未设置");
+}
+
+#[test]
+fn status_parses_device_name() {
+    let s = StatusView::parse(&json!({ "device_name": "desktop" }));
+    assert_eq!(s.device_name, "desktop");
+}
+
+#[test]
+fn export_link_outcome_needs_link() {
+    let o = outcome(
+        "export_link",
+        &Ok(json!({ "link": "windinput-sync#e1.x", "encrypted": true })),
+    );
+    assert!(o.ok);
+    assert_eq!(o.toast, "已复制配置文本（已加口令），粘贴后请清空剪贴板");
+    let o = outcome(
+        "export_link",
+        &Ok(json!({ "link": "windinput-sync#x", "encrypted": false })),
+    );
+    assert_eq!(
+        o.toast,
+        "已复制配置文本（未加口令），粘贴后请立即清空剪贴板"
+    );
+    let o = outcome("export_link", &Ok(json!({})));
+    assert!(!o.ok);
+    assert_eq!(o.toast, "同步进程没有返回配置文本");
+    let o = outcome("export_link", &Err("尚未保存存储凭据".into()));
+    assert_eq!(o.toast, "导出配置文本失败：尚未保存存储凭据");
+    assert_eq!(
+        export_link_cmd(""),
+        Ok(("export_link", json!({ "passphrase": "" })))
+    );
+}
+
+#[test]
+fn export_passphrase_needs_eight_chars_unless_blank() {
+    assert!(export_link_cmd("   ").is_ok(), "全空白同不加口令");
+    assert_eq!(
+        export_link_cmd(" 1234567 "),
+        Err("口令至少 8 个字符，或留空不加密".to_string()),
+        "同 core：去掉首尾空白后计数"
+    );
+    assert!(
+        export_link_cmd("一二三四五六七八").is_ok(),
+        "按字符而非字节计"
+    );
+}
+
+#[test]
+fn link_preview_shows_location_account_and_cert() {
+    let rows = link_preview_rows(&json!({
+        "encrypted": true,
+        "backend": { "type": "webdav", "url": "https://dav.example.com/dav/", "user": "me" },
+        "skip_cert_verify": true
+    }));
+    let row = |k: &str, v: &str| (k.to_string(), v.to_string());
+    assert_eq!(
+        rows,
+        vec![
+            row("存储类型", "WebDAV"),
+            row("地址", "https://dav.example.com/dav/"),
+            row("用户名", "me"),
+            row("证书验证", "跳过（自签名证书的自建服务）"),
+        ]
+    );
+    let rows = link_preview_rows(&json!({
+        "backend": { "type": "s3", "endpoint": "https://s3.example.com", "region": "auto",
+                     "bucket": "b", "prefix": "windinput/", "access_key_id": "AK", "path_style": false }
+    }));
+    assert_eq!(
+        rows,
+        vec![
+            row("存储类型", "S3 兼容存储"),
+            row("Endpoint", "https://s3.example.com"),
+            row("Bucket", "b/windinput/"),
+            row("Access Key ID", "AK"),
+            row("证书验证", "正常验证"),
+        ]
+    );
+}
+
+#[test]
+fn import_timeout_is_unknown_not_failure() {
+    assert!(link_result_unknown(
+        "导入仍在进行，结果未知，请稍后刷新同步状态"
+    ));
+    assert!(link_result_unknown("core 无响应(超过 200s)"));
+    assert!(!link_result_unknown("口令不对"));
+    assert!(
+        !link_result_unknown("导入失败：结果未知以外的错误"),
+        "整串比对，不靠关键字"
+    );
+    assert_eq!(
+        wind_sync_ipc::LINK_IMPORT_UNKNOWN,
+        "导入仍在进行，结果未知，请稍后刷新同步状态"
+    );
+}
+
+#[test]
+fn link_steps_send_passphrase_only_once_core_asked() {
+    assert_eq!(import_link_steps("  ", "", false), Err("请粘贴配置文本"));
+    assert_eq!(
+        inspect_link_steps("windinput-sync#e1.x", "", true),
+        Err("这段配置文本设了口令，请输入口令")
+    );
+    let steps = inspect_link_steps("windinput-sync#e1.x", "", false).unwrap();
+    assert_eq!(
+        steps,
+        vec![(
+            "sync.command",
+            json!({ "op": "inspect_link", "args": { "link": "windinput-sync#e1.x" } })
+        )],
+        "第一次不带口令，由 core 判断"
+    );
+    let steps = import_link_steps("windinput-sync#e1.x", "12345678", true).unwrap();
+    assert_eq!(steps[0].1["op"], "import_link");
+    assert_eq!(steps[0].1["args"]["passphrase"], "12345678");
+    assert_eq!(steps[1].0, "sync.status");
+}
+
+#[test]
+fn inspect_reply_is_classified_by_error_code() {
+    let e = |code: &str, text: &str| json!({ "error_code": code, "error": text });
+    assert_eq!(
+        parse_inspect(&e("need_passphrase", "这段配置文本设了口令，请输入口令")),
+        LinkInspect::NeedPassphrase("这段配置文本设了口令，请输入口令".into())
+    );
+    assert_eq!(
+        parse_inspect(&e("bad_passphrase", "口令不对")),
+        LinkInspect::NeedPassphrase("口令不对".into())
+    );
+    assert_eq!(
+        parse_inspect(&e(
+            "too_new",
+            "配置文本来自更新版本的清风输入法，请先升级本机"
+        )),
+        LinkInspect::Invalid("配置文本来自更新版本的清风输入法，请先升级本机".into())
+    );
+    assert_eq!(
+        parse_inspect(&json!({ "error_code": "broken" })),
+        LinkInspect::Invalid("配置文本不完整或已损坏，请重新复制完整内容".into()),
+        "没带文案时用 core 的原文常量"
+    );
+    assert!(matches!(
+        parse_inspect(&json!({ "encrypted": false, "backend": { "type": "webdav" } })),
+        LinkInspect::Preview(_)
+    ));
+}
+
+#[test]
+fn link_errors_shown_verbatim_others_labelled() {
+    for e in [
+        "配置文本不完整或已损坏，请重新复制完整内容",
+        "这段配置文本设了口令，请输入口令",
+        "口令不对",
+        "配置文本来自更新版本的清风输入法，请先升级本机",
+    ] {
+        assert_eq!(link_error_text(e), e);
+    }
+    assert!(link_error_needs_passphrase("口令不对"));
+    assert!(link_error_needs_passphrase(
+        "这段配置文本设了口令，请输入口令"
+    ));
+    assert!(!link_error_needs_passphrase(
+        "配置文本不完整或已损坏，请重新复制完整内容"
+    ));
+    assert_eq!(link_error_text("同步密钥不对"), "同步密钥不对");
+    assert_eq!(
+        link_error_text("认证失败：401"),
+        "导入配置文本失败：认证失败：401"
+    );
+}
+
+#[test]
+fn same_id_default_decides_restore_or_new_device() {
+    let devs = vec![dev_in("pixel-8", "g1", "", "android", 5)];
+    let (opts, def) = identity_options_for(PlatformClass::Mobile, "pixel-8", &devs, true);
+    assert_eq!(
+        opts,
+        [
+            IdentityChoice::Restore("pixel-8".into()),
+            IdentityChoice::NewDevice
+        ],
+        "恢复仍列出，供主动选"
+    );
+    assert_eq!(
+        def,
+        IdentityChoice::NewDevice,
+        "同型号另一台：默认作为新设备"
+    );
+    let (_, def) = identity_options_for(PlatformClass::Mobile, "pixel-8", &devs, false);
+    assert_eq!(def, IdentityChoice::Restore("pixel-8".into()));
+    assert_eq!(
+        identity_commands(&IdentityChoice::NewDevice),
+        vec![("confirm_identity", json!({}))]
+    );
+}
+
+#[test]
+fn status_reads_same_id_default() {
+    let p = |v: Value| StatusView::parse(&v).same_id_new_device;
+    assert!(!p(json!({ "same_id_default": "restore" })));
+    assert!(p(json!({ "same_id_default": "new_device" })));
+    assert!(p(json!({})), "缺字段按新设备，宁可多一台也不顶替");
+}
+
+#[test]
+fn link_target_matches_saved_storage() {
+    let target = link_target(&json!({
+        "backend": { "type": "webdav", "url": "https://dav.example.com/dav/", "user": "me" }
+    }));
+    let saved = Form {
+        wd_url: "https://dav.example.com/dav/".into(),
+        wd_user: "me".into(),
+        ..Form::default()
+    };
+    assert!(storage_is(&saved, &target));
+    assert!(!storage_is(&Form::default(), &target), "还没存储设置");
+    let other = Form {
+        wd_url: "https://old.example.com/".into(),
+        ..saved
+    };
+    assert!(!storage_is(&other, &target));
+}
+
+#[test]
+fn import_busy_is_a_notice() {
+    assert_eq!(
+        failure_text("保存同步间隔", "正在导入配置文本，请稍后"),
+        ("正在导入配置文本，请稍后".to_string(), true)
+    );
+    let o = outcome("interval", &Err(wind_sync_ipc::LINK_IMPORT_BUSY.into()));
+    assert!(o.notice && !o.ok, "提示而非失败弹框");
+}
+
+#[test]
+fn invalid_settings_lists_storage_with_reason() {
+    let v = json!({
+        "encrypted": false, "error_code": "invalid_settings",
+        "error": "WebDAV 明文 http 只允许内网地址",
+        "backend": { "type": "webdav", "url": "http://***@dav.example.com/", "user": "me" },
+        "skip_cert_verify": false
+    });
+    match parse_inspect(&v) {
+        LinkInspect::Rejected(rows, why) => {
+            assert_eq!(why, "WebDAV 明文 http 只允许内网地址");
+            assert!(
+                rows.contains(&("地址".into(), "http://***@dav.example.com/".into())),
+                "遮过的地址原样显示"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    let too_new = json!({ "encrypted": true, "error_code": "too_new", "error": "配置文本来自更新版本的清风输入法，请先升级本机" });
+    assert_eq!(
+        parse_inspect(&too_new),
+        LinkInspect::Invalid("配置文本来自更新版本的清风输入法，请先升级本机".into()),
+        "too_new 带 encrypted 也只报原因，不要口令"
+    );
+}
+
+#[test]
+fn adopt_failure_text_has_no_failure_prefix() {
+    let e = "配置已导入，但读取同步设置失败：拒绝访问";
+    assert!(link_adopt_failed(e));
+    assert_eq!(link_error_text(e), e);
+    assert!(!link_adopt_failed("认证失败：401"));
 }

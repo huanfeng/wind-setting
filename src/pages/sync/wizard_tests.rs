@@ -9,6 +9,7 @@ fn dev_in(id: &str, group: &str, gname: &str, platform: &str, ts: i64) -> Device
         app_version: "0.132.0".into(),
         last_seen: ts,
         is_self: false,
+        can_remove: true,
         readable: true,
         group: group.into(),
         group_name: gname.into(),
@@ -183,7 +184,7 @@ fn identity_view_when_my_id_exists() {
         dev_in("me", "g1", "家里", "windows", local_ts(25, 9)),
         dev_in("o", "g2", "", "windows", 9),
     ];
-    let (opts, def) = identity_options_for(PlatformClass::Desktop, "me", &devs);
+    let (opts, def) = identity_options_for(PlatformClass::Desktop, "me", &devs, false);
     let v = identity_view(&opts, &def, "me", &devs, today());
     assert_eq!(v.mine, "恢复为 me（上次活跃：今天 09:30）");
     assert_eq!(v.default_mode, 0);
@@ -201,7 +202,7 @@ fn identity_view_lists_devices_and_groups_otherwise() {
         dev_in("w2", "g1", "家里", "linux", local_ts(25, 9)),
         dev_in("w3", "g2", "", "windows", local_ts(20, 9)),
     ];
-    let (opts, def) = identity_options_for(PlatformClass::Desktop, "mine", &devs);
+    let (opts, def) = identity_options_for(PlatformClass::Desktop, "mine", &devs, false);
     let v = identity_view(&opts, &def, "mine", &devs, today());
     assert_eq!(v.mine, "");
     assert_eq!(v.default_mode, 2, "默认新建独立组");
@@ -229,7 +230,7 @@ fn identity_view_lists_devices_and_groups_otherwise() {
 
 #[test]
 fn identity_view_with_empty_roster_only_offers_new_group() {
-    let (opts, def) = identity_options_for(PlatformClass::Desktop, "mine", &[]);
+    let (opts, def) = identity_options_for(PlatformClass::Desktop, "mine", &[], false);
     let v = identity_view(&opts, &def, "mine", &[], today());
     assert!(v.devices.is_empty() && v.groups.is_empty());
     assert_eq!(
@@ -483,7 +484,7 @@ fn identity_view_takes_default_from_options() {
         dev_in("w1", "g1", "家里", "windows", 5),
         dev_in("w2", "g2", "", "windows", 9),
     ];
-    let (opts, _) = identity_options_for(PlatformClass::Desktop, "mine", &devs);
+    let (opts, _) = identity_options_for(PlatformClass::Desktop, "mine", &devs, false);
     let v = identity_view(
         &opts,
         &IdentityChoice::Join("g1".into()),
@@ -504,20 +505,25 @@ fn identity_view_takes_default_from_options() {
 
 #[test]
 fn devices_reply_builds_options_with_default() {
-    let ui = SyncUi::new();
-    ui.device.set("desktop-7f3k".into());
-    ui.open_identity_dialog();
-    assert!(ui.identity_dialog.get() && !ui.id_loaded.get());
-    ui.on_wizard(
-        WizOp::Devices,
+    let roster = || {
         Ok(vec![json!({ "devices": [
             { "id": "desktop-7f3k", "name": "台式机", "platform": "windows", "last_seen": 1,
-              "readable": true, "group": "g", "group_name": "家里" }
-        ] })]),
-    );
-    assert!(ui.id_loaded.get());
-    assert!(ui.id_view.get().mine.starts_with("恢复为 desktop-7f3k"));
-    assert_eq!(ui.id_mode.get(), 0);
+              "readable": true, "is_self": false, "group": "g", "group_name": "家里" }
+        ] })])
+    };
+    for (default, mode) in [("restore", 0), ("new_device", 1)] {
+        let ui = SyncUi::new();
+        ui.apply_status(&json!({
+            "installed": true, "joined": true, "needs_identity": true,
+            "device": "desktop-7f3k", "same_id_default": default
+        }));
+        ui.open_identity_dialog();
+        assert!(ui.identity_dialog.get() && !ui.id_loaded.get());
+        ui.on_wizard(WizOp::Devices, roster());
+        assert!(ui.id_loaded.get());
+        assert!(ui.id_view.get().mine.starts_with("恢复为 desktop-7f3k"));
+        assert_eq!(ui.id_mode.get(), mode, "same_id_default = {default}");
+    }
 }
 
 #[test]
@@ -596,4 +602,366 @@ fn dialogs_stay_open_while_a_key_is_on_its_way() {
     ui.close_wizard();
     ui.close_storage_dialog();
     assert!(!ui.wizard.get() && !ui.storage_dialog.get());
+}
+
+const ENC_LINK: &str = "windinput-sync#e1.abcdef";
+
+fn link_wizard(configured: bool) -> SyncUi {
+    let ui = SyncUi::new();
+    if configured {
+        ui.apply_status(&json!({ "installed": true, "joined": true }));
+    }
+    ui.open_wizard_link();
+    ui
+}
+
+fn inspected() -> Result<Vec<Value>, (usize, String)> {
+    Ok(vec![json!({
+        "encrypted": true,
+        "backend": { "type": "webdav", "url": "https://dav.example.com/dav/", "user": "me" },
+        "skip_cert_verify": false
+    })])
+}
+
+/// 粘贴、core 要口令、填口令后解析通过，停在确认页。
+fn at_confirm(configured: bool) -> SyncUi {
+    let ui = link_wizard(configured);
+    ui.link_text.set(ENC_LINK.into());
+    ui.on_wizard(
+        WizOp::InspectLink,
+        need_pass("need_passphrase", "这段配置文本设了口令，请输入口令"),
+    );
+    ui.link_pass.set("12345678".into());
+    ui.on_wizard(WizOp::InspectLink, inspected());
+    ui
+}
+
+fn need_pass(code: &str, text: &str) -> Result<Vec<Value>, (usize, String)> {
+    Ok(vec![
+        json!({ "encrypted": true, "error_code": code, "error": text }),
+    ])
+}
+
+#[test]
+fn passphrase_box_appears_when_core_asks() {
+    let ui = link_wizard(false);
+    ui.link_text.set(ENC_LINK.into());
+    assert!(!ui.link_need_pass.get(), "先不带口令解析");
+    ui.on_wizard(
+        WizOp::InspectLink,
+        need_pass("need_passphrase", "这段配置文本设了口令，请输入口令"),
+    );
+    assert!(ui.link_need_pass.get());
+    assert_eq!(ui.wiz_err.get(), "这段配置文本设了口令，请输入口令");
+    assert!(ui.link_rows.get().is_empty());
+    ui.wizard_next();
+    assert_eq!(
+        ui.wiz_err.get(),
+        "这段配置文本设了口令，请输入口令",
+        "口令框露出后必填"
+    );
+    ui.link_pass.set("wrong-pass".into());
+    ui.on_wizard(WizOp::InspectLink, need_pass("bad_passphrase", "口令不对"));
+    assert_eq!(ui.wiz_err.get(), "口令不对");
+    assert!(ui.link_need_pass.get() && ui.link_rows.get().is_empty());
+}
+
+#[test]
+fn broken_text_reported_inline() {
+    let ui = link_wizard(false);
+    ui.link_text.set("bad".into());
+    ui.on_wizard(
+        WizOp::InspectLink,
+        Ok(vec![json!({ "error_code": "broken", "error": "配置文本不完整或已损坏，请重新复制完整内容" })]),
+    );
+    assert_eq!(
+        ui.wiz_err.get(),
+        "配置文本不完整或已损坏，请重新复制完整内容"
+    );
+    assert!(!ui.link_need_pass.get());
+}
+
+#[test]
+fn import_rejecting_passphrase_goes_back_to_paste_with_box() {
+    let ui = at_confirm(false);
+    ui.link_need_pass.set(false);
+    ui.on_wizard(WizOp::ImportLink, Err((0, "口令不对".into())));
+    assert!(ui.link_rows.get().is_empty(), "回粘贴页");
+    assert!(ui.link_need_pass.get());
+    assert_eq!(ui.wiz_err.get(), "口令不对");
+}
+
+#[test]
+fn inspect_shows_storage_for_confirmation() {
+    let ui = at_confirm(false);
+    assert_eq!(ui.wiz_step.get(), WizStep::Storage);
+    let rows = ui.link_rows.get();
+    assert!(rows.contains(&(
+        "地址".to_string(),
+        "https://dav.example.com/dav/".to_string()
+    )));
+    assert!(rows.contains(&("用户名".to_string(), "me".to_string())));
+    assert_eq!(ui.link_text.get(), ENC_LINK, "确认前不清，导入要用");
+}
+
+#[test]
+fn inspect_failure_stays_on_paste() {
+    let ui = link_wizard(false);
+    ui.link_text.set(ENC_LINK.into());
+    ui.on_wizard(WizOp::InspectLink, Err((0, "缺少参数 link".into())));
+    assert!(ui.link_rows.get().is_empty());
+    assert_eq!(ui.wiz_err.get(), "导入配置文本失败：缺少参数 link");
+    assert_eq!(ui.link_text.get(), ENC_LINK, "失败不清，免得重贴");
+}
+
+#[test]
+fn link_import_goes_to_identity_and_clears_inputs() {
+    let ui = at_confirm(false);
+    ui.on_wizard(
+        WizOp::ImportLink,
+        Ok(vec![
+            json!({ "ok": true, "settings": {} }),
+            json!({ "installed": true, "joined": true, "needs_identity": true }),
+        ]),
+    );
+    assert_eq!(ui.wiz_step.get(), WizStep::Identity, "同粘贴密钥加入之后");
+    assert_eq!(
+        (ui.link_text.get(), ui.link_pass.get()),
+        (String::new(), String::new())
+    );
+    assert!(!ui.link_mode.get() && ui.link_rows.get().is_empty());
+}
+
+#[test]
+fn link_import_without_identity_finishes() {
+    let ui = at_confirm(false);
+    ui.on_wizard(
+        WizOp::ImportLink,
+        Ok(vec![
+            json!({ "ok": true }),
+            json!({ "installed": true, "joined": true }),
+        ]),
+    );
+    assert_eq!(ui.wiz_step.get(), WizStep::Done);
+    assert_eq!(ui.wiz_done.get(), "已加入同步库，同步会在后台开始。");
+}
+
+#[test]
+fn link_import_failure_stays_on_confirm_with_text_kept() {
+    let ui = at_confirm(false);
+    ui.on_wizard(WizOp::ImportLink, Err((0, "认证失败：401".into())));
+    assert_eq!(ui.wiz_step.get(), WizStep::Storage);
+    assert_eq!(ui.wiz_err.get(), "导入配置文本失败：认证失败：401");
+    assert!(!ui.link_rows.get().is_empty());
+    assert_eq!(ui.link_text.get(), ENC_LINK);
+}
+
+#[test]
+fn link_import_timeout_is_unknown_not_error() {
+    let ui = at_confirm(false);
+    ui.link_importing.set(true);
+    ui.on_wizard(
+        WizOp::ImportLink,
+        Err((0, "导入仍在进行，结果未知，请稍后刷新同步状态".into())),
+    );
+    assert!(ui.link_unknown.get());
+    assert_eq!(ui.wiz_err.get(), "", "不当失败");
+    assert!(!ui.link_importing.get(), "结束了，向导可以关");
+    ui.close_wizard();
+    assert!(!ui.wizard.get());
+}
+
+#[test]
+fn wizard_cannot_close_while_importing() {
+    let ui = at_confirm(false);
+    ui.link_importing.set(true);
+    ui.close_wizard();
+    assert!(ui.wizard.get());
+}
+
+#[test]
+fn link_import_checks_before_sending() {
+    let ui = link_wizard(false);
+    ui.wizard_next();
+    assert_eq!(ui.wiz_err.get(), "请粘贴配置文本");
+    ui.link_text.set(ENC_LINK.into());
+    ui.link_need_pass.set(true);
+    ui.wizard_next();
+    assert_eq!(ui.wiz_err.get(), "这段配置文本设了口令，请输入口令");
+    assert!(!ui.busy.get() && ui.link_rows.get().is_empty());
+}
+
+#[test]
+fn configured_device_must_ack_replacement() {
+    let ui = at_confirm(true);
+    ui.wizard_next();
+    assert!(ui.wiz_err.get().contains("将替换当前存储与同步密钥"));
+    ui.link_ack.set(true);
+    ui.wizard_next();
+    assert_eq!(ui.wiz_err.get(), "", "勾了就放行（单测无通道，不真发）");
+    assert!(!ui.link_importing.get(), "没发出去不算在途");
+}
+
+#[test]
+fn back_from_confirm_keeps_text_and_drops_ack() {
+    let ui = at_confirm(true);
+    ui.link_ack.set(true);
+    ui.link_back();
+    assert!(ui.link_rows.get().is_empty() && !ui.link_ack.get());
+    assert_eq!(ui.link_text.get(), ENC_LINK);
+}
+
+#[test]
+fn switching_back_to_manual_forgets_link_input() {
+    let ui = at_confirm(true);
+    ui.link_ack.set(true);
+    ui.set_link_mode(false);
+    assert!(!ui.link_mode.get());
+    assert_eq!(ui.link_text.get(), "");
+    assert!(!ui.link_ack.get() && ui.link_rows.get().is_empty());
+    assert!(!ui.link_need_pass.get(), "换一段文本重新来");
+    ui.open_wizard();
+    assert!(!ui.link_mode.get(), "「开始配置…」照旧从手动填写开始");
+}
+
+fn unknown_after_confirm(configured: bool) -> SyncUi {
+    let ui = at_confirm(configured);
+    ui.on_wizard(
+        WizOp::ImportLink,
+        Err((0, "导入仍在进行，结果未知，请稍后刷新同步状态".into())),
+    );
+    assert!(ui.link_unknown.get());
+    ui
+}
+
+fn imported_storage() -> Form {
+    Form {
+        enabled: true,
+        wd_url: "https://dav.example.com/dav/".into(),
+        wd_user: "me".into(),
+        ..Form::default()
+    }
+}
+
+#[test]
+fn back_is_refused_while_result_unknown() {
+    let ui = unknown_after_confirm(false);
+    ui.link_back_clicked();
+    assert!(
+        !ui.link_rows.get().is_empty(),
+        "结果未知时不回粘贴页，免得二次导入"
+    );
+}
+
+#[test]
+fn unknown_import_advances_to_identity_once_landed() {
+    let ui = unknown_after_confirm(false);
+    // 还在导入：状态没变，保持提示。
+    ui.apply_status(&json!({ "installed": true, "joined": false }));
+    assert!(ui.link_unknown.get());
+    assert_eq!(ui.wiz_step.get(), WizStep::Storage);
+    ui.apply_form(&imported_storage());
+    ui.apply_status(&json!({ "installed": true, "joined": true, "needs_identity": true }));
+    assert_eq!(ui.wiz_step.get(), WizStep::Identity);
+    assert!(!ui.link_unknown.get() && !ui.link_mode.get());
+}
+
+#[test]
+fn unknown_import_on_configured_device_waits_for_new_storage() {
+    let ui = unknown_after_confirm(true);
+    ui.apply_form(&Form {
+        wd_url: "https://old.example.com/".into(),
+        wd_user: "me".into(),
+        ..Form::default()
+    });
+    ui.apply_status(&json!({ "installed": true, "joined": true }));
+    assert!(ui.link_unknown.get(), "已配置但还是旧存储：仍在导入");
+    ui.apply_form(&imported_storage());
+    assert_eq!(ui.wiz_step.get(), WizStep::Done, "同一套身份，不用再确认");
+}
+
+#[test]
+fn landed_step_rules() {
+    let t = imported_storage();
+    assert_eq!(
+        link_landed_step(&t, &t, true, true),
+        Some(WizStep::Identity)
+    );
+    assert_eq!(link_landed_step(&t, &t, true, false), Some(WizStep::Done));
+    assert_eq!(link_landed_step(&t, &t, false, false), None);
+    assert_eq!(link_landed_step(&Form::default(), &t, true, true), None);
+}
+
+#[test]
+fn rejected_settings_show_reason_and_block_import() {
+    let ui = link_wizard(false);
+    ui.link_text.set("windinput-sync#eyJ2IjoxfQ".into());
+    ui.on_wizard(
+        WizOp::InspectLink,
+        Ok(vec![json!({
+            "encrypted": false, "error_code": "invalid_settings",
+            "error": "WebDAV 明文 http 只允许内网地址",
+            "backend": { "type": "webdav", "url": "http://dav.example.com/", "user": "me" }
+        })]),
+    );
+    assert!(!ui.link_rows.get().is_empty(), "仍列出存储");
+    assert_eq!(ui.link_reject.get(), "WebDAV 明文 http 只允许内网地址");
+    assert_eq!(ui.wiz_err.get(), "");
+    ui.wizard_next();
+    assert!(
+        !ui.link_importing.get() && ui.wiz_err.get().is_empty(),
+        "不发导入"
+    );
+    ui.link_back_clicked();
+    assert!(ui.link_rows.get().is_empty() && ui.link_reject.get().is_empty());
+}
+
+#[test]
+fn second_import_busy_is_shown_as_is() {
+    let ui = at_confirm(false);
+    ui.on_wizard(
+        WizOp::ImportLink,
+        Err((0, "正在导入配置文本，请稍后".into())),
+    );
+    assert_eq!(ui.wiz_err.get(), "正在导入配置文本，请稍后");
+    assert!(!ui.link_unknown.get());
+}
+
+#[test]
+fn refreshing_without_landing_allows_going_back() {
+    let ui = unknown_after_confirm(false);
+    // 单测无通道：只记下点过刷新，状态由下面手动送达。
+    ui.refresh_link_status();
+    ui.apply_status(&json!({
+        "installed": true, "joined": false, "phase": "error", "last_error": "认证失败：401"
+    }));
+    assert!(ui.link_unknown.get(), "没落地，提示还在");
+    assert_eq!(
+        ui.error.get(),
+        "认证失败：401",
+        "确认页显示状态里的最近错误"
+    );
+    ui.link_back_clicked();
+    assert!(
+        ui.link_rows.get().is_empty(),
+        "刷新过仍未落地：可以返回修改重试"
+    );
+    assert!(!ui.link_unknown.get() && !ui.link_refreshed.get());
+}
+
+#[test]
+fn imported_but_adopt_failed_is_shown_verbatim_and_waits_for_status() {
+    let ui = at_confirm(false);
+    let e = format!("{}：权限不足", wind_sync_ipc::LINK_IMPORT_ADOPT_FAILED);
+    ui.on_wizard(WizOp::ImportLink, Err((0, e.clone())));
+    assert_eq!(ui.wiz_err.get(), e, "原文显示，不加「导入配置文本失败：」");
+    assert!(ui.link_unknown.get(), "按已导入等状态，不许再导一次");
+    ui.apply_form(&imported_storage());
+    ui.apply_status(&json!({ "installed": true, "joined": true, "needs_identity": true }));
+    assert_eq!(
+        ui.wiz_step.get(),
+        WizStep::Identity,
+        "设置读到后照常确认身份"
+    );
+    assert_eq!(ui.wiz_err.get(), "");
 }

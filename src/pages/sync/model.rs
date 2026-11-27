@@ -4,6 +4,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use serde_json::{Value, json};
+use wind_sync_ipc::{
+    LINK_ERR_BAD_PASSPHRASE, LINK_ERR_BROKEN, LINK_ERR_NEED_PASSPHRASE, LINK_ERR_TOO_NEW,
+    LINK_IMPORT_ADOPT_FAILED, LINK_IMPORT_BUSY, LINK_IMPORT_UNKNOWN,
+};
 
 // ───────────────────────────── 纯逻辑（可测） ─────────────────────────────
 
@@ -43,11 +47,16 @@ pub(crate) struct StatusView {
     pub joined: bool,
     /// 本机设备号。
     pub device: String,
+    /// 本机在名册里的显示名（设置里没填时是同步进程取的默认名；从没跑过同步时为空）。
+    pub device_name: String,
     /// 本机所在组号与组名（组名可空）。
     pub group: String,
     pub group_name: String,
     /// 需要用户确认本机身份（首次加入远端后）。
     pub needs_identity: bool,
+    /// 名册里有与本机同号的设备时默认「作为新设备」（core `same_id_default`：型号或随机码派生的号，
+    /// 同号多半是另一台）；为假（`restore`，由主机名或自起的名字派生）才默认恢复。
+    pub same_id_new_device: bool,
     /// 已移除（不在名册里）但远端仍有学习数据的设备号；旧版 core 没有这个字段。
     pub removed_with_data: Vec<String>,
     /// 远端空间占用的缓存；从未统计过（或旧版 core）为 None。
@@ -295,9 +304,11 @@ impl StatusView {
             has_secret: b("has_secret"),
             joined: b("joined"),
             device: s("device"),
+            device_name: s("device_name"),
             group: s("group"),
             group_name: s("group_name"),
             needs_identity: b("needs_identity"),
+            same_id_new_device: v.get("same_id_default").and_then(Value::as_str) != Some("restore"),
             removed_with_data: v
                 .get("removed_with_data")
                 .and_then(Value::as_array)
@@ -406,7 +417,7 @@ pub(crate) fn classify_error(phase: &str, err: &str) -> ErrorKind {
 
 /// 命令 / 保存失败的文案与是否只是提示（非故障，不用红色）。
 pub(crate) fn failure_text(label: &str, e: &str) -> (String, bool) {
-    if e.contains(BUSY_MSG) {
+    if e.contains(BUSY_MSG) || e.trim() == LINK_IMPORT_BUSY {
         (e.to_string(), true)
     } else if e.contains(DENY_MSG) {
         (
@@ -629,6 +640,209 @@ pub(crate) fn key_error_text(label: &str, e: &str) -> String {
         failure_text(label, e).0
     }
 }
+
+/// 本机卡「显示名称」：状态里的显示名优先（含默认名），没有就用设置里的。
+pub(crate) fn display_name(status_name: &str, settings_name: &str) -> String {
+    [status_name, settings_name]
+        .iter()
+        .map(|n| n.trim())
+        .find(|n| !n.is_empty())
+        .unwrap_or("未设置")
+        .to_string()
+}
+
+// ───────────────────────────── 配置文本 ─────────────────────────────
+
+/// 导出口令的最短字符数（与 core `link::MIN_PASSPHRASE_CHARS` 对齐）。
+pub(crate) const MIN_PASSPHRASE_CHARS: usize = 8;
+
+/// 导出配置文本；口令留空（含全空白）即不加密，非空时至少 8 个字符（同 core，按去掉首尾空白后计）。
+pub(crate) fn export_link_cmd(passphrase: &str) -> Result<(&'static str, Value), String> {
+    let n = passphrase.trim().chars().count();
+    if n > 0 && n < MIN_PASSPHRASE_CHARS {
+        return Err(format!(
+            "口令至少 {MIN_PASSPHRASE_CHARS} 个字符，或留空不加密"
+        ));
+    }
+    Ok(("export_link", json!({ "passphrase": passphrase })))
+}
+
+/// `import_link` / `inspect_link` 的参数。`need_pass` 是 core 说过这段文本设了口令（口令框已露出）：
+/// 这时口令必填并随参数带上；否则不带，由 core 判断要不要。
+fn link_args(link: &str, passphrase: &str, need_pass: bool) -> Result<Value, &'static str> {
+    if link.trim().is_empty() {
+        return Err("请粘贴配置文本");
+    }
+    let mut args = json!({ "link": link });
+    if need_pass {
+        if passphrase.is_empty() {
+            return Err(LINK_ERR_NEED_PASSPHRASE);
+        }
+        args["passphrase"] = json!(passphrase);
+    }
+    Ok(args)
+}
+
+/// 导入前先解析（不连接），给用户看存储位置再确认。
+pub(crate) fn inspect_link_steps(
+    link: &str,
+    passphrase: &str,
+    need_pass: bool,
+) -> Result<Vec<Step>, &'static str> {
+    let args = link_args(link, passphrase, need_pass)?;
+    Ok(vec![(
+        "sync.command",
+        json!({ "op": "inspect_link", "args": args }),
+    )])
+}
+
+/// `inspect_link` 回执里的存储设置（不含机密）：导入结果未知时据它判断本机是否已换过去。
+pub(crate) fn link_target(v: &Value) -> Form {
+    Form::from_settings(&json!({
+        "backend": v.get("backend").cloned().unwrap_or(Value::Null),
+        "skip_cert_verify": v.get("skip_cert_verify").cloned().unwrap_or(Value::Null),
+    }))
+}
+
+/// 已保存的存储就是配置文本里的那个（导入已落地）。
+pub(crate) fn storage_is(saved: &Form, target: &Form) -> bool {
+    !saved.backend_blank() && !backend_location_changed(saved, target)
+}
+
+/// `inspect_link` 回执 → 确认页的各行 `(名称, 值)`。不含密码与密钥（回执里本就没有）。
+pub(crate) fn link_preview_rows(v: &Value) -> Vec<(String, String)> {
+    let f = link_target(v);
+    let row = |k: &str, v: &str| (k.to_string(), v.to_string());
+    let mut rows = if f.s3 {
+        let mut bucket = f.s3_bucket.clone();
+        if !f.s3_prefix.is_empty() {
+            bucket = format!("{bucket}/{}", f.s3_prefix.trim_start_matches('/'));
+        }
+        vec![
+            row("存储类型", "S3 兼容存储"),
+            row("Endpoint", &f.s3_endpoint),
+            row("Bucket", &bucket),
+            row("Access Key ID", &f.s3_access_key_id),
+        ]
+    } else {
+        vec![
+            row("存储类型", "WebDAV"),
+            row("地址", &f.wd_url),
+            row("用户名", &f.wd_user),
+        ]
+    };
+    rows.push(row(
+        "证书验证",
+        if f.skip_cert_verify {
+            "跳过（自签名证书的自建服务）"
+        } else {
+            "正常验证"
+        },
+    ));
+    rows
+}
+
+/// 导入配置文本，之后读一次状态（看是否待确认身份）。原文原样转发，格式整理交给 core。
+pub(crate) fn import_link_steps(
+    link: &str,
+    passphrase: &str,
+    need_pass: bool,
+) -> Result<Vec<Step>, &'static str> {
+    let args = link_args(link, passphrase, need_pass)?;
+    Ok(vec![
+        ("sync.command", json!({ "op": "import_link", "args": args })),
+        ("sync.status", json!({})),
+    ])
+}
+
+/// `inspect_link` 回执的归类。解析失败走正常回执，带 `error_code`（见 core `wind_sync_ipc`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LinkInspect {
+    /// 解析成功：确认页的各行。
+    Preview(Vec<(String, String)>),
+    /// 设了口令：露出口令框（口令不对也是这一类，要重输）。
+    NeedPassphrase(String),
+    /// 能解析但设置过不了校验：确认页列出存储并给原因，不许导入。
+    Rejected(Vec<(String, String)>, String),
+    /// 不完整、版本过新等：改了文本才有用。
+    Invalid(String),
+}
+
+pub(crate) fn parse_inspect(v: &Value) -> LinkInspect {
+    let text = || {
+        v.get("error")
+            .and_then(Value::as_str)
+            .unwrap_or(LINK_ERR_BROKEN)
+            .to_string()
+    };
+    match v.get("error_code").and_then(Value::as_str) {
+        None => LinkInspect::Preview(link_preview_rows(v)),
+        Some("need_passphrase" | "bad_passphrase") => LinkInspect::NeedPassphrase(text()),
+        Some("invalid_settings") => LinkInspect::Rejected(link_preview_rows(v), text()),
+        Some(_) => LinkInspect::Invalid(text()),
+    }
+}
+
+/// 导入失败的文案：配置文本的解析错误（core 原文，整串比对）原样显示；其余同加入同步库，带上动作名。
+pub(crate) fn link_error_text(e: &str) -> String {
+    let e = e.trim();
+    if link_adopt_failed(e) {
+        return e.to_string();
+    }
+    if [
+        LINK_ERR_BROKEN,
+        LINK_ERR_NEED_PASSPHRASE,
+        LINK_ERR_BAD_PASSPHRASE,
+        LINK_ERR_TOO_NEW,
+    ]
+    .contains(&e)
+    {
+        return e.to_string();
+    }
+    key_error_text("导入配置文本", e)
+}
+
+/// 导入其实成功了、只是宿主读不出设置文件（`"{LINK_IMPORT_ADOPT_FAILED}：<原因>"`）：原文显示，按已导入处理。
+pub(crate) fn link_adopt_failed(e: &str) -> bool {
+    e.trim().starts_with(LINK_IMPORT_ADOPT_FAILED)
+}
+
+/// `import_link` 直接报口令类错误（经 inspect 后不应出现，兜底）：回粘贴页露出口令框。
+pub(crate) fn link_error_needs_passphrase(e: &str) -> bool {
+    matches!(e.trim(), LINK_ERR_NEED_PASSPHRASE | LINK_ERR_BAD_PASSPHRASE)
+}
+
+/// 导出回执里的配置文本；空串当作没有。
+pub(crate) fn link_from_reply(v: &Value) -> Option<String> {
+    v.get("link")
+        .and_then(Value::as_str)
+        .filter(|k| !k.is_empty())
+        .map(String::from)
+}
+
+/// 导入超过 core 的等待时长：同步进程可能还在做，结果要看随后的状态，不当失败处理。
+/// core 回 `LINK_IMPORT_UNKNOWN`（整串比对）；设置端自己先等超时则是 `rpc` 的「core 无响应(…)」。
+pub(crate) fn link_result_unknown(e: &str) -> bool {
+    let e = e.trim();
+    e == LINK_IMPORT_UNKNOWN || e.starts_with("core 无响应")
+}
+
+pub(crate) const LINK_UNKNOWN_TEXT: &str =
+    "导入仍在进行，结果未知。稍后点「刷新状态」查看；导入成功时同步页会显示已配置。";
+/// 导入确认页的提示（全部设备）。
+pub(crate) const LINK_TRUST_HINT: &str =
+    "只导入你自己导出的配置文本。导入后本机的词库与设置会上传到这个存储。";
+/// 已配置的设备另加的提示。
+pub(crate) const LINK_REPLACE_HINT: &str =
+    "本机已配置同步：导入将替换当前存储与同步密钥，冲突副本与其他设备的统计不会清理。";
+/// 导入可能要几分钟（连接、核对密钥）。
+pub(crate) const LINK_IMPORTING: &str = "正在导入，可能需要几分钟，请勿关闭…";
+
+/// 配置文本的风险提示（导出处与导入处共用）。
+pub(crate) const LINK_WARN: &str =
+    "配置文本含存储密码和同步密钥，拿到的人能读写你的同步数据；不设口令时别发到公开场合。";
+/// 已配置的设备导入时的确认项。
+pub(crate) const LINK_REPLACE_ACK: &str = "将替换当前存储与同步密钥，并重新确认本机身份";
 
 /// 同步密钥按组分两行显示（前 7 组一行），一行放不下整串。
 pub(crate) fn key_lines(key: &str) -> String {
@@ -942,7 +1156,10 @@ pub(crate) struct DeviceView {
     pub platform: String,
     pub app_version: String,
     pub last_seen: i64,
+    /// 只用来标「本机」。
     pub is_self: bool,
+    /// core 给的能否移除（与本机同号的条目为 false，含未确认身份时别人的同号条目）。
+    pub can_remove: bool,
     /// false = 设备信息解不开（别的密钥写的或已损坏），名称为空。
     pub readable: bool,
     /// 所在组号与组名（旧数据可空）。
@@ -972,9 +1189,9 @@ impl DeviceView {
         parts.join(" · ")
     }
 
-    /// 只有其他设备能移除。
+    /// 「移除」按钮：按 core 的 `removable`，与 `remove_device` 的拒绝规则一致。
     pub fn removable(&self) -> bool {
-        !self.is_self
+        self.can_remove
     }
 }
 
@@ -998,6 +1215,7 @@ pub(crate) fn parse_devices(v: &Value) -> Vec<DeviceView> {
                     app_version: str_of(d, "app_version"),
                     last_seen: d.get("last_seen").and_then(Value::as_i64).unwrap_or(0),
                     is_self: d.get("is_self").and_then(Value::as_bool).unwrap_or(false),
+                    can_remove: d.get("removable").and_then(Value::as_bool).unwrap_or(false),
                     readable: d.get("readable").and_then(Value::as_bool).unwrap_or(true),
                     group: str_of(d, "group"),
                     group_name: str_of(d, "group_name"),
@@ -1114,20 +1332,32 @@ pub(crate) fn platform_class(p: &str) -> PlatformClass {
 pub(crate) fn identity_options(
     my_id: &str,
     devs: &[DeviceView],
+    same_id_new_device: bool,
 ) -> (Vec<IdentityChoice>, IdentityChoice) {
-    identity_options_for(platform_class(std::env::consts::OS), my_id, devs)
+    identity_options_for(
+        platform_class(std::env::consts::OS),
+        my_id,
+        devs,
+        same_id_new_device,
+    )
 }
 
-/// 远端已有本机设备号（同一台重装）→ 恢复或另作新设备，默认恢复；
+/// 远端已有本机设备号 → 恢复或另作新设备，默认按 `same_id_new_device`（见 [`StatusView`]）；
 /// 否则列出同类设备可恢复、各组可加入、或新建组，默认新建组。
 pub(crate) fn identity_options_for(
     class: PlatformClass,
     my_id: &str,
     devs: &[DeviceView],
+    same_id_new_device: bool,
 ) -> (Vec<IdentityChoice>, IdentityChoice) {
     if devs.iter().any(|d| d.readable && d.id == my_id) {
         let restore = IdentityChoice::Restore(my_id.to_string());
-        return (vec![restore.clone(), IdentityChoice::NewDevice], restore);
+        let default = if same_id_new_device {
+            IdentityChoice::NewDevice
+        } else {
+            restore.clone()
+        };
+        return (vec![restore, IdentityChoice::NewDevice], default);
     }
     let mut same: Vec<DeviceView> = devs
         .iter()
@@ -1277,6 +1507,7 @@ pub(crate) fn outcome(op: &str, r: &Result<Value, String>) -> Outcome {
         "content" => "保存同步内容",
         "purge_devices" => "清除已移除设备的数据",
         "refresh_usage" => "统计空间占用",
+        "export_link" => "导出配置文本",
         other => other,
     };
     match r {
@@ -1303,6 +1534,13 @@ pub(crate) fn outcome(op: &str, r: &Result<Value, String>) -> Outcome {
                 "test_connection" => connection_text(v),
                 "export_key" if key.is_none() => "同步进程没有返回同步密钥".to_string(),
                 "export_key" => String::new(),
+                "export_link" if link_from_reply(v).is_none() => {
+                    "同步进程没有返回配置文本".to_string()
+                }
+                "export_link" if v.get("encrypted").and_then(Value::as_bool) == Some(true) => {
+                    "已复制配置文本（已加口令），粘贴后请清空剪贴板".to_string()
+                }
+                "export_link" => "已复制配置文本（未加口令），粘贴后请立即清空剪贴板".to_string(),
                 "reset_remote" => "远端已重置，将以本机数据为准重新上传".to_string(),
                 "remove_device" => "已移除该设备".to_string(),
                 "purge_devices" => "已清除".to_string(),
@@ -1310,7 +1548,8 @@ pub(crate) fn outcome(op: &str, r: &Result<Value, String>) -> Outcome {
                 _ => format!("{label}成功"),
             };
             Outcome {
-                ok: !(op == "export_key" && key.is_none()),
+                ok: !(op == "export_key" && key.is_none())
+                    && !(op == "export_link" && link_from_reply(v).is_none()),
                 toast,
                 key,
                 notice: false,

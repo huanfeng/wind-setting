@@ -6,6 +6,9 @@
 //!
 //! - 第 2 步：先存设置（`enabled: true`），再 `set_secret`、`test_connection`（顺序见
 //!   [`save_steps`]），远端是否已初始化决定第 3 步是「生成同步密钥」还是「粘贴同步密钥」。
+//! - 第 1 步也可改用「从配置文本导入」：先 `inspect_link` 只解析、给用户核对存储位置，确认后 `import_link`
+//!   由 core 一次做完存设置、存密码、测连接、核对密钥，成功后直接到第 4 步。导入最长等约 3 分钟，
+//!   超时报「结果未知」时不当失败，提示刷新状态。
 //! - 第 3 步：生成同步密钥即建库，core 自动确认身份；显示密钥、勾选「我已保存同步密钥」后直接完成。
 //!   粘贴同步密钥加入之后必须确认身份，core 在那之前不同步。
 //!
@@ -14,7 +17,7 @@
 use serde_json::{Value, json};
 use windui::prelude::*;
 
-use super::dialogs::{btn, btn2, field, key_input, muted, new_key_block, storage_fields};
+use super::dialogs::{btn, btn2, field, key_input, muted, new_key_block, storage_fields, tone};
 use super::*;
 
 const DIALOG_W: i32 = 600;
@@ -69,6 +72,10 @@ pub enum WizOp {
     Devices,
     /// 按所选身份发命令。
     Confirm,
+    /// 第 1 步：解析配置文本（不连接），给用户确认存储位置。
+    InspectLink,
+    /// 第 1 步：确认后导入配置文本。
+    ImportLink,
 }
 
 impl WizOp {
@@ -280,6 +287,21 @@ pub(crate) fn identity_pick(
     }
 }
 
+/// 导入结果未知后，状态与设置显示本机已换到配置文本里的存储：待确认身份去第 4 步，否则完成。
+/// 还没换过去（仍在导入）返回 `None`，保持提示。
+pub(crate) fn link_landed_step(
+    saved: &Form,
+    target: &Form,
+    configured: bool,
+    needs_identity: bool,
+) -> Option<WizStep> {
+    (configured && storage_is(saved, target)).then_some(if needs_identity {
+        WizStep::Identity
+    } else {
+        WizStep::Done
+    })
+}
+
 /// 依次执行，遇错即停；成功时带回每一步的回执，失败时带回出错的是第几步。
 fn run_all(steps: Vec<Step>) -> Result<Vec<Value>, (usize, String)> {
     steps
@@ -307,14 +329,118 @@ impl SyncUi {
         self.wiz_needs_identity.set(false);
         self.wiz_err.set(String::new());
         self.wiz_done.set(String::new());
+        self.set_link_mode(false);
         self.reset_identity();
         self.wizard.set(true);
+    }
+
+    /// 存储卡「从配置文本导入…」：向导直接开在导入形态。
+    pub(super) fn open_wizard_link(&self) {
+        self.open_wizard();
+        self.link_mode.set(true);
+    }
+
+    /// 第 1 步在手动填写与从配置文本导入之间切换；切走时清掉另一边的输入与报错。
+    fn set_link_mode(&self, on: bool) {
+        self.link_text.set(String::new());
+        self.link_pass.set(String::new());
+        self.link_need_pass.set(false);
+        *self.link_target.borrow_mut() = None;
+        self.link_back();
+        self.link_mode.set(on);
+    }
+
+    /// 确认页「返回修改」：结果未知时不许（免得二次导入）。
+    fn link_back_clicked(&self) {
+        if !self.link_unknown.get() || self.link_refreshed.get() {
+            self.link_back();
+        }
+    }
+
+    /// 结果未知时的「刷新状态」：落地了 [`Self::check_link_landed`] 会接着走；没落地（还在导入或已失败）
+    /// 就放开「返回修改」，core 若仍在导入会回「正在导入」。
+    fn refresh_link_status(&self) {
+        self.link_refreshed.set(true);
+        self.refresh_all();
+    }
+
+    /// 导入结果未知期间，每次状态或设置刷新后看导入是否已落地，落地了就接着走。
+    pub(super) fn check_link_landed(&self) {
+        if !self.wizard.get() || !self.link_unknown.get() {
+            return;
+        }
+        let step = self.link_target.borrow().as_ref().and_then(|t| {
+            link_landed_step(
+                &self.saved.borrow(),
+                t,
+                self.configured.get(),
+                self.needs_identity.get(),
+            )
+        });
+        if let Some(step) = step {
+            self.link_unknown.set(false);
+            self.set_link_mode(false);
+            self.go(step, WizStep::Key, "import");
+        }
+    }
+
+    /// 回到粘贴框，粘贴的内容留着。
+    fn link_back(&self) {
+        self.link_rows.set(Vec::new());
+        self.link_reject.set(String::new());
+        self.link_ack.set(false);
+        self.link_unknown.set(false);
+        self.link_refreshed.set(false);
+        self.wiz_err.set(String::new());
+    }
+
+    /// 已配置的设备导入会换掉存储与同步密钥：先勾确认项。
+    fn link_ready(&self) -> bool {
+        !self.configured.get() || self.link_ack.get()
+    }
+
+    fn inspect_link(&self) {
+        match inspect_link_steps(
+            &self.link_text.get(),
+            &self.link_pass.get(),
+            self.link_need_pass.get(),
+        ) {
+            Err(e) => self.wiz_err.set(e.to_string()),
+            Ok(steps) => {
+                self.wiz_err.set(String::new());
+                self.spawn_wizard(WizOp::InspectLink, steps);
+            }
+        }
+    }
+
+    fn import_link(&self) {
+        // 上一次还没出结果：再发只会撞上 core 的「正在导入」；设置过不了校验的不发。
+        if self.link_unknown.get() || !self.link_reject.get().is_empty() {
+            return;
+        }
+        if !self.link_ready() {
+            self.wiz_err.set(format!("请先勾选「{LINK_REPLACE_ACK}」"));
+            return;
+        }
+        match import_link_steps(
+            &self.link_text.get(),
+            &self.link_pass.get(),
+            self.link_need_pass.get(),
+        ) {
+            Err(e) => self.wiz_err.set(e.to_string()),
+            Ok(steps) => {
+                self.wiz_err.set(String::new());
+                self.spawn_wizard(WizOp::ImportLink, steps);
+                // 没发出去（无通道）就不算在途；mock 下当场执行完 busy 也已放下。
+                self.link_importing.set(self.busy.get());
+            }
+        }
     }
 
     /// 关向导（取消、×、ESC、完成）：已完成的步骤不回滚，输入的机密清掉。
     /// 新生成的同步密钥还没勾「我已保存」时不关。
     pub(super) fn close_wizard(&self) {
-        if self.key_unacked() {
+        if self.key_unacked() || self.link_importing.get() {
             return;
         }
         self.wizard.set(false);
@@ -354,6 +480,13 @@ impl SyncUi {
             return;
         }
         match self.wiz_step.get() {
+            WizStep::Storage if self.link_mode.get() => {
+                if self.link_rows.get().is_empty() {
+                    self.inspect_link();
+                } else {
+                    self.import_link();
+                }
+            }
             WizStep::Storage => {
                 let new = self.storage_form();
                 let (wd, s3) = (self.wd_password.get(), self.s3_secret.get());
@@ -491,11 +624,18 @@ impl SyncUi {
     pub(super) fn on_wizard(&self, op: WizOp, result: Result<Vec<Value>, (usize, String)>) {
         self.busy.set(false);
         self.key_pending.set(false);
+        if op == WizOp::ImportLink {
+            self.link_importing.set(false);
+        }
         if op == WizOp::StorageSave {
             self.adopt_sent_storage(&result);
         }
         let open = match op {
-            WizOp::Test | WizOp::CreateKey | WizOp::ImportKey => self.wizard.get(),
+            WizOp::Test
+            | WizOp::CreateKey
+            | WizOp::ImportKey
+            | WizOp::InspectLink
+            | WizOp::ImportLink => self.wizard.get(),
             WizOp::Recover { storage } | WizOp::RecoverExport { storage } => {
                 if storage {
                     self.storage_dialog.get()
@@ -542,8 +682,13 @@ impl SyncUi {
             WizOp::StorageSave => "保存存储设置",
             WizOp::Devices => "读取设备列表",
             WizOp::Confirm => "确认身份",
+            WizOp::InspectLink | WizOp::ImportLink => "导入配置文本",
         };
-        let text = key_error_text(label, e);
+        let text = if matches!(op, WizOp::InspectLink | WizOp::ImportLink) {
+            link_error_text(e)
+        } else {
+            key_error_text(label, e)
+        };
         match op {
             WizOp::Test => {
                 let secret_step = self.wiz_sent.borrow().as_ref().and_then(|(_, i)| *i);
@@ -568,9 +713,29 @@ impl SyncUi {
             }
             // 本机密钥解不开或读不到：只能粘贴加入。
             WizOp::RecoverExport { storage } => self.key_form(storage, true, REMOTE_TAKEN_MSG),
-            WizOp::CreateKey | WizOp::ImportKey | WizOp::Recover { storage: false } => {
-                self.wiz_err.set(text)
+            // 超时：同步进程可能还在做，不当失败，等用户刷新状态。
+            WizOp::ImportLink if link_result_unknown(e) => {
+                self.wiz_err.set(String::new());
+                self.link_unknown.set(true);
+                self.link_refreshed.set(false);
             }
+            // 已导入、宿主没读到设置：原文显示（不加「失败」前缀），之后的状态与设置一到就按落地判断前进。
+            WizOp::ImportLink if link_adopt_failed(e) => {
+                self.wiz_err.set(text);
+                self.link_unknown.set(true);
+                self.link_refreshed.set(false);
+            }
+            // 兜底：经过 inspect 不应再出现，出现就回粘贴页露出口令框。
+            WizOp::ImportLink if link_error_needs_passphrase(e) => {
+                self.link_back();
+                self.link_need_pass.set(true);
+                self.wiz_err.set(text);
+            }
+            WizOp::CreateKey
+            | WizOp::ImportKey
+            | WizOp::InspectLink
+            | WizOp::ImportLink
+            | WizOp::Recover { storage: false } => self.wiz_err.set(text),
             // 测试连接是最后一步：失败在它上面时设置与密码已经存下。
             WizOp::StorageSave if at > 0 => self
                 .storage_err
@@ -663,6 +828,44 @@ impl SyncUi {
                 let next = next_step(WizStep::Key, false, "import", needs);
                 self.go(next, WizStep::Key, "import");
             }
+            // 解析失败走正常回执：要口令（或口令不对）就露出口令框，其余就地报错。
+            WizOp::InspectLink => match parse_inspect(rs.first().unwrap_or(&Value::Null)) {
+                LinkInspect::Preview(rows) => {
+                    *self.link_target.borrow_mut() =
+                        Some(link_target(rs.first().unwrap_or(&Value::Null)));
+                    self.wiz_err.set(String::new());
+                    self.link_ack.set(false);
+                    self.link_unknown.set(false);
+                    self.link_reject.set(String::new());
+                    self.link_rows.set(rows);
+                }
+                LinkInspect::NeedPassphrase(e) => {
+                    self.link_need_pass.set(true);
+                    self.wiz_err.set(e);
+                }
+                // 存储设置过不了校验（如公网明文 http）：列出来并说明原因，不给导入。
+                LinkInspect::Rejected(rows, why) => {
+                    *self.link_target.borrow_mut() = None;
+                    self.wiz_err.set(String::new());
+                    self.link_ack.set(false);
+                    self.link_reject.set(why);
+                    self.link_rows.set(rows);
+                }
+                LinkInspect::Invalid(e) => self.wiz_err.set(e),
+            },
+            // 同粘贴同步密钥加入之后：待确认身份就到第 4 步。
+            WizOp::ImportLink => {
+                self.apply_status(&status);
+                self.clear_secrets();
+                self.set_link_mode(false);
+                // 重复导入同一段配置文本时身份不变，不用再确认。
+                let next = if StatusView::parse(&status).needs_identity {
+                    WizStep::Identity
+                } else {
+                    WizStep::Done
+                };
+                self.go(next, WizStep::Key, "import");
+            }
             WizOp::StorageSave => {
                 let reply = rs.last().cloned().unwrap_or(Value::Null);
                 match storage_stage_after_test(&reply) {
@@ -684,7 +887,7 @@ impl SyncUi {
             WizOp::Devices => {
                 let devs = parse_devices(rs.first().unwrap_or(&Value::Null));
                 let my = self.device.get();
-                let (opts, default) = identity_options(&my, &devs);
+                let (opts, default) = identity_options(&my, &devs, self.same_id_new_device.get());
                 let today = chrono::Local::now().date_naive();
                 let v = identity_view(&opts, &default, &my, &devs, today);
                 self.id_mode.set(v.default_mode);
@@ -705,7 +908,7 @@ impl SyncUi {
 
     /// 截图核对用：`WIND_RPC_MOCK_SYNC_WIZ=<步骤>` 直接把向导或对话框开到某一步。只在 mock 下由
     /// `load_mock_now` 调用（真实构建读不到这个变量），命令当场执行，不走后台线程。
-    /// 向导：`storage` `test` `key` `key_created` `identity` `identity_restore` `identity_join` `done`；
+    /// 向导：`storage` `link` `link_pass` `link_confirm` `link_unknown` `test` `key` `key_created` `identity` `identity_restore` `identity_join` `done`；
     /// 对话框：`identity_dialog` `key_view` `reset` `reset_done` `storage_dialog` `storage_next` `storage_created`。
     /// 远端为空与否由 `WIND_RPC_MOCK_SYNC=fresh` 决定。
     pub(super) fn mock_wizard_jump(&self, to: &str) {
@@ -728,6 +931,26 @@ impl SyncUi {
                     self.reset_guard.take();
                     self.new_key
                         .set(mock_cmd("reset_remote", json!({ "confirm": true })));
+                }
+            }
+            "link" | "link_pass" | "link_confirm" | "link_unknown" => {
+                self.open_wizard_link();
+                self.link_text.set(MOCK_LINK_ENC.into());
+                // 先不带口令解析，mock 回「要口令」露出口令框；口令 `slow` 的导入回「结果未知」。
+                if to != "link" {
+                    self.wizard_next();
+                }
+                if !matches!(to, "link" | "link_pass") {
+                    let pass = if to == "link_unknown" {
+                        "slow"
+                    } else {
+                        "mock-passphrase"
+                    };
+                    self.link_pass.set(pass.into());
+                    self.wizard_next();
+                }
+                if to == "link_unknown" {
+                    self.wizard_next();
                 }
             }
             "storage_dialog" => self.open_storage_dialog(),
@@ -773,6 +996,9 @@ impl SyncUi {
         }
     }
 }
+
+/// mock 截图里粘贴的配置文本（加了口令的形态，会露出口令框）。
+const MOCK_LINK_ENC: &str = "windinput-sync#e1.q3Vf0kTz8mWc2YpL7hRb4nXs9dJg6aEu1oKiF5tGyHwQ";
 
 /// mock 截图里粘贴的同步密钥（与 `rpc` mock 的格式相同：52 个 base32 字符，每 4 个一组）。
 const MOCK_KEY: &str = "4cra-v4aq-os7p-s5zw-tw6e-6a5a-mtfw-rhkv-cruv-cppg-6wam-jbo5-4rta";
@@ -871,13 +1097,166 @@ fn error_line(err: Signal<String>) -> Element {
 }
 
 fn storage_body(ui: &SyncUi) -> Element {
-    body()
+    let link_mode = ui.link_mode;
+    let u = ui.clone();
+    let manual = Element::col()
+        .width_match()
+        .spacing(14)
         .child(head(
             "连接存储",
             "同步数据加密后存放在你自己的 WebDAV 或 S3 兼容存储里。",
         ))
+        .child(
+            Element::link("已有配置好的设备？从配置文本导入")
+                .font_size(12.5)
+                .on_click(move |_| u.set_link_mode(true)),
+        )
         .child(storage_fields(ui))
+        .visible_when(move || !link_mode.get());
+    body()
+        .child(manual)
+        .child(link_form(ui).visible_when(move || link_mode.get()))
         .child(error_line(ui.wiz_err))
+}
+
+/// 第 1 步的「从配置文本导入」：先粘贴（设了口令的文本要填口令），解析后到确认页核对存储位置。
+fn link_form(ui: &SyncUi) -> Element {
+    let rows = ui.link_rows;
+    body_col()
+        .child(link_paste(ui).visible_when(move || rows.get().is_empty()))
+        .child(link_confirm(ui).visible_when(move || !rows.get().is_empty()))
+}
+
+fn body_col() -> Element {
+    Element::col().width_match().spacing(12)
+}
+
+fn link_paste(ui: &SyncUi) -> Element {
+    let (text, need) = (ui.link_text, ui.link_need_pass);
+    let u = ui.clone();
+    body_col()
+        .child(head(
+            "从配置文本导入",
+            "粘贴在已配置的设备上「安全」→「同步密钥」→「查看…」里复制的配置文本，存储与同步密钥一次设好。",
+        ))
+        .child(field(
+            "配置文本",
+            Element::text_input(text, "windinput-sync#…")
+                .multiline()
+                .wrap(true)
+                .font_family("Consolas")
+                .width_match()
+                .height(110),
+        ))
+        .child(
+            field(
+                "导入口令",
+                Element::text_input(ui.link_pass, "导出时设的口令")
+                    .password()
+                    .reveal_toggle()
+                    .width_match(),
+            )
+            .visible_when(move || need.get()),
+        )
+        .child(
+            Element::link("改为手动填写")
+                .font_size(12.5)
+                .on_click(move |_| u.set_link_mode(false)),
+        )
+}
+
+/// 确认页：存储摘要 + 提示；已配置的设备要勾确认项。导入在途时显示进度，结果未知时给「刷新状态」。
+fn link_confirm(ui: &SyncUi) -> Element {
+    let (cfg, importing, unknown) = (ui.configured, ui.link_importing, ui.link_unknown);
+    let (refreshed, last_error) = (ui.link_refreshed, ui.error);
+    // 「已导入但读设置失败」时错误行已说明结果，不再显示「结果未知」。
+    let wiz_err = ui.wiz_err;
+    let reject = ui.link_reject;
+    let (u_back, u_refresh) = (ui.clone(), ui.clone());
+    let rows = Element::switcher(ui.link_rows, |rows: Vec<(String, String)>| {
+        let mut col = Element::col().width_match().spacing(6);
+        for (k, v) in rows {
+            col = col.child(
+                Element::row()
+                    .width_match()
+                    .spacing(12)
+                    .child(
+                        Element::label(k)
+                            .font_size(12.5)
+                            .fg_role(Role::TextMuted)
+                            .width(110),
+                    )
+                    .child(
+                        Element::label(v)
+                            .font_size(12.5)
+                            .fg_role(Role::Text)
+                            .max_lines(2)
+                            .weight(1.0),
+                    ),
+            );
+        }
+        col
+    });
+    body_col()
+        .child(head("确认导入", "请核对下面的存储位置，确认是你自己的。"))
+        .child(rows)
+        .child(
+            Element::label_signal(reject.map(|r| format!("这段配置文本不能导入：{r}")))
+                .font_size(12.5)
+                .fg_role(Role::Danger)
+                .width_match()
+                .max_lines(4)
+                .visible_when(move || !reject.get().is_empty()),
+        )
+        .child(tone(LINK_TRUST_HINT, Role::Warning).visible_when(move || reject.get().is_empty()))
+        .child(
+            Element::col()
+                .width_match()
+                .spacing(6)
+                .child(tone(LINK_REPLACE_HINT, Role::Warning))
+                .child(Element::checkbox(LINK_REPLACE_ACK, ui.link_ack))
+                .visible_when(move || cfg.get() && reject.get().is_empty()),
+        )
+        .child(muted(LINK_IMPORTING).visible_when(move || importing.get()))
+        .child(
+            Element::row()
+                .width_match()
+                .cross(Align::Center)
+                .spacing(8)
+                .child(
+                    tone(LINK_UNKNOWN_TEXT, Role::Warning)
+                        .weight(1.0)
+                        .visible_when(move || wiz_err.get().is_empty()),
+                )
+                .child(
+                    Element::leaf()
+                        .weight(1.0)
+                        .visible_when(move || !wiz_err.get().is_empty()),
+                )
+                .child(btn2("刷新状态").on_click(move |_| u_refresh.refresh_link_status()))
+                .visible_when(move || unknown.get()),
+        )
+        .child(
+            muted("还没换到这个存储：导入可能仍在进行，也可能已失败。可以「返回修改」重试。")
+                .visible_when(move || unknown.get() && refreshed.get()),
+        )
+        .child(
+            Element::label_signal(last_error.map(|e| format!("最近的同步错误：{e}")))
+                .font_size(12.5)
+                .fg_role(Role::Danger)
+                .width_match()
+                .max_lines(4)
+                .visible_when(move || {
+                    unknown.get() && refreshed.get() && !last_error.get().is_empty()
+                }),
+        )
+        .child(
+            Element::link("返回修改")
+                .font_size(12.5)
+                .enabled_when(move || !unknown.get() || refreshed.get())
+                .on_click(move |_| u_back.link_back_clicked())
+                .visible_when(move || !importing.get()),
+        )
 }
 
 fn test_body(ui: &SyncUi) -> Element {
@@ -1070,7 +1449,13 @@ fn identity_options_el(
 fn wizard_footer(ui: &SyncUi) -> Element {
     let (step, busy, ok, loaded) = (ui.wiz_step, ui.busy, ui.wiz_test_ok, ui.id_loaded);
     let (remote, key, ack) = (ui.wiz_remote_init, ui.new_key, ui.key_ack);
+    let (link_mode, cfg, link_ack) = (ui.link_mode, ui.configured, ui.link_ack);
+    let (link_rows, importing, unknown) = (ui.link_rows, ui.link_importing, ui.link_unknown);
+    let link_reject = ui.link_reject;
     let (u_cancel, u_back, u_next) = (ui.clone(), ui.clone(), ui.clone());
+    let (u_inspect, u_link) = (ui.clone(), ui.clone());
+    let linking = move || step.get() == WizStep::Storage && link_mode.get();
+    let confirming = move || linking() && !link_rows.get().is_empty();
     let primary = step.map(|s| {
         match s {
             WizStep::Identity => "确定",
@@ -1086,6 +1471,7 @@ fn wizard_footer(ui: &SyncUi) -> Element {
         .spacing(8)
         .child(
             btn2("取消")
+                .enabled_when(move || !importing.get())
                 .on_click(move |_| u_cancel.close_wizard())
                 .visible_when(move || step.get() != WizStep::Done && key.get().is_empty()),
         )
@@ -1096,21 +1482,38 @@ fn wizard_footer(ui: &SyncUi) -> Element {
                 .on_click(move |_| u_back.wizard_back())
                 .visible_when(move || back_step(step.get()).is_some() && key.get().is_empty()),
         )
-        .child(Element::switcher(primary, move |text: String| {
-            let u = u_next.clone();
-            btn(&text)
+        .child(
+            Element::switcher(primary, move |text: String| {
+                let u = u_next.clone();
+                btn(&text)
+                    .enabled_when(move || {
+                        !busy.get()
+                            && match step.get() {
+                                WizStep::Test => ok.get(),
+                                // 远端为空：用正文的「生成同步密钥」，生成后勾了「我已保存」才能下一步。
+                                WizStep::Key if !remote.get() => !key.get().is_empty() && ack.get(),
+                                WizStep::Identity => loaded.get(),
+                                _ => true,
+                            }
+                    })
+                    .on_click(move |_| u.wizard_next())
+            })
+            .visible_when(move || !linking()),
+        )
+        .child(
+            btn("下一步")
+                .enabled_when(move || !busy.get())
+                .on_click(move |_| u_inspect.wizard_next())
+                .visible_when(move || linking() && !confirming()),
+        )
+        .child(
+            btn("导入")
                 .enabled_when(move || {
-                    !busy.get()
-                        && match step.get() {
-                            WizStep::Test => ok.get(),
-                            // 远端为空：用正文的「生成同步密钥」，生成后勾了「我已保存」才能下一步。
-                            WizStep::Key if !remote.get() => !key.get().is_empty() && ack.get(),
-                            WizStep::Identity => loaded.get(),
-                            _ => true,
-                        }
+                    !busy.get() && !unknown.get() && (!cfg.get() || link_ack.get())
                 })
-                .on_click(move |_| u.wizard_next())
-        }))
+                .on_click(move |_| u_link.wizard_next())
+                .visible_when(move || confirming() && link_reject.get().is_empty()),
+        )
 }
 
 /// 状态卡「确认身份…」打开的对话框：内容同向导第 4 步。
