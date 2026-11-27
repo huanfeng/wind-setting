@@ -6,7 +6,7 @@ use std::rc::Rc;
 use serde_json::{Value, json};
 use wind_sync_ipc::{
     LINK_ERR_BAD_PASSPHRASE, LINK_ERR_BROKEN, LINK_ERR_NEED_PASSPHRASE, LINK_ERR_TOO_NEW,
-    LINK_IMPORT_BUSY, LINK_IMPORT_UNKNOWN,
+    LINK_IMPORT_ADOPT_FAILED, LINK_IMPORT_BUSY, LINK_IMPORT_UNKNOWN,
 };
 
 // ───────────────────────────── 纯逻辑（可测） ─────────────────────────────
@@ -786,6 +786,9 @@ pub(crate) fn parse_inspect(v: &Value) -> LinkInspect {
 /// 导入失败的文案：配置文本的解析错误（core 原文，整串比对）原样显示；其余同加入同步库，带上动作名。
 pub(crate) fn link_error_text(e: &str) -> String {
     let e = e.trim();
+    if link_adopt_failed(e) {
+        return e.to_string();
+    }
     if [
         LINK_ERR_BROKEN,
         LINK_ERR_NEED_PASSPHRASE,
@@ -797,6 +800,11 @@ pub(crate) fn link_error_text(e: &str) -> String {
         return e.to_string();
     }
     key_error_text("导入配置文本", e)
+}
+
+/// 导入其实成功了、只是宿主读不出设置文件（`"{LINK_IMPORT_ADOPT_FAILED}：<原因>"`）：原文显示，按已导入处理。
+pub(crate) fn link_adopt_failed(e: &str) -> bool {
+    e.trim().starts_with(LINK_IMPORT_ADOPT_FAILED)
 }
 
 /// `import_link` 直接报口令类错误（经 inspect 后不应出现，兜底）：回粘贴页露出口令框。

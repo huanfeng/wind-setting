@@ -719,6 +719,12 @@ impl SyncUi {
                 self.link_unknown.set(true);
                 self.link_refreshed.set(false);
             }
+            // 已导入、宿主没读到设置：原文显示（不加「失败」前缀），之后的状态与设置一到就按落地判断前进。
+            WizOp::ImportLink if link_adopt_failed(e) => {
+                self.wiz_err.set(text);
+                self.link_unknown.set(true);
+                self.link_refreshed.set(false);
+            }
             // 兜底：经过 inspect 不应再出现，出现就回粘贴页露出口令框。
             WizOp::ImportLink if link_error_needs_passphrase(e) => {
                 self.link_back();
@@ -1163,6 +1169,8 @@ fn link_paste(ui: &SyncUi) -> Element {
 fn link_confirm(ui: &SyncUi) -> Element {
     let (cfg, importing, unknown) = (ui.configured, ui.link_importing, ui.link_unknown);
     let (refreshed, last_error) = (ui.link_refreshed, ui.error);
+    // 「已导入但读设置失败」时错误行已说明结果，不再显示「结果未知」。
+    let wiz_err = ui.wiz_err;
     let reject = ui.link_reject;
     let (u_back, u_refresh) = (ui.clone(), ui.clone());
     let rows = Element::switcher(ui.link_rows, |rows: Vec<(String, String)>| {
@@ -1215,7 +1223,16 @@ fn link_confirm(ui: &SyncUi) -> Element {
                 .width_match()
                 .cross(Align::Center)
                 .spacing(8)
-                .child(tone(LINK_UNKNOWN_TEXT, Role::Warning).weight(1.0))
+                .child(
+                    tone(LINK_UNKNOWN_TEXT, Role::Warning)
+                        .weight(1.0)
+                        .visible_when(move || wiz_err.get().is_empty()),
+                )
+                .child(
+                    Element::leaf()
+                        .weight(1.0)
+                        .visible_when(move || !wiz_err.get().is_empty()),
+                )
                 .child(btn2("刷新状态").on_click(move |_| u_refresh.refresh_link_status()))
                 .visible_when(move || unknown.get()),
         )

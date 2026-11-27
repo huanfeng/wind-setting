@@ -948,3 +948,20 @@ fn refreshing_without_landing_allows_going_back() {
     );
     assert!(!ui.link_unknown.get() && !ui.link_refreshed.get());
 }
+
+#[test]
+fn imported_but_adopt_failed_is_shown_verbatim_and_waits_for_status() {
+    let ui = at_confirm(false);
+    let e = format!("{}：权限不足", wind_sync_ipc::LINK_IMPORT_ADOPT_FAILED);
+    ui.on_wizard(WizOp::ImportLink, Err((0, e.clone())));
+    assert_eq!(ui.wiz_err.get(), e, "原文显示，不加「导入配置文本失败：」");
+    assert!(ui.link_unknown.get(), "按已导入等状态，不许再导一次");
+    ui.apply_form(&imported_storage());
+    ui.apply_status(&json!({ "installed": true, "joined": true, "needs_identity": true }));
+    assert_eq!(
+        ui.wiz_step.get(),
+        WizStep::Identity,
+        "设置读到后照常确认身份"
+    );
+    assert_eq!(ui.wiz_err.get(), "");
+}

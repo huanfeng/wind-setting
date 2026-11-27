@@ -1401,3 +1401,11 @@ fn invalid_settings_lists_storage_with_reason() {
         "too_new 带 encrypted 也只报原因，不要口令"
     );
 }
+
+#[test]
+fn adopt_failure_text_has_no_failure_prefix() {
+    let e = "配置已导入，但读取同步设置失败：拒绝访问";
+    assert!(link_adopt_failed(e));
+    assert_eq!(link_error_text(e), e);
+    assert!(!link_adopt_failed("认证失败：401"));
+}
