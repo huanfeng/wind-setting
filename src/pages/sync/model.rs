@@ -6,6 +6,7 @@ use std::rc::Rc;
 use serde_json::{Value, json};
 use wind_sync_ipc::{
     LINK_ERR_BAD_PASSPHRASE, LINK_ERR_BROKEN, LINK_ERR_NEED_PASSPHRASE, LINK_ERR_TOO_NEW,
+    LINK_IMPORT_UNKNOWN,
 };
 
 // ───────────────────────────── 纯逻辑（可测） ─────────────────────────────
@@ -809,9 +810,10 @@ pub(crate) fn link_from_reply(v: &Value) -> Option<String> {
 }
 
 /// 导入超过 core 的等待时长：同步进程可能还在做，结果要看随后的状态，不当失败处理。
-/// core 回 `IMPORT_UNKNOWN`（「…结果未知…」）；设置端自己等超时时报「core 无响应」。
+/// core 回 `LINK_IMPORT_UNKNOWN`（整串比对）；设置端自己先等超时则是 `rpc` 的「core 无响应(…)」。
 pub(crate) fn link_result_unknown(e: &str) -> bool {
-    e.contains("结果未知") || e.contains("core 无响应")
+    let e = e.trim();
+    e == LINK_IMPORT_UNKNOWN || e.starts_with("core 无响应")
 }
 
 pub(crate) const LINK_UNKNOWN_TEXT: &str =

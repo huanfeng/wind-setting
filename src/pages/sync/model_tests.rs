@@ -1214,6 +1214,14 @@ fn import_timeout_is_unknown_not_failure() {
     ));
     assert!(link_result_unknown("core 无响应(超过 200s)"));
     assert!(!link_result_unknown("口令不对"));
+    assert!(
+        !link_result_unknown("导入失败：结果未知以外的错误"),
+        "整串比对，不靠关键字"
+    );
+    assert_eq!(
+        wind_sync_ipc::LINK_IMPORT_UNKNOWN,
+        "导入仍在进行，结果未知，请稍后刷新同步状态"
+    );
 }
 
 #[test]
