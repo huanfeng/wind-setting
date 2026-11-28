@@ -438,15 +438,15 @@ pub(crate) fn backend_location_changed(old: &Form, new: &Form) -> bool {
 
 fn backend_fingerprint(f: &Form) -> String {
     let url = |u: &str| u.trim().trim_end_matches('/').to_string();
-    if f.s3 {
-        format!(
+    match f.kind {
+        StorageKind::S3 => format!(
             "s3\n{}\n{}\n{}",
             url(&f.s3_endpoint),
             f.s3_bucket.trim(),
             f.s3_access_key_id.trim()
-        )
-    } else {
-        format!("webdav\n{}\n{}", url(&f.wd_url), f.wd_user.trim())
+        ),
+        StorageKind::Webdav => format!("webdav\n{}\n{}", url(&f.wd_url), f.wd_user.trim()),
+        StorageKind::Unknown => "unknown".to_string(),
     }
 }
 
@@ -550,9 +550,10 @@ pub(crate) fn storage_summary(f: &Form) -> String {
 
 fn storage_location(f: &Form) -> String {
     if f.backend_blank() {
-        "未设置".to_string()
-    } else if f.s3 {
-        format!(
+        return "未设置".to_string();
+    }
+    match f.kind {
+        StorageKind::S3 => format!(
             "S3 · {} · {}{}",
             f.s3_endpoint.trim(),
             f.s3_bucket.trim(),
@@ -560,9 +561,11 @@ fn storage_location(f: &Form) -> String {
                 "" => String::new(),
                 p => format!("/{p}"),
             }
-        )
-    } else {
-        format!("WebDAV · {} · 用户 {}", f.wd_url.trim(), f.wd_user.trim())
+        ),
+        StorageKind::Webdav => {
+            format!("WebDAV · {} · 用户 {}", f.wd_url.trim(), f.wd_user.trim())
+        }
+        StorageKind::Unknown => STORAGE_UNKNOWN.to_string(),
     }
 }
 
@@ -571,10 +574,10 @@ pub(crate) fn storage_brief(f: &Form) -> String {
     if f.backend_blank() {
         return "未设置".to_string();
     }
-    if f.s3 {
-        format!("S3 · {} · {}", url_host(&f.s3_endpoint), f.s3_bucket.trim())
-    } else {
-        format!("WebDAV · {}", url_host(&f.wd_url))
+    match f.kind {
+        StorageKind::S3 => format!("S3 · {} · {}", url_host(&f.s3_endpoint), f.s3_bucket.trim()),
+        StorageKind::Webdav => format!("WebDAV · {}", url_host(&f.wd_url)),
+        StorageKind::Unknown => STORAGE_UNKNOWN.to_string(),
     }
 }
 
@@ -694,7 +697,9 @@ pub(crate) fn storage_is(saved: &Form, target: &Form) -> bool {
 pub(crate) fn link_preview_rows(v: &Value) -> Vec<(String, String)> {
     let f = link_target(v);
     let row = |k: &str, v: &str| (k.to_string(), v.to_string());
-    let mut rows = if f.s3 {
+    let mut rows = if f.kind == StorageKind::Unknown {
+        vec![row("存储类型", STORAGE_UNKNOWN)]
+    } else if f.kind == StorageKind::S3 {
         let mut bucket = f.s3_bucket.clone();
         if !f.s3_prefix.is_empty() {
             bucket = format!("{bucket}/{}", f.s3_prefix.trim_start_matches('/'));
@@ -880,7 +885,9 @@ pub(crate) fn has_residue(has_secret: bool, saved: &Form) -> bool {
 
 /// 未加入但留有配置时，向导卡首行的说明。
 pub(crate) fn residue_text(saved: &Form) -> String {
-    if saved.backend_blank() {
+    if saved.kind == StorageKind::Unknown {
+        "此版本不认识已保存的存储类型，可升级，或重新配置、清除".to_string()
+    } else if saved.backend_blank() {
         "本机留有部分同步配置，可重新配置或清除".to_string()
     } else {
         format!("{} · 未加入同步", storage_brief(saved))
@@ -953,12 +960,50 @@ impl MassDeleteGuard {
     }
 }
 
+/// 存储类型。`Unknown` 是更新版本写下的类型：只读，只能重新配置或清除。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StorageKind {
+    Webdav,
+    S3,
+    Unknown,
+}
+
+/// 向导里可选的存储类型（单选列表的顺序）：`(类型, 名称, 说明)`。
+pub(crate) const STORAGE_CHOICES: [(StorageKind, &str, &str); 2] = [
+    (
+        StorageKind::Webdav,
+        "WebDAV",
+        "坚果云、群晖、Nextcloud 等网盘或自建服务",
+    ),
+    (
+        StorageKind::S3,
+        "S3 兼容存储",
+        "Cloudflare R2、阿里云 OSS、腾讯云 COS、MinIO 等对象存储",
+    ),
+];
+
+/// 未知存储类型的摘要。
+pub(crate) const STORAGE_UNKNOWN: &str = "未知存储类型（需要更新版本）";
+
+impl StorageKind {
+    /// 单选列表里的位置；未知类型不在列表里，落到第一项（重新配置时从头选）。
+    pub fn choice_index(self) -> usize {
+        STORAGE_CHOICES
+            .iter()
+            .position(|c| c.0 == self)
+            .unwrap_or(0)
+    }
+
+    pub fn from_choice(i: usize) -> StorageKind {
+        STORAGE_CHOICES.get(i).map_or(StorageKind::Webdav, |c| c.0)
+    }
+}
+
 /// 设置表单的纯数据形态（与信号互转），对应 `wind_sync_ipc::SyncSettings`。
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Form {
     pub enabled: bool,
-    /// false = WebDAV，true = S3。
-    pub s3: bool,
+    pub kind: StorageKind,
     pub wd_url: String,
     pub wd_user: String,
     pub s3_endpoint: String,
@@ -1014,7 +1059,7 @@ impl Default for Form {
     fn default() -> Self {
         Form {
             enabled: false,
-            s3: false,
+            kind: StorageKind::Webdav,
             wd_url: String::new(),
             wd_user: String::new(),
             s3_endpoint: String::new(),
@@ -1060,12 +1105,13 @@ impl Form {
             .unwrap_or(false);
         if let Some(b) = s.get("backend") {
             match b.get("type").and_then(Value::as_str) {
+                None => {}
                 Some("webdav") => {
                     f.wd_url = str_of(b, "url");
                     f.wd_user = str_of(b, "user");
                 }
                 Some("s3") => {
-                    f.s3 = true;
+                    f.kind = StorageKind::S3;
                     f.s3_endpoint = str_of(b, "endpoint");
                     f.s3_region = str_of(b, "region");
                     f.s3_bucket = str_of(b, "bucket");
@@ -1076,7 +1122,8 @@ impl Form {
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
                 }
-                _ => {}
+                // 更新版本的存储类型（核心回 `unknown`）：只读，参数不在本版本手里
+                Some(_) => f.kind = StorageKind::Unknown,
             }
         }
         f
@@ -1084,12 +1131,12 @@ impl Form {
 
     /// 选中后端的必填项是否全空：没启用时，全空的半成品不提交后端（core 校验会拒绝空地址）。
     pub(crate) fn backend_blank(&self) -> bool {
-        if self.s3 {
-            [&self.s3_endpoint, &self.s3_bucket, &self.s3_access_key_id]
+        match self.kind {
+            StorageKind::S3 => [&self.s3_endpoint, &self.s3_bucket, &self.s3_access_key_id]
                 .iter()
-                .all(|s| s.trim().is_empty())
-        } else {
-            self.wd_url.trim().is_empty() && self.wd_user.trim().is_empty()
+                .all(|s| s.trim().is_empty()),
+            StorageKind::Webdav => self.wd_url.trim().is_empty() && self.wd_user.trim().is_empty(),
+            StorageKind::Unknown => false,
         }
     }
 
@@ -1112,8 +1159,10 @@ impl Form {
             });
         }
         if self.enabled || !self.backend_blank() {
-            out["backend"] = if self.s3 {
-                json!({
+            out["backend"] = match self.kind {
+                // 原样交回让核心拒绝（只读态本不该走到这里）
+                StorageKind::Unknown => json!({ "type": "unknown" }),
+                StorageKind::S3 => json!({
                     "type": "s3",
                     "endpoint": self.s3_endpoint.trim(),
                     "region": self.s3_region.trim(),
@@ -1121,9 +1170,10 @@ impl Form {
                     "prefix": self.s3_prefix.trim(),
                     "access_key_id": self.s3_access_key_id.trim(),
                     "path_style": self.s3_path_style,
-                })
-            } else {
-                json!({ "type": "webdav", "url": self.wd_url.trim(), "user": self.wd_user.trim() })
+                }),
+                StorageKind::Webdav => {
+                    json!({ "type": "webdav", "url": self.wd_url.trim(), "user": self.wd_user.trim() })
+                }
             };
         }
         out
@@ -1447,8 +1497,16 @@ pub(crate) fn clamp_interval(v: f64) -> u32 {
 
 /// 本次要提交的机密命令。**空的不发**（留空 = 不修改，不能把已保存的覆盖成空串）；
 /// 同步进程同时只有一个后端，WebDAV 密码与 S3 secret 共用 `password` 字段，取当前选中后端的那个。
-pub(crate) fn secret_commands(s3: bool, webdav_password: &str, s3_secret: &str) -> Vec<Value> {
-    let value = if s3 { s3_secret } else { webdav_password };
+pub(crate) fn secret_commands(
+    kind: StorageKind,
+    webdav_password: &str,
+    s3_secret: &str,
+) -> Vec<Value> {
+    let value = match kind {
+        StorageKind::Webdav => webdav_password,
+        StorageKind::S3 => s3_secret,
+        StorageKind::Unknown => "",
+    };
     if value.is_empty() {
         Vec::new()
     } else {

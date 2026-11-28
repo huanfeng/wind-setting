@@ -135,7 +135,7 @@ pub(crate) fn check_wizard_storage(
     }
     let need = backend_location_changed(saved, new) || (saved.backend_blank() && !has_secret);
     if secret.is_empty() && need {
-        return Err(if new.s3 {
+        return Err(if new.kind == StorageKind::S3 {
             "请填写 Secret"
         } else {
             "请填写密码"
@@ -485,13 +485,17 @@ impl SyncUi {
             WizStep::Storage => {
                 let new = self.storage_form();
                 let (wd, s3) = (self.wd_password.get(), self.s3_secret.get());
-                let secret = if new.s3 { &s3 } else { &wd };
+                let secret = if new.kind == StorageKind::S3 {
+                    &s3
+                } else {
+                    &wd
+                };
                 let saved = self.saved.borrow().clone();
                 if let Err(e) = check_wizard_storage(&saved, &new, self.has_secret.get(), secret) {
                     self.wiz_err.set(e.to_string());
                     return;
                 }
-                let secrets = secret_commands(new.s3, &wd, &s3);
+                let secrets = secret_commands(new.kind, &wd, &s3);
                 // wizard_test_steps 里 set_secret 紧跟在 setSettings 之后。
                 let secret_step = (!secrets.is_empty()).then_some(1);
                 let steps = wizard_test_steps(&new, secrets);
@@ -1058,7 +1062,7 @@ fn storage_body(ui: &SyncUi) -> Element {
         .spacing(14)
         .child(head(
             "连接存储",
-            "同步数据加密后存放在你自己的 WebDAV 或 S3 兼容存储里。",
+            "同步数据在本机加密后，存放到你选的存储里。",
         ))
         .child(storage_fields(ui))
         .visible_when(move || !link_mode.get());

@@ -940,3 +940,46 @@ fn clear_unknown_allows_retry_after_refresh() {
     ui.open_clear_dialog();
     assert!(!ui.clear_unknown.get(), "重开从头确认");
 }
+
+/// 已保存的是更新版本的存储类型：向导卡给重新配置与清除，打开向导从单选列表第一项重新选。
+#[test]
+fn unknown_storage_is_read_only_until_reconfigured() {
+    let ui = SyncUi::new();
+    let f = Form::from_settings(&json!({
+        "enabled": true,
+        "backend": { "type": "unknown" },
+    }));
+    ui.apply_form(&f);
+    ui.apply_status(&json!({ "installed": true, "has_secret": true, "joined": false }));
+    assert!(ui.storage_unknown.get() && ui.has_residue.get() && !ui.configured.get());
+    assert_eq!(ui.storage_brief.get(), "未知存储类型（需要更新版本）");
+    assert_eq!(
+        ui.residue_line.get(),
+        "此版本不认识已保存的存储类型，可升级，或重新配置、清除"
+    );
+    ui.open_wizard();
+    assert_eq!(ui.backend.get(), 0);
+    assert_eq!(ui.storage_form().kind, StorageKind::Webdav);
+    ui.backend.set(1);
+    assert_eq!(ui.storage_form().kind, StorageKind::S3);
+}
+
+/// 降级后状态快照仍报已加入：存储类型未知时照样只读，先到状态还是先到设置都一样。
+#[test]
+fn unknown_storage_overrides_joined_status() {
+    let unknown =
+        Form::from_settings(&json!({ "enabled": true, "backend": { "type": "unknown" } }));
+    let joined = json!({ "installed": true, "has_secret": true, "joined": true, "enabled": true });
+
+    let ui = SyncUi::new();
+    ui.apply_status(&joined);
+    assert!(ui.configured.get(), "前提：认识的存储下已加入即已配置");
+    ui.apply_form(&unknown);
+    assert!(!ui.configured.get() && ui.storage_unknown.get());
+    assert!(!ui.enabled.get());
+
+    let ui = SyncUi::new();
+    ui.apply_form(&unknown);
+    ui.apply_status(&joined);
+    assert!(!ui.configured.get() && ui.storage_unknown.get() && ui.has_residue.get());
+}

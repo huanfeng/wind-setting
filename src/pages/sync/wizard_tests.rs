@@ -975,3 +975,28 @@ fn imported_but_adopt_failed_is_shown_verbatim_and_waits_for_status() {
     );
     assert_eq!(ui.wiz_err.get(), "");
 }
+
+/// 从未知存储类型重新配置：已存的机密属于原来的存储，不能留空密码。
+#[test]
+fn storage_check_from_unknown_needs_secret() {
+    let unknown = Form::from_settings(&json!({ "backend": { "type": "unknown" } }));
+    assert_eq!(
+        check_wizard_storage(&unknown, &webdav(), true, ""),
+        Err("请填写密码")
+    );
+    let s3 = Form {
+        kind: StorageKind::S3,
+        s3_endpoint: "https://s3".into(),
+        s3_bucket: "b".into(),
+        s3_access_key_id: "AK".into(),
+        ..Form::default()
+    };
+    assert_eq!(
+        check_wizard_storage(&unknown, &s3, true, ""),
+        Err("请填写 Secret")
+    );
+    assert_eq!(
+        check_wizard_storage(&unknown, &webdav(), true, "pw"),
+        Ok(())
+    );
+}

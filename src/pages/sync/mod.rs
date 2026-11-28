@@ -94,10 +94,14 @@ pub struct SyncUi {
     has_secret: Signal<bool>,
     /// 存储密码框的占位文案，随 `has_secret` 与已存存储参数更新。
     secret_hint: Signal<&'static str>,
-    /// 已装且已加入：显示全部卡片，否则只有向导卡。
+    /// 已装且已加入、存储类型认识：显示全部卡片，否则只有向导卡。
     configured: Signal<bool>,
+    /// 状态里的「已装且已加入」；与已保存的存储类型合成 `configured`。
+    status_configured: Rc<Cell<bool>>,
     /// 本机留有同步配置（密码 / 密钥或存储设置）：可清除，未加入时也算。
     has_residue: Signal<bool>,
+    /// 已保存的是本版本不认识的存储类型：向导卡只给重新配置与清除。
+    storage_unknown: Signal<bool>,
     /// 状态卡「数据同步」总开关的状态，随状态里的 `enabled`。
     enabled: Signal<bool>,
     needs_identity: Signal<bool>,
@@ -150,7 +154,7 @@ pub struct SyncUi {
     busy: Signal<bool>,
 
     // 向导第 1 步的存储表单。
-    /// 0 = WebDAV，1 = S3。
+    /// 存储类型在 [`STORAGE_CHOICES`] 里的位置。
     backend: Signal<usize>,
     wd_url: Signal<String>,
     wd_user: Signal<String>,
@@ -312,7 +316,9 @@ impl SyncUi {
             has_secret: signal(false),
             secret_hint: signal(secret_placeholder(false, false)),
             configured: signal(false),
+            status_configured: Rc::new(Cell::new(false)),
             has_residue: signal(false),
+            storage_unknown: signal(false),
             enabled: signal(false),
             needs_identity: signal(false),
             dup_device: signal(false),
@@ -575,7 +581,8 @@ impl SyncUi {
         self.installed.set(s.installed);
         self.has_secret.set(s.has_secret);
         self.update_secret_hint();
-        self.configured.set(s.configured());
+        self.status_configured.set(s.configured());
+        self.update_configured();
         // 有写入在途时状态可能是写之前的；开关等命令回执后的刷新再对齐。
         if !self.busy.get() {
             self.show_enabled(s.enabled);
@@ -619,6 +626,16 @@ impl SyncUi {
         self.mass_text.set(pick(ErrorKind::MassDelete, text));
         self.update_residue();
         self.check_link_landed();
+    }
+
+    /// 未知存储类型不算已配置：降级后状态快照可能仍报已加入，只读态要压过它。
+    fn update_configured(&self) {
+        let on = self.status_configured.get() && self.saved.borrow().kind != StorageKind::Unknown;
+        if self.configured.get() != on {
+            self.configured.set(on);
+            // 开关显示态依赖 configured
+            self.show_enabled(on && self.saved.borrow().enabled);
+        }
     }
 
     fn update_residue(&self) {
@@ -679,6 +696,8 @@ impl SyncUi {
         self.storage_summary.set(storage_summary(f));
         self.storage_brief.set(storage_brief(f));
         self.residue_line.set(residue_text(f));
+        self.storage_unknown.set(f.kind == StorageKind::Unknown);
+        self.update_configured();
         if !self.wizard.get() {
             self.reset_storage_form();
         }
@@ -715,7 +734,7 @@ impl SyncUi {
 
     fn reset_storage_form(&self) {
         let f = self.saved.borrow().clone();
-        self.backend.set(usize::from(f.s3));
+        self.backend.set(f.kind.choice_index());
         self.wd_url.set(f.wd_url);
         self.wd_user.set(f.wd_user);
         self.s3_endpoint.set(f.s3_endpoint);
@@ -752,7 +771,7 @@ impl SyncUi {
     /// 存储表单 + 已保存的其余设置。
     fn storage_form(&self) -> Form {
         Form {
-            s3: self.backend.get() == 1,
+            kind: StorageKind::from_choice(self.backend.get()),
             wd_url: self.wd_url.get(),
             wd_user: self.wd_user.get(),
             s3_endpoint: self.s3_endpoint.get(),
@@ -1095,6 +1114,7 @@ impl SyncUi {
         self.removed_with_data.set(Vec::new());
         self.purge_text.set(String::new());
         *self.link_target.borrow_mut() = None;
+        self.status_configured.set(false);
         self.configured.set(false);
         self.show_enabled(false);
     }

@@ -54,12 +54,12 @@ fn secrets_never_enter_settings_and_empty_is_not_sent() {
     let text = f.to_settings().to_string();
     assert!(!text.contains("password") && !text.contains("secret"));
     assert!(
-        secret_commands(false, "", "zzz").is_empty(),
+        secret_commands(StorageKind::Webdav, "", "zzz").is_empty(),
         "留空不覆盖已保存的"
     );
-    let c = secret_commands(false, "pw", "zzz");
+    let c = secret_commands(StorageKind::Webdav, "pw", "zzz");
     assert_eq!(c, vec![json!({ "password": "pw" })]);
-    let c = secret_commands(true, "pw", "sk");
+    let c = secret_commands(StorageKind::S3, "pw", "sk");
     assert_eq!(c, vec![json!({ "password": "sk" })]);
 }
 
@@ -107,7 +107,7 @@ fn form_round_trips_and_omits_blank_backend_when_disabled() {
     assert!(blank.to_settings().get("backend").is_none());
     let s3 = Form {
         enabled: true,
-        s3: true,
+        kind: StorageKind::S3,
         s3_endpoint: " https://s3.example.com ".into(),
         s3_bucket: "b".into(),
         s3_access_key_id: "AK".into(),
@@ -122,7 +122,7 @@ fn form_round_trips_and_omits_blank_backend_when_disabled() {
     assert_eq!(back.s3_endpoint, "https://s3.example.com");
     assert!(v.get("scope").is_none(), "同步范围已删除");
     assert_eq!(back.interval_min, 30);
-    assert!(back.s3 && back.s3_path_style && back.enabled);
+    assert!(back.kind == StorageKind::S3 && back.s3_path_style && back.enabled);
 }
 
 #[test]
@@ -254,7 +254,7 @@ fn location_change_is_detected_only_for_locating_fields() {
     let first = Form::default();
     assert!(!backend_location_changed(&first, &new), "首次配置无旧密码");
     let mut s3 = old.clone();
-    s3.s3 = true;
+    s3.kind = StorageKind::S3;
     s3.s3_bucket = "b".into();
     assert!(backend_location_changed(&old, &s3), "换后端类型");
 }
@@ -274,7 +274,7 @@ fn location_change_matches_core_fingerprint() {
     };
     assert!(!backend_location_changed(&old, &slash));
     let s3 = Form {
-        s3: true,
+        kind: StorageKind::S3,
         s3_endpoint: "https://s3.example.com".into(),
         s3_bucket: "b".into(),
         s3_access_key_id: "AK".into(),
@@ -640,7 +640,7 @@ fn storage_summary_per_backend() {
         "WebDAV · https://dav.example.com/dav/ · 用户 me"
     );
     let s3 = Form {
-        s3: true,
+        kind: StorageKind::S3,
         s3_endpoint: "https://s3.example.com".into(),
         s3_bucket: "wind".into(),
         s3_prefix: "a/".into(),
@@ -681,7 +681,7 @@ fn skip_cert_verify_round_trips_and_does_not_need_password() {
 fn storage_brief_shows_type_and_host() {
     assert_eq!(storage_brief(&webdav_form()), "WebDAV · dav.example.com");
     let s3 = Form {
-        s3: true,
+        kind: StorageKind::S3,
         s3_endpoint: "https://s3.example.com:9000/".into(),
         s3_bucket: "wind".into(),
         s3_prefix: "a/".into(),
@@ -1464,5 +1464,49 @@ fn clear_busy_is_shown_as_is_for_any_command() {
     assert_eq!(
         key_error_text("加入同步库", wind_sync_ipc::CLEAR_BUSY),
         "正在清除同步配置，请稍后"
+    );
+}
+
+#[test]
+fn unknown_storage_kind_is_kept_and_summarized() {
+    let f = Form::from_settings(&json!({ "backend": { "type": "official", "x": 1 } }));
+    assert_eq!(f.kind, StorageKind::Unknown);
+    assert!(!f.backend_blank(), "未知类型算已配置，可清除");
+    assert_eq!(storage_brief(&f), STORAGE_UNKNOWN);
+    assert_eq!(storage_summary(&f), STORAGE_UNKNOWN);
+    assert!(has_residue(false, &f));
+    assert!(secret_commands(f.kind, "pw", "sk").is_empty());
+    // 交回核心时类型仍是未知，由核心拒绝，不会被当成空 WebDAV 抹掉
+    assert_eq!(f.to_settings()["backend"], json!({ "type": "unknown" }));
+    let webdav = Form {
+        wd_url: "https://dav.example.com".into(),
+        wd_user: "u".into(),
+        ..Form::default()
+    };
+    assert!(backend_location_changed(&f, &webdav), "重新配置要填密码");
+    // 没有 type 仍是未设置
+    let blank = Form::from_settings(&json!({ "backend": {} }));
+    assert_eq!(blank.kind, StorageKind::Webdav);
+    assert!(blank.backend_blank());
+}
+
+#[test]
+fn storage_choices_map_to_kinds() {
+    let kinds: Vec<StorageKind> = STORAGE_CHOICES.iter().map(|c| c.0).collect();
+    assert_eq!(kinds, [StorageKind::Webdav, StorageKind::S3]);
+    for (i, k) in kinds.iter().enumerate() {
+        assert_eq!(k.choice_index(), i);
+        assert_eq!(StorageKind::from_choice(i), *k);
+    }
+    assert_eq!(StorageKind::Unknown.choice_index(), 0);
+    assert_eq!(StorageKind::from_choice(9), StorageKind::Webdav);
+}
+
+#[test]
+fn link_preview_of_unknown_storage() {
+    let rows = link_preview_rows(&json!({ "backend": { "type": "unknown" } }));
+    assert_eq!(
+        rows[0],
+        ("存储类型".to_string(), STORAGE_UNKNOWN.to_string())
     );
 }
