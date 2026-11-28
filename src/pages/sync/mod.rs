@@ -96,7 +96,7 @@ pub struct SyncUi {
     secret_hint: Signal<&'static str>,
     /// 已装且已加入：显示全部卡片，否则只有向导卡。
     configured: Signal<bool>,
-    /// 本机留有同步配置（密码 / 密钥、存储设置、设备号任一）：可清除，未加入时也算。
+    /// 本机留有同步配置（密码 / 密钥或存储设置）：可清除，未加入时也算。
     has_residue: Signal<bool>,
     /// 状态卡「数据同步」总开关的状态，随状态里的 `enabled`。
     enabled: Signal<bool>,
@@ -622,11 +622,8 @@ impl SyncUi {
     }
 
     fn update_residue(&self) {
-        self.has_residue.set(has_residue(
-            self.has_secret.get(),
-            &self.saved.borrow(),
-            &self.device.get(),
-        ));
+        self.has_residue
+            .set(has_residue(self.has_secret.get(), &self.saved.borrow()));
         self.check_clear_landed();
     }
 

@@ -2431,14 +2431,8 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
                     v["conflicts"] = json!(0);
                     v["conflict_paths"] = json!([]);
                 }
-                // 已装未配置：没加入远端、没启用；partial 是向导没走完，留着存储设置与密码。
+                // 已装未配置：没加入远端、没启用（设备号照常上报）；partial 是向导没走完，留着存储设置与密码。
                 Some(m @ ("unset" | "partial")) => {
-                    if m == "unset" {
-                        v["device"] = json!("");
-                        v["group"] = json!("");
-                        v["group_name"] = json!("");
-                        v["device_name"] = json!("");
-                    }
                     v["enabled"] = json!(false);
                     v["joined"] = json!(false);
                     v["has_secret"] = json!(m == "partial");

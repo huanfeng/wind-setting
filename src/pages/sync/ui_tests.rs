@@ -856,7 +856,10 @@ fn residue_without_joining_still_offers_clear() {
     ui.apply_status(&json!({ "installed": true, "joined": false }));
     assert!(!ui.has_residue.get());
     ui.apply_status(&json!({ "installed": true, "joined": false, "device": "pc" }));
-    assert!(ui.has_residue.get() && !ui.configured.get());
+    assert!(
+        !ui.has_residue.get(),
+        "设备号是同步进程派生上报的，不算残留（导入后取消不该停在「未完成配置」）"
+    );
     let ui = SyncUi::new();
     ui.apply_form(&Form {
         wd_url: "https://a/dav".into(),
@@ -918,7 +921,7 @@ fn clear_unknown_waits_for_status_then_closes() {
     ui.apply_status(&json!({ "installed": true, "joined": true, "device": "pc" }));
     assert!(ui.clear_dialog.get(), "仍已加入：保持提示");
     ui.apply_form(&Form::default());
-    ui.apply_status(&json!({ "installed": true, "joined": false, "device": "" }));
+    ui.apply_status(&json!({ "installed": true, "joined": false, "device": "pc-2" }));
     assert!(!ui.clear_dialog.get() && !ui.clear_unknown.get());
 }
 

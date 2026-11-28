@@ -873,9 +873,9 @@ pub(crate) fn reset_word_ok(typed: &str) -> bool {
     typed.trim() == RESET_CONFIRM_WORD
 }
 
-/// 本机是否留有可清除的同步配置：机密、已存的存储设置、设备号任一非空。
-pub(crate) fn has_residue(has_secret: bool, saved: &Form, device: &str) -> bool {
-    has_secret || !saved.backend_blank() || !device.trim().is_empty()
+/// 本机是否留有可清除的同步配置：机密或已存的存储设置。设备号不算：同步进程一运行就会上报派生的设备号。
+pub(crate) fn has_residue(has_secret: bool, saved: &Form) -> bool {
+    has_secret || !saved.backend_blank()
 }
 
 /// 未加入但留有配置时，向导卡首行的说明。
