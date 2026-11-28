@@ -94,8 +94,10 @@ pub struct SyncUi {
     has_secret: Signal<bool>,
     /// 存储密码框的占位文案，随 `has_secret` 与已存存储参数更新。
     secret_hint: Signal<&'static str>,
-    /// 已装且已加入：显示全部卡片，否则只有向导卡。
+    /// 已装且已加入、存储类型认识：显示全部卡片，否则只有向导卡。
     configured: Signal<bool>,
+    /// 状态里的「已装且已加入」；与已保存的存储类型合成 `configured`。
+    status_configured: Rc<Cell<bool>>,
     /// 本机留有同步配置（密码 / 密钥或存储设置）：可清除，未加入时也算。
     has_residue: Signal<bool>,
     /// 已保存的是本版本不认识的存储类型：向导卡只给重新配置与清除。
@@ -314,6 +316,7 @@ impl SyncUi {
             has_secret: signal(false),
             secret_hint: signal(secret_placeholder(false, false)),
             configured: signal(false),
+            status_configured: Rc::new(Cell::new(false)),
             has_residue: signal(false),
             storage_unknown: signal(false),
             enabled: signal(false),
@@ -578,7 +581,8 @@ impl SyncUi {
         self.installed.set(s.installed);
         self.has_secret.set(s.has_secret);
         self.update_secret_hint();
-        self.configured.set(s.configured());
+        self.status_configured.set(s.configured());
+        self.update_configured();
         // 有写入在途时状态可能是写之前的；开关等命令回执后的刷新再对齐。
         if !self.busy.get() {
             self.show_enabled(s.enabled);
@@ -622,6 +626,16 @@ impl SyncUi {
         self.mass_text.set(pick(ErrorKind::MassDelete, text));
         self.update_residue();
         self.check_link_landed();
+    }
+
+    /// 未知存储类型不算已配置：降级后状态快照可能仍报已加入，只读态要压过它。
+    fn update_configured(&self) {
+        let on = self.status_configured.get() && self.saved.borrow().kind != StorageKind::Unknown;
+        if self.configured.get() != on {
+            self.configured.set(on);
+            // 开关显示态依赖 configured
+            self.show_enabled(on && self.saved.borrow().enabled);
+        }
     }
 
     fn update_residue(&self) {
@@ -683,6 +697,7 @@ impl SyncUi {
         self.storage_brief.set(storage_brief(f));
         self.residue_line.set(residue_text(f));
         self.storage_unknown.set(f.kind == StorageKind::Unknown);
+        self.update_configured();
         if !self.wizard.get() {
             self.reset_storage_form();
         }
@@ -1099,6 +1114,7 @@ impl SyncUi {
         self.removed_with_data.set(Vec::new());
         self.purge_text.set(String::new());
         *self.link_target.borrow_mut() = None;
+        self.status_configured.set(false);
         self.configured.set(false);
         self.show_enabled(false);
     }

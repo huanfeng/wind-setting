@@ -963,3 +963,23 @@ fn unknown_storage_is_read_only_until_reconfigured() {
     ui.backend.set(1);
     assert_eq!(ui.storage_form().kind, StorageKind::S3);
 }
+
+/// 降级后状态快照仍报已加入：存储类型未知时照样只读，先到状态还是先到设置都一样。
+#[test]
+fn unknown_storage_overrides_joined_status() {
+    let unknown =
+        Form::from_settings(&json!({ "enabled": true, "backend": { "type": "unknown" } }));
+    let joined = json!({ "installed": true, "has_secret": true, "joined": true, "enabled": true });
+
+    let ui = SyncUi::new();
+    ui.apply_status(&joined);
+    assert!(ui.configured.get(), "前提：认识的存储下已加入即已配置");
+    ui.apply_form(&unknown);
+    assert!(!ui.configured.get() && ui.storage_unknown.get());
+    assert!(!ui.enabled.get());
+
+    let ui = SyncUi::new();
+    ui.apply_form(&unknown);
+    ui.apply_status(&joined);
+    assert!(!ui.configured.get() && ui.storage_unknown.get() && ui.has_residue.get());
+}

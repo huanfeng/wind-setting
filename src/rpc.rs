@@ -2442,9 +2442,8 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
                     v["conflicts"] = json!(0);
                     v["conflict_paths"] = json!([]);
                 }
-                // 更新版本写下的存储类型（降级打开）：核心不认，未加入、报需升级。
+                // 更新版本写下的存储类型（降级打开）：报需升级；joined 故意留 true，模拟旧快照，界面仍须只读。
                 Some("unknown_backend") => {
-                    v["joined"] = json!(false);
                     v["phase"] = json!("error");
                     v["last_error"] =
                         json!("这种存储类型需要更新版本的清风输入法，请升级，或重新配置存储");
