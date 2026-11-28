@@ -985,3 +985,100 @@ fn unknown_storage_overrides_joined_status() {
     ui.apply_status(&joined);
     assert!(!ui.configured.get() && ui.storage_unknown.get() && ui.has_residue.get());
 }
+
+fn official_saved(ui: &SyncUi) {
+    ui.apply_form(&Form::from_settings(&json!({
+        "enabled": true,
+        "backend": { "type": "official", "account_id": "acc-1", "account": "a***@example.com" },
+    })));
+}
+
+#[test]
+fn storage_card_official_rows() {
+    let ui = SyncUi::new();
+    official_saved(&ui);
+    ui.apply_status(&json!({ "installed": true, "joined": true, "has_secret": true }));
+    assert_eq!(ui.usage_line.get(), "暂无", "还没取到账号状态");
+    assert_eq!(ui.manage_url.get(), "", "没有账号中心地址不显示按钮");
+    assert_eq!(ui.storage_summary.get(), "官方同步 · a***@example.com");
+    ui.apply_status(&json!({
+        "installed": true, "joined": true, "has_secret": true,
+        "official": { "account": "a***@example.com", "used": 2048, "quota": 4096,
+                      "state": "active", "manage_url": "https://account.example.com/" }
+    }));
+    assert_eq!(ui.usage_line.get(), "2.0 KB / 4.0 KB");
+    assert_eq!(ui.manage_url.get(), "https://account.example.com/");
+    assert_eq!(ui.usage_warn.get(), "");
+    assert!(!ui.needs_relogin.get());
+    assert!(ui.remote_writable.get());
+    // 满额：说明改用警示色
+    ui.apply_status(&json!({
+        "installed": true, "joined": true, "has_secret": true,
+        "official": { "used": 4096, "quota": 4096, "state": "active", "manage_url": "https://account.example.com/" }
+    }));
+    assert_eq!(ui.usage_warn.get(), "云端空间已满，新改动暂不上传");
+    assert_eq!(ui.usage_desc.get(), "");
+    // 只读：重置远端置灰
+    ui.apply_status(&json!({
+        "installed": true, "joined": true, "has_secret": true,
+        "official": { "used": 10, "quota": 4096, "state": "read_only" }
+    }));
+    assert!(ui.usage_warn.get().starts_with("官方同步已到期"));
+    assert!(!ui.remote_writable.get());
+}
+
+#[test]
+fn storage_card_offers_relogin_when_token_invalid() {
+    let ui = SyncUi::new();
+    official_saved(&ui);
+    ui.apply_status(&json!({
+        "installed": true, "joined": true, "has_secret": true,
+        "phase": "error", "last_error": wind_sync_ipc::RELOGIN
+    }));
+    assert!(ui.needs_relogin.get());
+    ui.open_relogin();
+    assert!(ui.wizard.get());
+    assert_eq!(ui.wiz_step.get(), WizStep::Login);
+    assert_eq!(ui.login_expect.borrow().as_deref(), Some("acc-1"));
+}
+
+#[test]
+fn non_official_storage_keeps_generic_usage() {
+    let ui = SyncUi::new();
+    ui.apply_form(&Form {
+        wd_url: "https://a/dav/".into(),
+        wd_user: "u".into(),
+        ..Form::default()
+    });
+    ui.apply_status(&json!({ "installed": true, "joined": true }));
+    assert_eq!(ui.usage_line.get(), "未统计");
+    assert!(!ui.needs_relogin.get() && ui.remote_writable.get());
+}
+
+#[test]
+fn login_page_shows_device_code() {
+    let ui = SyncUi::new();
+    ui.open_wizard();
+    ui.backend.set(StorageKind::Official.choice_index());
+    ui.wizard_next();
+    ui.use_device_code();
+    assert_eq!(ui.login_method.get(), "device");
+    ui.apply_status(&json!({
+        "installed": true,
+        "login": { "state": "waiting", "method": "device",
+                   "user_code": "WXYZ-1234", "verification_uri": "https://example.com/device" }
+    }));
+    assert_eq!(ui.login_code.get(), "WXYZ-1234");
+    assert_eq!(ui.login_uri.get(), "https://example.com/device");
+}
+
+/// 登录等待中不发 setSettings（core 会放掉登录保活）：同步间隔改动推迟。
+#[test]
+fn interval_change_waits_while_login_pending() {
+    let ui = joined_ui(true);
+    ui.login_phase.set(LoginPhase::Waiting);
+    ui.interval.set(30.0);
+    ui.save_interval();
+    assert!(ui.interval_pending.get());
+    ui.login_phase.set(LoginPhase::Idle);
+}

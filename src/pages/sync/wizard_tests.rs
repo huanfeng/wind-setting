@@ -1000,3 +1000,260 @@ fn storage_check_from_unknown_needs_secret() {
         Ok(())
     );
 }
+
+// ───────────────────────────── 官方同步 ─────────────────────────────
+
+#[test]
+fn official_goes_through_login_step() {
+    assert_eq!(
+        next_step(WizStep::Storage, false, "official", false),
+        WizStep::Login
+    );
+    assert_eq!(next_step(WizStep::Storage, false, "", false), WizStep::Test);
+    for (joined, needs) in [(false, false), (true, false), (true, true)] {
+        assert_eq!(
+            next_step(WizStep::Login, joined, "", needs),
+            next_step(WizStep::Test, joined, "", needs),
+            "登录通过与测试通过去向一致"
+        );
+    }
+    assert_eq!(WizStep::Login.number(), Some(2));
+    assert_eq!(back_step(WizStep::Login), Some(WizStep::Storage));
+    assert_eq!(done_text(WizStep::Login, ""), done_text(WizStep::Test, ""));
+}
+
+fn official(id: &str) -> Form {
+    Form {
+        kind: StorageKind::Official,
+        official_account_id: id.into(),
+        ..Form::default()
+    }
+}
+
+#[test]
+fn official_skips_address_and_secret_check() {
+    assert_eq!(
+        check_wizard_storage(&Form::default(), &official(""), false, ""),
+        Ok(())
+    );
+    assert_eq!(
+        check_wizard_storage(&webdav(), &official(""), true, ""),
+        Ok(())
+    );
+}
+
+#[test]
+fn official_login_steps_args() {
+    assert_eq!(
+        official_login_steps("browser", None),
+        vec![(
+            "sync.command",
+            json!({ "op": "login_start", "args": { "method": "browser" } })
+        )]
+    );
+    assert_eq!(
+        official_login_steps("device", Some("acc-1")),
+        vec![(
+            "sync.command",
+            json!({ "op": "login_start", "args": { "method": "device", "expect_account": "acc-1" } })
+        )]
+    );
+    assert_eq!(
+        official_login_steps("browser", Some("")),
+        official_login_steps("browser", None),
+        "空账号不算期望"
+    );
+}
+
+#[test]
+fn official_bind_steps_enable_and_test() {
+    let form = Form {
+        enabled: false,
+        interval_min: 30,
+        ..official("")
+    };
+    let steps = official_bind_steps(&form, "acc-1", "a***@example.com");
+    let names: Vec<String> = steps
+        .iter()
+        .map(|(m, p)| match p.get("op").and_then(Value::as_str) {
+            Some(op) => format!("{m}:{op}"),
+            None => m.to_string(),
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "sync.setSettings",
+            "sync.command:test_connection",
+            "sync.status"
+        ]
+    );
+    let s = &steps[0].1["settings"];
+    assert_eq!(s["enabled"], json!(true));
+    assert_eq!(s["interval_min"], json!(30));
+    assert_eq!(
+        s["backend"],
+        json!({ "type": "official", "account_id": "acc-1", "account": "a***@example.com" })
+    );
+}
+
+fn official_inspected() -> Result<Vec<Value>, (usize, String)> {
+    Ok(vec![json!({
+        "encrypted": false,
+        "backend": { "type": "official", "account_id": "acc-1", "account": "a***@example.com" },
+        "skip_cert_verify": false
+    })])
+}
+
+/// 官方账号的配置文本：确认页的按钮先登录（带期望账号），登录成功才 import_link。
+#[test]
+fn link_official_logs_in_before_import() {
+    let _g = crate::rpc::ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    // SAFETY: 持有 ENV_LOCK，测试间不并发改环境变量。
+    unsafe { std::env::set_var("WIND_RPC_MOCK", "1") };
+    let ui = link_wizard(false);
+    ui.link_text.set("windinput-sync#abc".into());
+    ui.on_wizard(WizOp::InspectLink, official_inspected());
+    assert!(ui.link_official.get(), "确认页按钮是「登录并导入」");
+    assert!(
+        ui.link_rows
+            .get()
+            .contains(&("账号".to_string(), "a***@example.com".to_string()))
+    );
+    ui.inline_rpc.set(true);
+    ui.wizard_next();
+    assert_eq!(ui.wiz_step.get(), WizStep::Login, "先登录");
+    assert_eq!(ui.login_expect.borrow().as_deref(), Some("acc-1"));
+    assert_eq!(ui.login_phase.get(), LoginPhase::Waiting);
+    // 等待中：还没导入
+    ui.apply_status(
+        &json!({ "installed": true, "login": { "state": "waiting", "method": "browser" } }),
+    );
+    assert_eq!(ui.wiz_step.get(), WizStep::Login);
+    ui.apply_status(&json!({
+        "installed": true,
+        "login": { "state": "ok", "method": "browser", "account_id": "acc-1", "account": "a***@example.com" }
+    }));
+    assert_eq!(ui.wiz_step.get(), WizStep::Done, "登录成功后直接导入");
+    assert_eq!(ui.link_text.get(), "", "导入后清掉配置文本");
+    unsafe { std::env::remove_var("WIND_RPC_MOCK") };
+}
+
+#[test]
+fn link_errors_about_login_shown_verbatim() {
+    use wind_sync_ipc::{LINK_ERR_OTHER_ACCOUNT, LINK_NEED_LOGIN};
+    assert_eq!(link_error_text(LINK_NEED_LOGIN), LINK_NEED_LOGIN);
+    assert_eq!(
+        link_error_text(LINK_ERR_OTHER_ACCOUNT),
+        LINK_ERR_OTHER_ACCOUNT
+    );
+}
+
+fn official_wizard() -> SyncUi {
+    let ui = SyncUi::new();
+    ui.open_wizard();
+    ui.backend.set(StorageKind::Official.choice_index());
+    ui.wizard_next();
+    ui
+}
+
+#[test]
+fn official_storage_step_starts_browser_login_without_saving() {
+    let ui = official_wizard();
+    assert_eq!(ui.wiz_step.get(), WizStep::Login);
+    assert_eq!(ui.login_phase.get(), LoginPhase::Starting);
+    assert_eq!(ui.login_method.get(), "browser");
+    ui.on_wizard(
+        WizOp::LoginStart,
+        Ok(vec![
+            json!({ "url": "https://auth.example.com/authorize?x=1" }),
+        ]),
+    );
+    assert_eq!(ui.login_phase.get(), LoginPhase::Waiting);
+    assert_eq!(ui.login_url.get(), "https://auth.example.com/authorize?x=1");
+}
+
+#[test]
+fn login_ok_binds_then_follows_test_route() {
+    let ui = official_wizard();
+    ui.on_wizard(WizOp::LoginStart, Ok(vec![json!({ "url": "https://a/" })]));
+    ui.apply_status(&json!({
+        "installed": true,
+        "login": { "state": "ok", "account_id": "acc-1", "account": "a***@example.com" }
+    }));
+    assert_eq!(ui.login_phase.get(), LoginPhase::Binding);
+    // 远端为空：去生成同步密钥
+    ui.on_wizard(
+        WizOp::Bind,
+        Ok(vec![
+            json!({ "ok": true }),
+            json!({ "ok": true, "remote_initialized": false, "joined": false }),
+            json!({ "installed": true }),
+        ]),
+    );
+    assert_eq!(ui.wiz_step.get(), WizStep::Key);
+    assert!(!ui.wiz_remote_init.get());
+    // 之后再来的 ok 状态不再重复绑定
+    ui.apply_status(
+        &json!({ "installed": true, "login": { "state": "ok", "account_id": "acc-1" } }),
+    );
+    assert_eq!(ui.wiz_step.get(), WizStep::Key);
+}
+
+#[test]
+fn login_error_offers_retry() {
+    let ui = official_wizard();
+    ui.on_wizard(WizOp::LoginStart, Ok(vec![json!({ "url": "https://a/" })]));
+    ui.apply_status(&json!({
+        "installed": true,
+        "login": { "state": "error", "method": "browser", "error": "等待授权超时，请重试" }
+    }));
+    assert_eq!(ui.login_phase.get(), LoginPhase::Failed);
+    assert_eq!(ui.login_err.get(), "等待授权超时，请重试");
+    ui.retry_login();
+    assert_eq!(ui.login_phase.get(), LoginPhase::Starting);
+    assert_eq!(ui.login_err.get(), "");
+}
+
+#[test]
+fn stale_login_status_before_reply_is_ignored() {
+    let ui = official_wizard();
+    ui.apply_status(&json!({
+        "installed": true,
+        "login": { "state": "ok", "account_id": "old" }
+    }));
+    assert_eq!(
+        ui.login_phase.get(),
+        LoginPhase::Starting,
+        "回执前的状态可能是上一次的"
+    );
+}
+
+#[test]
+fn back_or_close_from_login_cancels() {
+    let ui = official_wizard();
+    ui.on_wizard(WizOp::LoginStart, Ok(vec![json!({ "url": "https://a/" })]));
+    ui.wizard_back();
+    assert_eq!(ui.wiz_step.get(), WizStep::Storage);
+    assert_eq!(ui.login_phase.get(), LoginPhase::Idle);
+    let ui = official_wizard();
+    ui.close_wizard();
+    assert!(!ui.wizard.get());
+    assert_eq!(ui.login_phase.get(), LoginPhase::Idle);
+}
+
+/// 已保存的是未知存储类型：向导默认选官方同步，但下一步只去登录，不发 setSettings。
+#[test]
+fn unknown_saved_storage_does_not_save_as_official_before_login() {
+    let ui = SyncUi::new();
+    ui.apply_form(&Form::from_settings(
+        &json!({ "backend": { "type": "unknown" } }),
+    ));
+    ui.open_wizard();
+    assert_eq!(ui.storage_form().kind, StorageKind::Official);
+    ui.wizard_next();
+    assert_eq!(ui.wiz_step.get(), WizStep::Login);
+    assert_eq!(ui.saved.borrow().kind, StorageKind::Unknown);
+}

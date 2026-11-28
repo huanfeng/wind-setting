@@ -24,6 +24,11 @@ pub(super) const CONTENT_TITLE: &str = "同步内容";
 pub(super) const BTN_MODIFY: &str = "修改…";
 pub(super) const ROW_GROUP: &str = "同步组";
 pub(super) const ROW_USAGE: &str = "已用空间";
+/// 官方同步：存储卡的账号中心按钮与重新登录行。
+pub(super) const BTN_ACCOUNT: &str = "账号中心";
+pub(super) const ROW_RELOGIN: &str = "需要登录";
+pub(super) const RELOGIN_DESC: &str = "登录已失效或尚未登录，登录后继续同步";
+pub(super) const BTN_RELOGIN: &str = "重新登录";
 
 /// 未配置时向导卡首行的介绍。
 pub(super) const WIZARD_INTRO: &str = "用 WebDAV 或 S3 在多台设备间同步，数据先在本机加密";
@@ -450,18 +455,36 @@ fn content_card(ui: &SyncUi) -> Element {
 }
 
 /// 存储卡：位置摘要与已用空间；换存储走向导卡的「重新配置…」。
+/// 官方同步另有「账号中心」，登录失效时给「重新登录」，用量取账号口径，满额与只读用警示色。
 fn storage_card(ui: &SyncUi) -> Element {
     let busy = ui.busy;
-    let (u_refresh, u_detail) = (ui.clone(), ui.clone());
+    let (u_refresh, u_detail, u_relogin) = (ui.clone(), ui.clone(), ui.clone());
     let (usage_busy, ready, syncing) = (ui.usage_busy, ui.usage_ready, ui.syncing);
+    let (manage, relogin, warn) = (ui.manage_url, ui.needs_relogin, ui.usage_warn);
     section_items(
         NAV[5],
         vec![
             CardItem::Row(setting_row_desc_signal(
                 "存储位置",
                 ui.storage_summary,
-                Element::leaf(),
+                btn2(BTN_ACCOUNT)
+                    .visible_when(move || !manage.get().is_empty())
+                    .on_click(move |ctx| {
+                        if let Err(e) = crate::open_external::open_url(&manage.get()) {
+                            ctx.toast_err(e);
+                        }
+                    }),
             )),
+            CardItem::RowWhen(
+                setting_row(
+                    ROW_RELOGIN,
+                    Some(RELOGIN_DESC),
+                    btn(BTN_RELOGIN)
+                        .enabled_when(move || !busy.get())
+                        .on_click(move |_| u_relogin.open_relogin()),
+                ),
+                vis(move || relogin.get()),
+            ),
             CardItem::Row(setting_row_desc_signal(
                 ROW_USAGE,
                 ui.usage_desc,
@@ -482,12 +505,21 @@ fn storage_card(ui: &SyncUi) -> Element {
                             .on_click(move |_| u_detail.open_usage_dialog()),
                     ),
             )),
+            CardItem::RowWhen(
+                Element::label_signal(warn)
+                    .font_size(12.5)
+                    .fg_role(Role::Warning)
+                    .width_match()
+                    .max_lines(3)
+                    .padding_xy(0, 10),
+                vis(move || !warn.get().is_empty()),
+            ),
         ],
     )
 }
 
 fn security_card(ui: &SyncUi) -> Element {
-    let busy = ui.busy;
+    let (busy, writable) = (ui.busy, ui.remote_writable);
     let (u_key, u_reset) = (ui.clone(), ui.clone());
     section_items(
         NAV[6],
@@ -505,9 +537,18 @@ fn security_card(ui: &SyncUi) -> Element {
                 Element::button("重置远端…")
                     .small()
                     .danger()
-                    .enabled_when(move || !busy.get())
+                    .enabled_when(move || !busy.get() && writable.get())
                     .on_click(move |_| u_reset.open_reset_dialog()),
             )),
+            CardItem::RowWhen(
+                Element::label(RESET_READ_ONLY)
+                    .font_size(12.5)
+                    .fg_role(Role::Warning)
+                    .width_match()
+                    .max_lines(2)
+                    .padding_xy(0, 10),
+                vis(move || !writable.get()),
+            ),
         ],
     )
 }

@@ -35,6 +35,8 @@
 //! | `inspect_link` | `{link, passphrase?}` | `{encrypted, backend, skip_cert_verify}`（只解析不连接）；解析失败回 `{error_code, error}` |
 //! | `import_link` | `{link, passphrase?}` | `{ok, settings}`（设置已由 core 写下；最长等约 3 分钟） |
 //! | `clear_config` | `{confirm: true}` | `{ok}`（本机回到未配置；不动本机数据与远端） |
+//! | `login_start` | `{method, expect_account?}`（官方同步登录：`browser` / `device`） | `{url}` 或 `{user_code, verification_uri}`（进度见状态里的 `login`） |
+//! | `login_cancel` | | `{ok}` |
 
 mod dialogs;
 pub(crate) mod model;
@@ -52,7 +54,7 @@ use crate::rpc;
 
 pub(crate) use model::*;
 pub use page::build_page;
-pub(crate) use wizard::{IdentityView, WizOp, WizStep};
+pub(crate) use wizard::{IdentityView, LoginPhase, WizOp, WizStep};
 
 /// 搜索锚点（`search::index::HANDWRITTEN` 的 `sync` 条目指向这里）。
 pub const ANCHOR: &str = "sync";
@@ -239,6 +241,16 @@ pub struct SyncUi {
     /// 存储卡「已用空间」行的值与说明。
     usage_line: Signal<String>,
     usage_desc: Signal<String>,
+    /// 官方同步「已用空间」的警示（满额、只读）；非空时代替说明，用警示色显示。
+    usage_warn: Signal<String>,
+    /// 官方同步的账号中心地址；空 = 不显示「账号中心」。
+    manage_url: Signal<String>,
+    /// 官方同步要（重新）登录：存储卡给「重新登录」。
+    needs_relogin: Signal<bool>,
+    /// 云端能写；官方同步只读期为假，「重置远端」置灰。
+    remote_writable: Signal<bool>,
+    /// 最近一次状态；设置先到时存储卡的官方同步行据它重算。
+    last_status: Rc<RefCell<StatusView>>,
     /// 正在统计或正在同步：「刷新」置灰（同步中 core 会拒绝）。
     usage_busy: Signal<bool>,
     syncing: Signal<bool>,
@@ -276,6 +288,19 @@ pub struct SyncUi {
     id_dev_pick: Signal<usize>,
     id_group_pick: Signal<usize>,
     id_err: Signal<String>,
+    /// 官方同步登录（向导登录步）：进度、方式、授权页、验证码与输入页、错误。
+    login_phase: Signal<LoginPhase>,
+    login_method: Signal<String>,
+    login_url: Signal<String>,
+    login_code: Signal<String>,
+    login_uri: Signal<String>,
+    login_err: Signal<String>,
+    /// 要求登录的账号（重新登录、导入官方账号的配置文本）。
+    login_expect: Rc<RefCell<Option<String>>>,
+    /// 登录成功的账号 `(账号号, 打码邮箱)`；绑定失败重试时用。
+    login_account: Rc<RefCell<Option<(String, String)>>>,
+    /// 确认页的配置文本是官方账号：按钮是「登录并导入」。
+    link_official: Signal<bool>,
     /// 仅 mock 截图跳步用：命令当场执行，不走后台线程。
     inline_rpc: Rc<Cell<bool>>,
     /// 打开钩子：改号（Task 3）、更换组（Task 3）、确认身份（Task 4）的对话框挂在这些信号上。
@@ -404,6 +429,11 @@ impl SyncUi {
             purge_guard: MassDeleteGuard::default(),
             usage_line: signal(usage_line(&StatusView::default())),
             usage_desc: s(),
+            usage_warn: s(),
+            manage_url: s(),
+            needs_relogin: signal(false),
+            remote_writable: signal(true),
+            last_status: Rc::new(RefCell::new(StatusView::default())),
             usage_busy: signal(false),
             syncing: signal(false),
             usage_ready: signal(false),
@@ -428,6 +458,15 @@ impl SyncUi {
             id_dev_pick: signal(0),
             id_group_pick: signal(0),
             id_err: s(),
+            login_phase: signal(LoginPhase::Idle),
+            login_method: s(),
+            login_url: s(),
+            login_code: s(),
+            login_uri: s(),
+            login_err: s(),
+            login_expect: Rc::new(RefCell::new(None)),
+            login_account: Rc::new(RefCell::new(None)),
+            link_official: signal(false),
             inline_rpc: Rc::new(Cell::new(false)),
             rename_dialog: signal(false),
             group_dialog: signal(false),
@@ -599,9 +638,6 @@ impl SyncUi {
         self.update_group_line();
         self.purge_text.set(purge_summary(&s.removed_with_data));
         self.removed_with_data.set(s.removed_with_data.clone());
-        self.usage_line.set(usage_line(&s));
-        self.usage_desc
-            .set(usage_desc(&s, chrono::Local::now().date_naive()));
         self.usage_busy.set(s.usage_busy);
         self.syncing.set(s.phase == "syncing");
         self.usage_ready.set(s.usage.is_some());
@@ -624,8 +660,60 @@ impl SyncUi {
             format!("{text}。会自动重试，无需处理"),
         ));
         self.mass_text.set(pick(ErrorKind::MassDelete, text));
+        *self.last_status.borrow_mut() = s.clone();
+        self.update_storage_rows();
         self.update_residue();
         self.check_link_landed();
+        self.on_login_status(s.login.as_ref());
+    }
+
+    /// 存储卡「已用空间」与官方同步的账号行：官方同步看账号用量，其余看本机统计。
+    fn update_storage_rows(&self) {
+        let st = self.last_status.borrow().clone();
+        let saved = self.saved.borrow().clone();
+        let today = chrono::Local::now().date_naive();
+        let (line, desc, warn, manage, writable) = if saved.kind == StorageKind::Official {
+            match &st.official {
+                Some(o) => {
+                    let d = official_usage_desc(o, today);
+                    let (desc, warn) = if official_usage_warns(o) {
+                        (String::new(), d)
+                    } else {
+                        (d, String::new())
+                    };
+                    let writable = official_writable(o);
+                    (
+                        official_usage_line(o),
+                        desc,
+                        warn,
+                        o.manage_url.clone(),
+                        writable,
+                    )
+                }
+                // 重启后首轮之前还没取到账号状态
+                None => (
+                    OFFICIAL_USAGE_NONE.to_string(),
+                    String::new(),
+                    String::new(),
+                    String::new(),
+                    true,
+                ),
+            }
+        } else {
+            (
+                usage_line(&st),
+                usage_desc(&st, today),
+                String::new(),
+                String::new(),
+                true,
+            )
+        };
+        self.usage_line.set(line);
+        self.usage_desc.set(desc);
+        self.usage_warn.set(warn);
+        self.manage_url.set(manage);
+        self.remote_writable.set(writable);
+        self.needs_relogin.set(needs_login(&saved, &st));
     }
 
     /// 未知存储类型不算已配置：降级后状态快照可能仍报已加入，只读态要压过它。
@@ -698,6 +786,7 @@ impl SyncUi {
         self.residue_line.set(residue_text(f));
         self.storage_unknown.set(f.kind == StorageKind::Unknown);
         self.update_configured();
+        self.update_storage_rows();
         if !self.wizard.get() {
             self.reset_storage_form();
         }
@@ -939,7 +1028,8 @@ impl SyncUi {
 
     /// 同步间隔改了即存（成功不提示）；有写入在途就等它结束再发最新值。
     fn save_interval(&self) {
-        let step = interval_step(&self.saved.borrow(), self.interval.get(), self.busy.get());
+        let blocked = self.busy.get() || self.login_waiting();
+        let step = interval_step(&self.saved.borrow(), self.interval.get(), blocked);
         self.interval_pending.set(step == IntervalStep::Defer);
         if let IntervalStep::Send(f) = step {
             let steps = vec![("sync.setSettings", json!({ "settings": f.to_settings() }))];
@@ -954,7 +1044,9 @@ impl SyncUi {
         let mut c = self.content_now();
         change(&mut c);
         self.show_content(c);
-        match content_dispatch(self.busy.get(), self.tx.borrow().is_some()) {
+        // 登录等待中发不得 setSettings：开关退回。
+        let can_send = self.tx.borrow().is_some() && !self.login_waiting();
+        match content_dispatch(self.busy.get(), can_send) {
             ContentDispatch::Send => self.send_content(c),
             ContentDispatch::Defer => self.content_pending.set(true),
             ContentDispatch::Revert => self.show_content(self.saved.borrow().content),
@@ -1122,7 +1214,7 @@ impl SyncUi {
     /// 总开关：关 → `enabled:false`，开 → `enabled:true`；与其他写入走同一条串行通道。
     /// 没发出去（忙或未接通道）时开关退回已保存的状态。
     fn set_master(&self, on: bool) {
-        let sent = !self.busy.get() && self.tx.borrow().is_some();
+        let sent = !self.busy.get() && self.tx.borrow().is_some() && !self.login_waiting();
         if sent {
             let op = if on { "enable" } else { "disable" };
             self.run_steps(op, master_switch_steps(&self.saved.borrow(), on));

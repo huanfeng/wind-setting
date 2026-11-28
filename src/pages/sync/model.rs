@@ -6,7 +6,8 @@ use std::rc::Rc;
 use serde_json::{Value, json};
 use wind_sync_ipc::{
     CLEAR_BUSY, CLEAR_UNKNOWN, LINK_ERR_BAD_PASSPHRASE, LINK_ERR_BROKEN, LINK_ERR_NEED_PASSPHRASE,
-    LINK_ERR_TOO_NEW, LINK_IMPORT_ADOPT_FAILED, LINK_IMPORT_BUSY, LINK_IMPORT_UNKNOWN, RELOGIN,
+    LINK_ERR_OTHER_ACCOUNT, LINK_ERR_TOO_NEW, LINK_IMPORT_ADOPT_FAILED, LINK_IMPORT_BUSY,
+    LINK_IMPORT_UNKNOWN, LINK_NEED_LOGIN, RELOGIN,
 };
 
 // ───────────────────────────── 纯逻辑（可测） ─────────────────────────────
@@ -344,6 +345,25 @@ pub(crate) fn official_usage_desc(o: &OfficialView, _today: chrono::NaiveDate) -
         "active" => date(o.expires_at).map_or_else(String::new, |d| format!("到期日 {d}")),
         _ => String::new(),
     }
+}
+
+/// 向导第 1 步选官方同步时的说明（没有地址与密码要填）。
+pub(crate) const OFFICIAL_LEAD: &str =
+    "点「下一步」会在浏览器打开清风账号的授权页，登录后回到这里继续。";
+/// 官方同步只读期「重置远端」置灰的原因。
+pub(crate) const RESET_READ_ONLY: &str = "云端数据只读，暂不能重置远端";
+
+/// 官方同步还没取到账号状态时「已用空间」的值。
+pub(crate) const OFFICIAL_USAGE_NONE: &str = "暂无";
+
+/// 「已用空间」的说明要用警示色：云端只读，或空间已满。
+pub(crate) fn official_usage_warns(o: &OfficialView) -> bool {
+    o.state == "read_only" || (o.state == "active" && o.quota > 0 && o.used >= o.quota)
+}
+
+/// 云端能写（重置远端等）：只读、已删除、未开通时不能。
+pub(crate) fn official_writable(o: &OfficialView) -> bool {
+    !matches!(o.state.as_str(), "read_only" | "purged" | "none")
 }
 
 /// 官方同步需要（重新）登录：从没登录过（没有令牌），或同步进程报令牌失效。
@@ -902,6 +922,8 @@ pub(crate) fn link_error_text(e: &str) -> String {
         LINK_ERR_NEED_PASSPHRASE,
         LINK_ERR_BAD_PASSPHRASE,
         LINK_ERR_TOO_NEW,
+        LINK_NEED_LOGIN,
+        LINK_ERR_OTHER_ACCOUNT,
     ]
     .contains(&e)
     {
