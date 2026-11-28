@@ -29,6 +29,8 @@ pub(super) const ROW_USAGE: &str = "已用空间";
 pub(super) const WIZARD_INTRO: &str = "用 WebDAV 或 S3 在多台设备间同步，数据先在本机加密";
 /// 已配置时向导卡首行的标题（说明是存储摘要）。
 pub(super) const WIZARD_CONFIGURED: &str = "已配置";
+/// 未加入但留有配置时向导卡首行的标题。
+pub(super) const WIZARD_PARTIAL: &str = "未完成配置";
 pub(super) const BTN_IMPORT_LINK: &str = "从配置文本导入…";
 pub(super) const BTN_EXPORT_LINK: &str = "导出配置文本…";
 pub(super) const BTN_CLEAR: &str = "清除同步配置…";
@@ -91,12 +93,13 @@ fn value_and(text: Signal<String>, button: Element) -> Element {
 }
 
 /// 向导卡：配置的唯一入口。首行是介绍（未配置）或存储摘要（已配置）+ 开始 / 重新配置；
-/// 下面一行是从配置文本导入，已配置时另有导出配置文本与清除同步配置。
+/// 下面一行是从配置文本导入，已配置时另有导出配置文本；本机留有配置（含没加入、清了一半）就给清除同步配置。
 fn wizard_card(ui: &SyncUi) -> Element {
-    let (installed, busy, cfg) = (ui.installed, ui.busy, ui.configured);
+    let (installed, busy, cfg, residue) = (ui.installed, ui.busy, ui.configured, ui.has_residue);
     let ready = move || installed.get() && !busy.get();
     let (u_start, u_again, u_import, u_export, u_clear) =
         (ui.clone(), ui.clone(), ui.clone(), ui.clone(), ui.clone());
+    let u_resume = ui.clone();
     let actions = Element::row()
         .width_match()
         .cross(Align::Center)
@@ -120,7 +123,7 @@ fn wizard_card(ui: &SyncUi) -> Element {
                 .danger()
                 .enabled_when(move || !busy.get())
                 .on_click(move |_| u_clear.open_clear_dialog())
-                .visible_when(move || cfg.get()),
+                .visible_when(move || cfg.get() || residue.get()),
         );
     section_items(
         NAV[0],
@@ -144,7 +147,17 @@ fn wizard_card(ui: &SyncUi) -> Element {
                         .enabled_when(ready)
                         .on_click(move |_| u_start.open_wizard()),
                 ),
-                vis(move || !cfg.get()),
+                vis(move || !cfg.get() && !residue.get()),
+            ),
+            CardItem::RowWhen(
+                setting_row_desc_signal(
+                    WIZARD_PARTIAL,
+                    ui.residue_line,
+                    btn(wizard_button(false))
+                        .enabled_when(ready)
+                        .on_click(move |_| u_resume.open_wizard()),
+                ),
+                vis(move || !cfg.get() && residue.get()),
             ),
             CardItem::RowWhen(
                 setting_row_desc_signal(

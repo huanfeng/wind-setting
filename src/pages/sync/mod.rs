@@ -96,6 +96,8 @@ pub struct SyncUi {
     secret_hint: Signal<&'static str>,
     /// 已装且已加入：显示全部卡片，否则只有向导卡。
     configured: Signal<bool>,
+    /// 本机留有同步配置（密码 / 密钥、存储设置、设备号任一）：可清除，未加入时也算。
+    has_residue: Signal<bool>,
     /// 状态卡「数据同步」总开关的状态，随状态里的 `enabled`。
     enabled: Signal<bool>,
     needs_identity: Signal<bool>,
@@ -136,6 +138,8 @@ pub struct SyncUi {
     storage_summary: Signal<String>,
     /// 向导卡首行的存储摘要（类型与主机）。
     storage_brief: Signal<String>,
+    /// 未加入但留有配置时向导卡首行的说明（见 [`residue_text`]）。
+    residue_line: Signal<String>,
     /// 间隔改了但有写入在途，等它结束再发最新值。
     interval_pending: Rc<Cell<bool>>,
     /// 内容开关在途时又拨了开关：回执后按当前开关值重发。
@@ -304,6 +308,7 @@ impl SyncUi {
             has_secret: signal(false),
             secret_hint: signal(secret_placeholder(false, false)),
             configured: signal(false),
+            has_residue: signal(false),
             enabled: signal(false),
             needs_identity: signal(false),
             dup_device: signal(false),
@@ -329,6 +334,7 @@ impl SyncUi {
             saved: Rc::new(RefCell::new(Form::default())),
             storage_summary: signal(storage_summary(&f)),
             storage_brief: signal(storage_brief(&f)),
+            residue_line: signal(residue_text(&f)),
             interval_pending: Rc::new(Cell::new(false)),
             content_pending: Rc::new(Cell::new(false)),
             content_sent: Rc::new(Cell::new(None)),
@@ -586,7 +592,16 @@ impl SyncUi {
             format!("{text}。会自动重试，无需处理"),
         ));
         self.mass_text.set(pick(ErrorKind::MassDelete, text));
+        self.update_residue();
         self.check_link_landed();
+    }
+
+    fn update_residue(&self) {
+        self.has_residue.set(has_residue(
+            self.has_secret.get(),
+            &self.saved.borrow(),
+            &self.device.get(),
+        ));
     }
 
     /// 明细各行；设备名取名册（名册没到时显示设备号）。
@@ -623,6 +638,7 @@ impl SyncUi {
         *self.saved.borrow_mut() = f.clone();
         self.storage_summary.set(storage_summary(f));
         self.storage_brief.set(storage_brief(f));
+        self.residue_line.set(residue_text(f));
         if !self.wizard.get() {
             self.reset_storage_form();
         }
@@ -633,6 +649,7 @@ impl SyncUi {
         self.content_completion.set(f.content.completion);
         self.content_stats.set(f.content.stats);
         self.update_secret_hint();
+        self.update_residue();
         self.check_link_landed();
     }
 
@@ -1009,9 +1026,13 @@ impl SyncUi {
         }
     }
 
-    /// 清除成功：关框，丢掉名册等只属于旧配置的界面状态；未配置界面随后的刷新带来。
+    /// 清除成功：关框，本地先回到未配置（已保存表单、机密、设备号与名册都清掉），不等刷新：
+    /// 期间点「开始配置…」不会预填旧存储、也不会因旧的 has_secret 免填密码。
     fn after_clear(&self) {
         self.clear_dialog.set(false);
+        self.has_secret.set(false);
+        self.device.set(String::new());
+        self.apply_form(&Form::default());
         self.devices.set(Vec::new());
         self.devices_err.set(String::new());
         self.devices_loaded.set(false);

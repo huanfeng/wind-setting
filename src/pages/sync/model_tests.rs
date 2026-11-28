@@ -259,6 +259,51 @@ fn location_change_is_detected_only_for_locating_fields() {
     assert!(backend_location_changed(&old, &s3), "换后端类型");
 }
 
+/// 与 core 指纹对齐：末尾 `/`、区域、前缀、寻址方式不算换位置；桶与 Access Key ID 算。
+#[test]
+fn location_change_matches_core_fingerprint() {
+    let old = Form {
+        wd_url: "https://x/dav".into(),
+        wd_user: "u".into(),
+        ..Form::default()
+    };
+    let slash = Form {
+        wd_url: " https://x/dav/ ".into(),
+        wd_user: "u ".into(),
+        ..old.clone()
+    };
+    assert!(!backend_location_changed(&old, &slash));
+    let s3 = Form {
+        s3: true,
+        s3_endpoint: "https://s3.example.com".into(),
+        s3_bucket: "b".into(),
+        s3_access_key_id: "AK".into(),
+        s3_region: "auto".into(),
+        s3_prefix: "a/".into(),
+        ..Form::default()
+    };
+    let same = Form {
+        s3_endpoint: "https://s3.example.com/".into(),
+        s3_region: "us-east-1".into(),
+        s3_prefix: "b/".into(),
+        s3_path_style: true,
+        ..s3.clone()
+    };
+    assert!(!backend_location_changed(&s3, &same));
+    for moved in [
+        Form {
+            s3_bucket: "c".into(),
+            ..s3.clone()
+        },
+        Form {
+            s3_access_key_id: "AK2".into(),
+            ..s3.clone()
+        },
+    ] {
+        assert!(backend_location_changed(&s3, &moved));
+    }
+}
+
 fn dev(id: &str, self_: bool, readable: bool, ts: i64) -> DeviceView {
     DeviceView {
         id: id.into(),

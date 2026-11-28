@@ -811,6 +811,67 @@ fn clear_config_needs_confirmation_and_resets_to_unconfigured() {
     assert!(!ui.clear_dialog.get());
     assert!(!ui.configured.get() && !ui.enabled.get());
     assert!(ui.devices.get().is_empty() && !ui.devices_loaded.get());
+    assert!(!ui.has_residue.get());
+}
+
+/// 清除成功到刷新回来之间点「开始配置…」：不预填旧存储，也不因旧的 has_secret 免填密码。
+#[test]
+fn wizard_after_clear_starts_blank_and_asks_password() {
+    let ui = joined_ui(true);
+    ui.apply_status(
+        &json!({ "installed": true, "joined": true, "has_secret": true, "device": "pc" }),
+    );
+    ui.apply_form(&Form {
+        enabled: true,
+        wd_url: "https://a/dav".into(),
+        wd_user: "u".into(),
+        ..Form::default()
+    });
+    ui.open_clear_dialog();
+    windui::testing::run_with_ctx(|ctx| {
+        ui.on_msg(
+            ctx,
+            SyncMsg::Command {
+                op: "clear_config".into(),
+                result: Ok(json!({ "ok": true })),
+            },
+        );
+    });
+    ui.open_wizard();
+    assert_eq!(
+        (ui.wd_url.get(), ui.wd_user.get()),
+        (String::new(), String::new())
+    );
+    assert_eq!(ui.secret_hint.get(), "未设置");
+    ui.wd_url.set("https://a/dav".into());
+    ui.wd_user.set("u".into());
+    ui.wizard_next();
+    assert_eq!(ui.wiz_err.get(), "请填写密码");
+}
+
+/// 没加入但留着存储设置 / 密码 / 设备号（向导半途、清了一半、远端被重置）：仍可清除。
+#[test]
+fn residue_without_joining_still_offers_clear() {
+    let ui = SyncUi::new();
+    ui.apply_status(&json!({ "installed": true, "joined": false }));
+    assert!(!ui.has_residue.get());
+    ui.apply_status(&json!({ "installed": true, "joined": false, "device": "pc" }));
+    assert!(ui.has_residue.get() && !ui.configured.get());
+    let ui = SyncUi::new();
+    ui.apply_form(&Form {
+        wd_url: "https://a/dav".into(),
+        wd_user: "u".into(),
+        ..Form::default()
+    });
+    assert!(ui.has_residue.get());
+    assert_eq!(ui.residue_line.get(), "WebDAV · a · 未加入同步");
+    let ui = SyncUi::new();
+    ui.apply_status(&json!({ "installed": true, "has_secret": true }));
+    assert!(ui.has_residue.get());
+    assert_eq!(
+        ui.residue_line.get(),
+        "本机留有部分同步配置，可重新配置或清除"
+    );
 }
 
 #[test]

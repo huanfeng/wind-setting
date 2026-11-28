@@ -2431,11 +2431,17 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
                     v["conflicts"] = json!(0);
                     v["conflict_paths"] = json!([]);
                 }
-                // 已装未配置：没加入远端、没启用。
-                Some("unset") => {
+                // 已装未配置：没加入远端、没启用；partial 是向导没走完，留着存储设置与密码。
+                Some(m @ ("unset" | "partial")) => {
+                    if m == "unset" {
+                        v["device"] = json!("");
+                        v["group"] = json!("");
+                        v["group_name"] = json!("");
+                        v["device_name"] = json!("");
+                    }
                     v["enabled"] = json!(false);
                     v["joined"] = json!(false);
-                    v["has_secret"] = json!(false);
+                    v["has_secret"] = json!(m == "partial");
                     v["phase"] = json!("not_configured");
                     v["last_ok"] = json!(null);
                     v["pending"] = json!(0);
@@ -2482,10 +2488,15 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
             }
             v
         }
-        "sync.getSettings" if mock_sync_cleared() => json!({
+        "sync.getSettings"
+            if mock_sync_cleared()
+                || std::env::var("WIND_RPC_MOCK_SYNC").as_deref() == Ok("unset") =>
+        {
+            json!({
             "settings": { "enabled": false, "interval_min": 15 },
             "installed": true, "has_secret": false
-        }),
+            })
+        }
         "sync.getSettings" => json!({
             "settings": {
                 "enabled": true,

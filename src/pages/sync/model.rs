@@ -429,32 +429,24 @@ pub(crate) fn failure_text(label: &str, e: &str) -> (String, bool) {
     }
 }
 
-/// 存储位置（后端类型与定位字段）是否变了。core 在位置变化时会清掉已存的密码。
-/// 旧位置全空（首次配置）不算：本来就没有已存密码。
+/// 存储位置是否变了，与 core `runner.rs` 的 `backend_fingerprint` 同一规则：比类型、地址（去首尾空白与
+/// 末尾 `/`）与账号（WebDAV 用户名；S3 桶与 Access Key ID），区域、前缀、寻址方式不算。
+/// core 在位置变化时会清掉已存的密码。旧位置全空（首次配置）不算：本来就没有已存密码。
 pub(crate) fn backend_location_changed(old: &Form, new: &Form) -> bool {
-    if old.backend_blank() {
-        return false;
-    }
-    if old.s3 != new.s3 {
-        return true;
-    }
-    if new.s3 {
-        (
-            &old.s3_endpoint,
-            &old.s3_region,
-            &old.s3_bucket,
-            &old.s3_prefix,
-            &old.s3_access_key_id,
+    !old.backend_blank() && backend_fingerprint(old) != backend_fingerprint(new)
+}
+
+fn backend_fingerprint(f: &Form) -> String {
+    let url = |u: &str| u.trim().trim_end_matches('/').to_string();
+    if f.s3 {
+        format!(
+            "s3\n{}\n{}\n{}",
+            url(&f.s3_endpoint),
+            f.s3_bucket.trim(),
+            f.s3_access_key_id.trim()
         )
-            .ne(&(
-                &new.s3_endpoint,
-                &new.s3_region,
-                &new.s3_bucket,
-                &new.s3_prefix,
-                &new.s3_access_key_id,
-            ))
     } else {
-        old.wd_url.trim() != new.wd_url.trim() || old.wd_user.trim() != new.wd_user.trim()
+        format!("webdav\n{}\n{}", url(&f.wd_url), f.wd_user.trim())
     }
 }
 
@@ -865,6 +857,20 @@ pub(crate) const RESET_CONFIRM_WORD: &str = "重置远端";
 /// 照打的文字对上了才放行重置（忽略首尾空白）。
 pub(crate) fn reset_word_ok(typed: &str) -> bool {
     typed.trim() == RESET_CONFIRM_WORD
+}
+
+/// 本机是否留有可清除的同步配置：机密、已存的存储设置、设备号任一非空。
+pub(crate) fn has_residue(has_secret: bool, saved: &Form, device: &str) -> bool {
+    has_secret || !saved.backend_blank() || !device.trim().is_empty()
+}
+
+/// 未加入但留有配置时，向导卡首行的说明。
+pub(crate) fn residue_text(saved: &Form) -> String {
+    if saved.backend_blank() {
+        "本机留有部分同步配置，可重新配置或清除".to_string()
+    } else {
+        format!("{} · 未加入同步", storage_brief(saved))
+    }
 }
 
 /// 「清除同步配置」确认框：清掉什么、不动什么。
