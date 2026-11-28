@@ -1054,7 +1054,7 @@ fn overlay_layout_value(idx: usize) -> &'static str {
 
 /// 「扩展词库」一节的过渡提示：同一批开关已进词库窗（主仓设计
 /// `system-dict-patch-and-candidate-adjust.md` §8 第 14 条），这一节过几版再删。
-pub(crate) const EXT_DICTS_MOVED: &str = "也可在「词库管理 → 系统词库」里开关，那里拨动即生效";
+pub(crate) const EXT_DICTS_MOVED: &str = "也可在「词库管理 → 系统词库」里启用或停用，勾选即生效";
 
 /// 过渡提示后面那个跳转链接的文案。
 pub(crate) const EXT_DICTS_LINK: &str = "前往设置";

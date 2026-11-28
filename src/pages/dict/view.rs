@@ -16,7 +16,8 @@ use windui::prelude::*;
 
 use super::reactive::{reactive_effect, toast_sink};
 use super::spec::{
-    ALL_CODES_KIND, ALL_CODES_NOTE, ColumnSpec, WordCategory, WordField, WordRow, kind_label,
+    ALL_CODES_KIND, ALL_CODES_NOTE, CategorySpec, ColumnSpec, WordCategory, WordField, WordRow,
+    kind_label,
 };
 #[cfg(test)]
 use super::state::{DOMAIN_PHRASE, DOMAIN_QUICK, GLOBAL_DOMAINS};
@@ -665,7 +666,21 @@ fn build_table(mgr: &DictManagerState) -> Element {
             m_sort.on_sort_changed()
         })
     };
+    // 列宽：重建（翻页 / 切类别 / 重进页面）时恢复用户拖过的权重；没拖过的表信号为空，
+    // 由 windui 填成 spec 默认权重。松手时才写回，只记拖过的表。
+    let key = col_weights_key(spec);
+    let saved = mgr
+        .col_weights
+        .borrow()
+        .get(&key)
+        .cloned()
+        .unwrap_or_default();
+    let store = mgr.col_weights.clone();
     table
+        .column_weights(signal(saved))
+        .on_columns_resized(move |_, w| {
+            store.borrow_mut().insert(key.clone(), w.to_vec());
+        })
         .cell_render(move |row, col, text| render_cell(&m_cell, columns, row, col, text))
         // 宽度按类别取：表格随类别整表重建（table_epoch 驱动），故这里读到的恒是当前类别。
         .actions("操作", mgr.current_spec().actions_weight(), move |disp| {
@@ -677,6 +692,13 @@ fn build_table(mgr: &DictManagerState) -> Element {
         .on_row_context_menu(move |disp| row_menu_items(&m_menu, disp))
         .cell_lines(cell_lines_for(spec.category))
         .fill()
+}
+
+/// 列宽记忆的键：类别 + 表头列表。同类别下列集会变（系统词库有无「子表」列、窄屏收列），
+/// 列集不同的表列宽不可互借，所以表头也进键。
+fn col_weights_key(spec: &CategorySpec) -> String {
+    let heads: Vec<&str> = spec.columns.iter().map(|c| c.header).collect();
+    format!("{:?}|{}", spec.category, heads.join("|"))
 }
 
 /// 右栏标题：主标题（类别或分组名，15px 半粗）+「 · 」+ 副标题（对象名，14px 常规、淡色）。
@@ -1862,6 +1884,126 @@ mod tests {
             // 「移动到」：mock 里这个方案有分库，主词库的词可以移过去。
             ["编辑…", "移动到", "复制编码", "复制词条", "删除"]
         );
+        unsafe { std::env::remove_var("WIND_RPC_MOCK") };
+    }
+
+    /// 表头各数据列的宽度（不含零宽拖动手柄与操作列）。
+    fn header_widths(tree: &Tree) -> Vec<i32> {
+        header_cells(tree).iter().map(|b| b.w).collect()
+    }
+
+    fn header_cells(tree: &Tree) -> Vec<windui::geometry::Rect> {
+        let root = tree.root.unwrap();
+        let table = tree.get(root).unwrap().children[0];
+        let table = tree.get(table).unwrap().children[0];
+        let mut header = tree.get(table).unwrap().children[0];
+        // 多选表的表头是 [全选列, 数据列子行]
+        let kids = &tree.get(header).unwrap().children;
+        if kids.len() == 2 && tree.get(kids[1]).unwrap().children.len() > 1 {
+            header = kids[1];
+        }
+        tree.get(header)
+            .unwrap()
+            .children
+            .iter()
+            .map(|&c| tree.abs_bounds(c))
+            .filter(|b| b.w > 0)
+            .collect()
+    }
+
+    /// 把第 `col` 列右边界向右拖 `dx`（真实指针分发，同用户手拖）。
+    fn drag_boundary(tree: &mut Tree, col: usize, dx: i32) {
+        use windui::event::{MouseButton, PointerEvent, PointerKind};
+        let h = header_cells(tree);
+        let (x, y) = (h[col].right() - 1, h[col].y + h[col].h / 2);
+        let (mut hover, mut capture) = (None, None);
+        let at = |dx| windui::geometry::Point::new(x + dx, y);
+        let mut ev = |kind, dx| {
+            tree.dispatch_pointer(
+                PointerEvent::single(kind, at(dx), MouseButton::Left),
+                &mut hover,
+                &mut capture,
+            )
+        };
+        ev(PointerKind::Down, 0);
+        ev(PointerKind::Move, dx);
+        ev(PointerKind::Up, dx);
+        tree.layout_root(Size::new(900, 600), &mut windui::text::NullTextEngine);
+    }
+
+    fn laid_out(mgr: &DictManagerState) -> Tree {
+        let mut tree = Tree::new();
+        let host = Element::host_signal(mgr.table_epoch, {
+            let m = mgr.clone();
+            move |_| build_table(&m)
+        });
+        let root = Element::stack()
+            .width(900)
+            .height(600)
+            .child(host)
+            .build(&mut tree);
+        tree.root = Some(root);
+        tree.layout_root(Size::new(900, 600), &mut windui::text::NullTextEngine);
+        tree
+    }
+
+    /// 列宽记忆：拖宽的列在翻页（整表重建）后保持；没拖过的表仍是默认；另一张表互不串。
+    #[test]
+    fn dragged_column_widths_survive_rebuild_and_stay_per_table() {
+        let _g = crate::rpc::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        unsafe { std::env::set_var("WIND_RPC_MOCK", "1") };
+        let mgr = DictManagerState::new();
+        *mgr.schemas.borrow_mut() = vec![SchemaInfo {
+            id: "wb".into(),
+            name: "五笔".into(),
+            kind: "codetable".into(),
+            ..Default::default()
+        }];
+        mgr.domain.set(GLOBAL_DOMAINS);
+        mgr.sub_tab.set(0); // 用户词库
+        mgr.on_nav_changed();
+        mgr.apply_rows(&json!({ "items": [
+            { "code": "aaaa", "text": "工", "weight": 0 },
+        ], "total": 250 }));
+        let user_cat = mgr.current_category();
+        // 另一张表选「短语 → 用户短语」：同为 3 数据列，键错了列宽会被借走而不是被 windui 重置
+        mgr.domain.set(DOMAIN_PHRASE);
+        mgr.on_nav_changed();
+        mgr.sub_tab.set(1);
+        let other_default = header_widths(&laid_out(&mgr));
+        mgr.domain.set(GLOBAL_DOMAINS);
+        mgr.sub_tab.set(0);
+        mgr.on_nav_changed();
+
+        let mut tree = laid_out(&mgr);
+        let default_w = header_widths(&tree);
+        drag_boundary(&mut tree, 1, 40); // 「词条」「权重」之间：权重列变窄、词条列变宽
+        let dragged = header_widths(&tree);
+        assert_ne!(dragged, default_w, "前提：拖动生效");
+
+        // 翻页 / 重建：恢复拖出的比例
+        mgr.bump_table_epoch();
+        let rebuilt = header_widths(&laid_out(&mgr));
+        assert_eq!(rebuilt, dragged, "重建后列宽应保持");
+
+        // 另一张表没拖过：仍是拖之前量到的默认
+        mgr.domain.set(DOMAIN_PHRASE);
+        mgr.on_nav_changed();
+        mgr.sub_tab.set(1);
+        assert_ne!(mgr.current_category(), user_cat);
+        assert_eq!(
+            header_widths(&laid_out(&mgr)),
+            other_default,
+            "未拖过的表保持默认、不吃别的表的列宽"
+        );
+
+        // 回到用户词库：仍是拖过的
+        mgr.domain.set(GLOBAL_DOMAINS);
+        mgr.sub_tab.set(0);
+        mgr.on_nav_changed();
+        assert_eq!(header_widths(&laid_out(&mgr)), dragged);
         unsafe { std::env::remove_var("WIND_RPC_MOCK") };
     }
 
