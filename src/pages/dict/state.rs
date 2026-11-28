@@ -146,6 +146,10 @@ pub struct DictManagerState {
     pub display_rows: Rc<RefCell<Vec<WordRow>>>,
     /// 表格结构版本（单元素，导航变化时递增）：列集随类别变，须整表重建。
     pub table_epoch: Signal<Vec<u64>>,
+    /// 用户拖出的列宽（权重，与 `spec.columns[].weight` 同语义），按「类别 + 列集」分键。
+    /// 表格随翻页 / 切类别整表重建，列宽信号随之丢；重建时从这里恢复。只存拖过的表，
+    /// 会话内有效（`dict_mgr` 活在 `AppState`，关词库窗也不丢），不落盘。
+    pub(super) col_weights: Rc<RefCell<HashMap<String, Vec<f32>>>>,
     /// 域列表版本（单元素，`set_schemas_no_reload` 时递增）：驱动词库窗左栏整体重建。
     ///
     /// 与 `domain_items` 分开而不是直接把左栏挂在它上面：`host_signal` 是按 Vec 的**每个
@@ -665,6 +669,7 @@ impl DictManagerState {
             page_sel: signal(vec![]),
             display_rows: Rc::new(RefCell::new(Vec::new())),
             table_epoch: signal(vec![0]),
+            col_weights: Rc::new(RefCell::new(HashMap::new())),
             domain_epoch: signal(vec![0]),
             nav_epoch: signal(vec![0]),
             pane_title: signal(String::new()),
