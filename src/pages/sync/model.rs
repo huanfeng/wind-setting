@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use serde_json::{Value, json};
 use wind_sync_ipc::{
-    LINK_ERR_BAD_PASSPHRASE, LINK_ERR_BROKEN, LINK_ERR_NEED_PASSPHRASE, LINK_ERR_TOO_NEW,
-    LINK_IMPORT_ADOPT_FAILED, LINK_IMPORT_BUSY, LINK_IMPORT_UNKNOWN,
+    CLEAR_BUSY, CLEAR_UNKNOWN, LINK_ERR_BAD_PASSPHRASE, LINK_ERR_BROKEN, LINK_ERR_NEED_PASSPHRASE,
+    LINK_ERR_TOO_NEW, LINK_IMPORT_ADOPT_FAILED, LINK_IMPORT_BUSY, LINK_IMPORT_UNKNOWN,
 };
 
 // ───────────────────────────── 纯逻辑（可测） ─────────────────────────────
@@ -417,7 +417,7 @@ pub(crate) fn classify_error(phase: &str, err: &str) -> ErrorKind {
 
 /// 命令 / 保存失败的文案与是否只是提示（非故障，不用红色）。
 pub(crate) fn failure_text(label: &str, e: &str) -> (String, bool) {
-    if e.contains(BUSY_MSG) || e.trim() == LINK_IMPORT_BUSY {
+    if e.contains(BUSY_MSG) || e.contains(CLEAR_BUSY) || e.trim() == LINK_IMPORT_BUSY {
         (e.to_string(), true)
     } else if e.contains(DENY_MSG) {
         (
@@ -807,6 +807,20 @@ pub(crate) fn link_result_unknown(e: &str) -> bool {
     let e = e.trim();
     e == LINK_IMPORT_UNKNOWN || e.starts_with("core 无响应")
 }
+
+/// 清除超过 core 的等待时长（整串比对 `CLEAR_UNKNOWN`）或设置端先等超时：不当失败，稍后刷新状态看结果。
+pub(crate) fn clear_result_unknown(e: &str) -> bool {
+    let e = e.trim();
+    e == CLEAR_UNKNOWN || e.starts_with("core 无响应")
+}
+
+/// 清除结果未知时的提示与自动刷新前的等待。
+pub(crate) const CLEAR_UNKNOWN_TEXT: &str = "清除仍在进行，结果未知。稍后会自动刷新状态，也可点「刷新状态」查看；清除完成后同步页回到未配置。";
+pub(crate) const CLEAR_UNKNOWN_TOAST: &str = "清除仍在进行，结果未知，稍后会自动刷新状态";
+/// 刷新后本机仍留有配置。
+pub(crate) const CLEAR_PENDING_TEXT: &str =
+    "本机仍留有同步配置：清除可能仍在进行，也可能已失败。可以稍后再刷新，或再点「清除」重试。";
+pub(crate) const CLEAR_RECHECK_SECS: u64 = 15;
 
 pub(crate) const LINK_UNKNOWN_TEXT: &str =
     "导入仍在进行，结果未知。稍后点「刷新状态」查看；导入成功时同步页会显示已配置。";
@@ -1520,6 +1534,12 @@ pub(crate) fn outcome(op: &str, r: &Result<Value, String>) -> Outcome {
         other => other,
     };
     match r {
+        Err(e) if op == "clear_config" && clear_result_unknown(e) => Outcome {
+            ok: false,
+            toast: CLEAR_UNKNOWN_TOAST.to_string(),
+            key: None,
+            notice: true,
+        },
         Err(e) => {
             let (toast, notice) = failure_text(label, e);
             Outcome {

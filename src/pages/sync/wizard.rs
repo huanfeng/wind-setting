@@ -832,7 +832,7 @@ impl SyncUi {
     /// 截图核对用：`WIND_RPC_MOCK_SYNC_WIZ=<步骤>` 直接把向导或对话框开到某一步。只在 mock 下由
     /// `load_mock_now` 调用（真实构建读不到这个变量），命令当场执行，不走后台线程。
     /// 向导：`storage` `storage_moved` `link` `link_pass` `link_confirm` `link_unknown` `test` `key` `key_created` `identity` `identity_restore` `identity_join` `done`；
-    /// 对话框：`identity_dialog` `key_view` `link_export` `clear` `reset` `reset_typed` `reset_done`。
+    /// 对话框：`identity_dialog` `key_view` `link_export` `clear` `clear_unknown` `clear_pending` `reset` `reset_typed` `reset_done`。
     /// 远端为空与否由 `WIND_RPC_MOCK_SYNC=fresh` 决定。
     pub(super) fn mock_wizard_jump(&self, to: &str) {
         self.inline_rpc.set(true);
@@ -850,6 +850,12 @@ impl SyncUi {
             }
             "link_export" => self.open_link_export(),
             "clear" => self.open_clear_dialog(),
+            // 清除超时、结果未知；clear_pending 是刷新过仍留有配置。
+            "clear_unknown" | "clear_pending" => {
+                self.open_clear_dialog();
+                self.clear_unknown.set(true);
+                self.clear_refreshed.set(to == "clear_pending");
+            }
             "reset" | "reset_typed" | "reset_done" => {
                 self.open_reset_dialog();
                 if to == "reset_typed" {

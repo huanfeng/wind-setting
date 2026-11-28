@@ -891,3 +891,49 @@ fn clear_config_failure_keeps_dialog_and_rearms() {
     assert!(ui.clear_dialog.get() && ui.configured.get());
     assert!(ui.clear_guard.take(), "失败后可直接再点一次");
 }
+
+fn clear_reply(ui: &SyncUi, result: Result<Value, String>) {
+    windui::testing::run_with_ctx(|ctx| {
+        ui.on_msg(
+            ctx,
+            SyncMsg::Command {
+                op: "clear_config".into(),
+                result,
+            },
+        );
+    });
+}
+
+/// 清除超时：不算失败，框里改为结果未知；状态显示已清除就自动关框。
+#[test]
+fn clear_unknown_waits_for_status_then_closes() {
+    let ui = joined_ui(true);
+    ui.open_clear_dialog();
+    ui.confirm_clear();
+    clear_reply(&ui, Err(wind_sync_ipc::CLEAR_UNKNOWN.into()));
+    assert!(ui.clear_dialog.get() && ui.clear_unknown.get());
+    assert!(ui.configured.get(), "结果未知时不先当已清除");
+    ui.confirm_clear();
+    assert!(!ui.busy.get(), "刷新之前不许再清");
+    ui.apply_status(&json!({ "installed": true, "joined": true, "device": "pc" }));
+    assert!(ui.clear_dialog.get(), "仍已加入：保持提示");
+    ui.apply_form(&Form::default());
+    ui.apply_status(&json!({ "installed": true, "joined": false, "device": "" }));
+    assert!(!ui.clear_dialog.get() && !ui.clear_unknown.get());
+}
+
+/// 刷新后仍有残留：放开「清除」重试。
+#[test]
+fn clear_unknown_allows_retry_after_refresh() {
+    let ui = joined_ui(true);
+    ui.open_clear_dialog();
+    ui.confirm_clear();
+    clear_reply(&ui, Err(wind_sync_ipc::CLEAR_UNKNOWN.into()));
+    assert!(!ui.clear_guard.take(), "结果未知时不重新上闸");
+    ui.refresh_clear_status();
+    assert!(ui.clear_refreshed.get());
+    assert!(ui.clear_guard.take(), "刷新过就能再点「清除」");
+    ui.close_clear_dialog();
+    ui.open_clear_dialog();
+    assert!(!ui.clear_unknown.get(), "重开从头确认");
+}

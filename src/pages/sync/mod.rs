@@ -213,6 +213,10 @@ pub struct SyncUi {
     /// 「清除同步配置…」确认框与它的二次确认闸。
     clear_dialog: Signal<bool>,
     clear_guard: MassDeleteGuard,
+    /// 清除超时、结果未知：确认框改显示提示与「刷新状态」，状态显示已清除时自动关框。
+    clear_unknown: Signal<bool>,
+    /// 结果未知后刷新过、仍留有配置：放开「清除」重试。
+    clear_refreshed: Signal<bool>,
 
     devices: Signal<Vec<DeviceView>>,
     /// 设备区的读取失败说明；空 = 无。
@@ -380,6 +384,8 @@ impl SyncUi {
             reset_guard: ResetGuard::default(),
             clear_dialog: signal(false),
             clear_guard: MassDeleteGuard::default(),
+            clear_unknown: signal(false),
+            clear_refreshed: signal(false),
             devices: signal(Vec::new()),
             devices_err: s(),
             remove_dialog: signal(false),
@@ -506,6 +512,25 @@ impl SyncUi {
         });
     }
 
+    /// 过 `secs` 秒再按「设置、状态、名册」刷新一次（清除结果未知时等它做完）。
+    fn refresh_all_after(&self, secs: u64) {
+        let Some(tx) = self.tx.borrow().clone() else {
+            return;
+        };
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(secs));
+            let _ = tx.send(SyncMsg::Settings(rpc::call_core(
+                "sync.getSettings",
+                &json!({}),
+            )));
+            let _ = tx.send(SyncMsg::Status(rpc::call_core("sync.status", &json!({}))));
+            let _ = tx.send(SyncMsg::Devices(rpc::call_core(
+                "sync.command",
+                &json!({ "op": "list_devices", "args": {} }),
+            )));
+        });
+    }
+
     /// 拉一次设备名册（后台线程，不占 busy）。
     fn refresh_devices(&self) {
         let Some(tx) = self.tx.borrow().clone() else {
@@ -602,6 +627,24 @@ impl SyncUi {
             &self.saved.borrow(),
             &self.device.get(),
         ));
+        self.check_clear_landed();
+    }
+
+    /// 清除结果未知期间：状态与设置都显示没有残留了就当清除完成，关框。
+    fn check_clear_landed(&self) {
+        if self.clear_unknown.get() && !self.has_residue.get() && !self.configured.get() {
+            self.clear_unknown.set(false);
+            self.clear_refreshed.set(false);
+            self.clear_guard.disarm();
+            self.clear_dialog.set(false);
+        }
+    }
+
+    /// 结果未知时点「刷新状态」：没清完就放开「清除」重试（core 若仍在清除会回「正在清除」）。
+    fn refresh_clear_status(&self) {
+        self.clear_refreshed.set(true);
+        self.clear_guard.arm();
+        self.refresh_all();
     }
 
     /// 明细各行；设备名取名册（名册没到时显示设备号）。
@@ -805,7 +848,13 @@ impl SyncUi {
                     // 失败后框还开着：可以直接再点一次。
                     self.reset_guard.arm();
                 } else if op == "clear_config" && self.clear_dialog.get() {
-                    self.clear_guard.arm();
+                    if result.as_ref().is_err_and(|e| clear_result_unknown(e)) {
+                        self.clear_unknown.set(true);
+                        self.clear_refreshed.set(false);
+                        self.refresh_all_after(CLEAR_RECHECK_SECS);
+                    } else {
+                        self.clear_guard.arm();
+                    }
                 }
                 if op == OP_CONTENT && !o.ok {
                     // 失败：开关退回已保存的值，在途的后续改动一并作废
@@ -1005,6 +1054,8 @@ impl SyncUi {
 
     /// 「清除同步配置…」：先弹确认框并上闸。
     fn open_clear_dialog(&self) {
+        self.clear_unknown.set(false);
+        self.clear_refreshed.set(false);
         self.clear_guard.arm();
         self.clear_dialog.set(true);
     }
@@ -1015,10 +1066,16 @@ impl SyncUi {
         }
         self.clear_guard.disarm();
         self.clear_dialog.set(false);
+        self.clear_unknown.set(false);
+        self.clear_refreshed.set(false);
     }
 
     fn confirm_clear(&self) {
+        if self.clear_unknown.get() && !self.clear_refreshed.get() {
+            return;
+        }
         if self.clear_guard.take() {
+            self.clear_unknown.set(false);
             self.run(
                 "clear_config",
                 vec![("clear_config", json!({ "confirm": true }))],
@@ -1030,6 +1087,8 @@ impl SyncUi {
     /// 期间点「开始配置…」不会预填旧存储、也不会因旧的 has_secret 免填密码。
     fn after_clear(&self) {
         self.clear_dialog.set(false);
+        self.clear_unknown.set(false);
+        self.clear_refreshed.set(false);
         self.has_secret.set(false);
         self.device.set(String::new());
         self.apply_form(&Form::default());

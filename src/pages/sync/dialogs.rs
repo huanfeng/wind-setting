@@ -729,7 +729,25 @@ fn clear_dialog(ui: &SyncUi) -> Element {
         .padding_xy(18, 14)
         .spacing(10)
         .child(tone(CLEAR_WHAT, Role::Danger))
-        .child(muted(CLEAR_KEEP));
+        .child(muted(CLEAR_KEEP))
+        .child({
+            let (unknown, refreshed) = (ui.clear_unknown, ui.clear_refreshed);
+            let u_refresh = ui.clone();
+            Element::col()
+                .width_match()
+                .spacing(8)
+                .child(tone(CLEAR_UNKNOWN_TEXT, Role::Warning))
+                .child(
+                    tone(CLEAR_PENDING_TEXT, Role::Warning).visible_when(move || refreshed.get()),
+                )
+                .child(
+                    Element::row().child(
+                        btn2("刷新状态").on_click(move |_| u_refresh.refresh_clear_status()),
+                    ),
+                )
+                .visible_when(move || unknown.get())
+        });
+    let (unknown, refreshed) = (ui.clear_unknown, ui.clear_refreshed);
     let (u, u_cancel, u_x, busy) = (ui.clone(), ui.clone(), ui.clone(), ui.busy);
     let footer = Element::row()
         .spacing(8)
@@ -742,7 +760,7 @@ fn clear_dialog(ui: &SyncUi) -> Element {
             Element::button("清除")
                 .small()
                 .danger()
-                .enabled_when(move || !busy.get())
+                .enabled_when(move || !busy.get() && (!unknown.get() || refreshed.get()))
                 .on_click(move |_| u.confirm_clear()),
         );
     Element::dialog_closable(

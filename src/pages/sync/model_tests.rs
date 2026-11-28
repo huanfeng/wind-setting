@@ -1441,3 +1441,28 @@ fn adopt_failure_text_has_no_failure_prefix() {
     assert_eq!(link_error_text(e), e);
     assert!(!link_adopt_failed("认证失败：401"));
 }
+
+#[test]
+fn clear_unknown_is_a_notice_not_a_failure() {
+    assert!(clear_result_unknown(wind_sync_ipc::CLEAR_UNKNOWN));
+    assert!(clear_result_unknown("core 无响应（超时）"));
+    assert!(!clear_result_unknown("同步进程未运行"));
+    let o = outcome("clear_config", &Err(wind_sync_ipc::CLEAR_UNKNOWN.into()));
+    assert!(!o.ok && o.notice);
+    assert_eq!(o.toast, CLEAR_UNKNOWN_TOAST);
+    let o = outcome("import_link", &Err(wind_sync_ipc::CLEAR_UNKNOWN.into()));
+    assert!(!o.notice, "只有清除本身的超时按结果未知处理");
+}
+
+#[test]
+fn clear_busy_is_shown_as_is_for_any_command() {
+    for op in ["sync_now", "interval", "export_key"] {
+        let o = outcome(op, &Err(wind_sync_ipc::CLEAR_BUSY.into()));
+        assert_eq!(o.toast, "正在清除同步配置，请稍后", "{op}");
+        assert!(o.notice);
+    }
+    assert_eq!(
+        key_error_text("加入同步库", wind_sync_ipc::CLEAR_BUSY),
+        "正在清除同步配置，请稍后"
+    );
+}
