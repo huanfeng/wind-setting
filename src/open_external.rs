@@ -66,7 +66,7 @@ fn url_allowed(url: &str) -> bool {
     let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let auth = &rest[..host_end];
     let host = auth.split_once(':').map_or(auth, |(h, port)| {
-        if port.chars().all(|c| c.is_ascii_digit()) {
+        if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) {
             h
         } else {
             ""
@@ -85,6 +85,10 @@ mod tests {
             "file:///etc/passwd",
             "javascript:alert(1)",
             "http://example.com",
+            "http://localhost@evil.com",
+            "https:evil",
+            "http://127.0.0.1:80@evil.com",
+            "http://localhost:/x",
             "http://127.0.0.1.evil.com/",
             "http://user@127.0.0.1@evil.com/",
             "ftp://x",
@@ -103,6 +107,7 @@ mod tests {
             "HTTPS://windinput.com",
             "http://127.0.0.1:8080/callback",
             "http://localhost/x",
+            "HTTP://LOCALHOST/",
         ] {
             assert!(url_allowed(u), "{u}");
         }

@@ -247,6 +247,14 @@ pub(crate) fn usage_rows(u: &UsageView, roster: &[DeviceView]) -> Vec<(String, S
     rows
 }
 
+/// 取对象里的字符串字段，缺省为空串。
+fn str_field(v: &Value, k: &str) -> String {
+    v.get(k)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
 /// 官方同步的账号状态；时间为 Unix 秒。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct OfficialView {
@@ -263,12 +271,7 @@ pub(crate) struct OfficialView {
 impl OfficialView {
     fn parse(v: &Value) -> Option<Self> {
         v.is_object().then(|| {
-            let s = |k: &str| {
-                v.get(k)
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string()
-            };
+            let s = |k: &str| str_field(v, k);
             let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
             OfficialView {
                 account: s("account"),
@@ -301,12 +304,7 @@ pub(crate) struct LoginView {
 impl LoginView {
     fn parse(v: &Value) -> Option<Self> {
         v.is_object().then(|| {
-            let s = |k: &str| {
-                v.get(k)
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string()
-            };
+            let s = |k: &str| str_field(v, k);
             LoginView {
                 state: s("state"),
                 method: s("method"),
@@ -381,12 +379,7 @@ impl StatusView {
     pub fn parse(v: &Value) -> Self {
         let b = |k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
         let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
-        let s = |k: &str| {
-            v.get(k)
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string()
-        };
+        let s = |k: &str| str_field(v, k);
         StatusView {
             installed: b("installed"),
             enabled: b("enabled"),
@@ -679,8 +672,16 @@ fn storage_location(f: &Form) -> String {
         StorageKind::Webdav => {
             format!("WebDAV · {} · 用户 {}", f.wd_url.trim(), f.wd_user.trim())
         }
-        StorageKind::Official => format!("官方同步 · {}", f.official_account.trim()),
+        StorageKind::Official => official_label(f),
         StorageKind::Unknown => STORAGE_UNKNOWN.to_string(),
+    }
+}
+
+/// 官方同步的摘要：账号为空时不带分隔符。
+fn official_label(f: &Form) -> String {
+    match f.official_account.trim() {
+        "" => "官方同步".to_string(),
+        a => format!("官方同步 · {a}"),
     }
 }
 
@@ -692,7 +693,7 @@ pub(crate) fn storage_brief(f: &Form) -> String {
     match f.kind {
         StorageKind::S3 => format!("S3 · {} · {}", url_host(&f.s3_endpoint), f.s3_bucket.trim()),
         StorageKind::Webdav => format!("WebDAV · {}", url_host(&f.wd_url)),
-        StorageKind::Official => format!("官方同步 · {}", f.official_account.trim()),
+        StorageKind::Official => official_label(f),
         StorageKind::Unknown => STORAGE_UNKNOWN.to_string(),
     }
 }

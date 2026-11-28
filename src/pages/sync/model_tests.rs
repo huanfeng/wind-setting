@@ -1527,7 +1527,7 @@ fn official_view(state: &str) -> OfficialView {
     OfficialView {
         state: state.into(),
         used: 12_900_000,
-        quota: 104_857_600,
+        quota: 50_000_000,
         ..OfficialView::default()
     }
 }
@@ -1576,6 +1576,12 @@ fn storage_summary_official() {
         ..Form::default()
     };
     assert_eq!(storage_summary(&none), "未设置");
+    let no_account = Form {
+        official_account: String::new(),
+        ..official_form()
+    };
+    assert_eq!(storage_summary(&no_account), "官方同步");
+    assert_eq!(storage_brief(&no_account), "官方同步");
 }
 
 #[test]
@@ -1604,10 +1610,10 @@ fn official_status_parses_and_is_optional() {
 fn official_usage_line_formats_bytes() {
     let o = OfficialView {
         used: 12_900_000,
-        quota: 104_857_600,
+        quota: 50_000_000,
         ..OfficialView::default()
     };
-    assert_eq!(official_usage_line(&o), "12.3 MB / 100.0 MB");
+    assert_eq!(official_usage_line(&o), "12.3 MB / 47.7 MB");
 }
 
 #[test]
