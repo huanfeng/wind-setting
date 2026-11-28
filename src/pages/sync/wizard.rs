@@ -131,6 +131,7 @@ pub(crate) fn done_text(from: WizStep, mode: &str) -> &'static str {
         (WizStep::Key, "init") => {
             "同步已开启。本机是第一台设备，其他设备加入时粘贴刚才的同步密钥即可。"
         }
+        (WizStep::Login, "relogin_off") => "已重新登录。同步仍处于关闭状态，需要时在状态卡打开。",
         (WizStep::Test | WizStep::Login, _) => "本机此前已加入，同步已重新开启。",
         (WizStep::Identity, _) => "已确认本机身份，同步会在后台开始。",
         _ => "已加入同步库，同步会在后台开始。",
@@ -199,6 +200,35 @@ pub(crate) fn official_bind_steps(form: &Form, account_id: &str, account: &str) 
     steps.push(("sync.status", json!({})));
     steps
 }
+
+/// 重新登录而总开关是关的：只把新账号写回设置（开关原样），不测连接，同步保持关闭。
+pub(crate) fn official_relogin_off_steps(
+    saved: &Form,
+    account_id: &str,
+    account: &str,
+) -> Vec<Step> {
+    let f = Form {
+        kind: StorageKind::Official,
+        official_account_id: account_id.to_string(),
+        official_account: account.to_string(),
+        ..saved.clone()
+    };
+    vec![("sync.setSettings", json!({ "settings": f.to_settings() }))]
+}
+
+/// 重新配置时登录到了另一个账号：同步进程只认已保存的账号，要换账号得先清除配置。导入配置文本时不加。
+pub(crate) fn login_error_hint(saved: &Form, err: &str, link_mode: bool) -> &'static str {
+    if !link_mode
+        && saved.kind == StorageKind::Official
+        && err.trim() == wind_sync_ipc::LINK_ERR_OTHER_ACCOUNT
+    {
+        SWITCH_ACCOUNT_HINT
+    } else {
+        ""
+    }
+}
+
+pub(crate) const SWITCH_ACCOUNT_HINT: &str = "要换用其他账号，请先在同步页清除同步配置";
 
 /// 官方同步登录在向导里的进度。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -353,8 +383,18 @@ fn run_all(steps: Vec<Step>) -> Result<Vec<Value>, (usize, String)> {
     steps
         .into_iter()
         .enumerate()
-        .map(|(i, (method, params))| rpc::call_core(method, &params).map_err(|e| (i, e)))
+        .map(|(i, (method, params))| {
+            #[cfg(test)]
+            SENT.with(|s| s.borrow_mut().push((method, params.clone())));
+            rpc::call_core(method, &params).map_err(|e| (i, e))
+        })
         .collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// 测试用：本线程经 [`run_all`] 发出的每一步。
+    pub(super) static SENT: std::cell::RefCell<Vec<Step>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 // ───────────────────────────── 界面状态 ─────────────────────────────
@@ -926,6 +966,11 @@ impl SyncUi {
             }
             WizOp::LoginStart => self.login_started(rs.first().unwrap_or(&Value::Null)),
             // 同测试连接通过：远端有库去粘贴密钥，没有就生成；已加入的直接到身份或完成。
+            // 重新登录且总开关关着：只写回了设置，直接完成。
+            WizOp::Bind if self.relogin_keep_off.get() => {
+                self.settle_login(LoginPhase::Idle);
+                self.go(WizStep::Done, WizStep::Login, "relogin_off");
+            }
             WizOp::Bind => {
                 let reply = rs
                     .len()
@@ -953,8 +998,10 @@ impl SyncUi {
         self.login_code.set(String::new());
         self.login_uri.set(String::new());
         self.login_err.set(String::new());
+        self.login_hint.set(String::new());
         *self.login_expect.borrow_mut() = None;
         *self.login_account.borrow_mut() = None;
+        self.relogin_keep_off.set(false);
     }
 
     /// 登录等待中（`login_start` 在途或等授权）：这时不发 setSettings。
@@ -984,6 +1031,7 @@ impl SyncUi {
         self.login_code.set(String::new());
         self.login_uri.set(String::new());
         self.login_err.set(String::new());
+        self.login_hint.set(String::new());
         *self.login_account.borrow_mut() = None;
         self.login_phase.set(LoginPhase::Starting);
         self.spawn_wizard(
@@ -1033,6 +1081,7 @@ impl SyncUi {
         let saved = self.saved.borrow().clone();
         *self.login_expect.borrow_mut() =
             Some(saved.official_account_id.trim().to_string()).filter(|a| !a.is_empty());
+        self.relogin_keep_off.set(!saved.enabled);
         *self.wiz_sent.borrow_mut() = Some((saved, None));
         self.go(WizStep::Login, WizStep::Storage, "");
         self.start_login("browser");
@@ -1051,9 +1100,12 @@ impl SyncUi {
         self.start_login("browser");
     }
 
-    /// 取消进行中的登录（上一步、关向导）；成功之后的绑定不取消，否则令牌会被吊销。
+    /// 取消进行中的登录（上一步、关向导）；绑定在途不取消，否则令牌会被吊销。
+    /// 已登录但绑定失败的也取消：同步进程手里那张没用上的令牌随之吊销。
     fn cancel_login(&self) {
-        if self.login_waiting() {
+        let unused =
+            self.login_phase.get() == LoginPhase::Failed && self.login_account.borrow().is_some();
+        if self.login_waiting() || unused {
             self.send_login_cancel();
         }
         self.settle_login(LoginPhase::Idle);
@@ -1115,6 +1167,10 @@ impl SyncUi {
             }
             "error" => {
                 self.login_err.set(l.error.clone());
+                self.login_hint.set(
+                    login_error_hint(&self.saved.borrow(), &l.error, self.link_mode.get())
+                        .to_string(),
+                );
                 self.settle_login(LoginPhase::Failed);
             }
             _ => {}
@@ -1139,7 +1195,12 @@ impl SyncUi {
             .borrow()
             .as_ref()
             .map_or_else(|| self.saved.borrow().clone(), |(f, _)| f.clone());
-        self.spawn_wizard(WizOp::Bind, official_bind_steps(&form, &id, &account));
+        let steps = if self.relogin_keep_off.get() {
+            official_relogin_off_steps(&form, &id, &account)
+        } else {
+            official_bind_steps(&form, &id, &account)
+        };
+        self.spawn_wizard(WizOp::Bind, steps);
     }
 
     /// 截图核对用：`WIND_RPC_MOCK_SYNC_WIZ=<步骤>` 直接把向导或对话框开到某一步。只在 mock 下由
@@ -1551,6 +1612,7 @@ fn test_body(ui: &SyncUi) -> Element {
 fn login_body(ui: &SyncUi) -> Element {
     let (phase, method, busy) = (ui.login_phase, ui.login_method, ui.busy);
     let (url, code, uri, err) = (ui.login_url, ui.login_code, ui.login_uri, ui.login_err);
+    let hint = ui.login_hint;
     let (u_reopen, u_device, u_retry, u_uri) = (ui.clone(), ui.clone(), ui.clone(), ui.clone());
     let is = move |p: LoginPhase| phase.get() == p;
     let device = move || method.get() == "device";
@@ -1633,6 +1695,15 @@ fn login_body(ui: &SyncUi) -> Element {
                 )
                 .visible_when(move || !err.get().is_empty() || is(LoginPhase::Failed)),
         )
+        .child(muted_signal(hint).visible_when(move || !hint.get().is_empty()))
+}
+
+fn muted_signal(text: Signal<String>) -> Element {
+    Element::label_signal(text)
+        .font_size(12.5)
+        .fg_role(Role::TextMuted)
+        .width_match()
+        .max_lines(3)
 }
 
 /// 第 3 步：远端为空 → 「生成同步密钥」，生成后显示密钥并要求勾选已保存；远端已有 → 粘贴同步密钥。

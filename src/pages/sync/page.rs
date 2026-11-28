@@ -31,7 +31,7 @@ pub(super) const RELOGIN_DESC: &str = "登录已失效或尚未登录，登录�
 pub(super) const BTN_RELOGIN: &str = "重新登录";
 
 /// 未配置时向导卡首行的介绍。
-pub(super) const WIZARD_INTRO: &str = "用 WebDAV 或 S3 在多台设备间同步，数据先在本机加密";
+pub(super) const WIZARD_INTRO: &str = "用官方同步、WebDAV 或 S3 在多台设备间同步，数据先在本机加密";
 /// 已配置时向导卡首行的标题（说明是存储摘要）。
 pub(super) const WIZARD_CONFIGURED: &str = "已配置";
 /// 未加入但留有配置时向导卡首行的标题。

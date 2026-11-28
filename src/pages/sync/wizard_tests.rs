@@ -1108,11 +1108,7 @@ fn official_inspected() -> Result<Vec<Value>, (usize, String)> {
 /// 官方账号的配置文本：确认页的按钮先登录（带期望账号），登录成功才 import_link。
 #[test]
 fn link_official_logs_in_before_import() {
-    let _g = crate::rpc::ENV_LOCK
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    // SAFETY: 持有 ENV_LOCK，测试间不并发改环境变量。
-    unsafe { std::env::set_var("WIND_RPC_MOCK", "1") };
+    let _m = MockRun::start();
     let ui = link_wizard(false);
     ui.link_text.set("windinput-sync#abc".into());
     ui.on_wizard(WizOp::InspectLink, official_inspected());
@@ -1138,7 +1134,6 @@ fn link_official_logs_in_before_import() {
     }));
     assert_eq!(ui.wiz_step.get(), WizStep::Done, "登录成功后直接导入");
     assert_eq!(ui.link_text.get(), "", "导入后清掉配置文本");
-    unsafe { std::env::remove_var("WIND_RPC_MOCK") };
 }
 
 #[test]
@@ -1231,17 +1226,157 @@ fn stale_login_status_before_reply_is_ignored() {
     );
 }
 
+/// mock + 当场执行，并清空本线程的命令记录；返回的守卫在测试结束时还原环境变量。
+struct MockRun(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+impl MockRun {
+    fn start() -> MockRun {
+        let g = crate::rpc::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // SAFETY: 持有 ENV_LOCK，测试间不并发改环境变量。
+        unsafe { std::env::set_var("WIND_RPC_MOCK", "1") };
+        super::SENT.with(|s| s.borrow_mut().clear());
+        MockRun(g)
+    }
+}
+
+impl Drop for MockRun {
+    fn drop(&mut self) {
+        unsafe { std::env::remove_var("WIND_RPC_MOCK") };
+    }
+}
+
+fn sent_ops() -> Vec<String> {
+    super::SENT.with(|s| {
+        s.borrow()
+            .iter()
+            .map(|(m, p)| match p.get("op").and_then(Value::as_str) {
+                Some(op) => op.to_string(),
+                None => m.to_string(),
+            })
+            .collect()
+    })
+}
+
+fn inline_official_wizard() -> SyncUi {
+    let ui = SyncUi::new();
+    ui.inline_rpc.set(true);
+    ui.open_wizard();
+    ui.backend.set(StorageKind::Official.choice_index());
+    ui.wizard_next();
+    assert_eq!(ui.login_phase.get(), LoginPhase::Waiting);
+    ui
+}
+
 #[test]
 fn back_or_close_from_login_cancels() {
-    let ui = official_wizard();
-    ui.on_wizard(WizOp::LoginStart, Ok(vec![json!({ "url": "https://a/" })]));
+    let _m = MockRun::start();
+    let ui = inline_official_wizard();
     ui.wizard_back();
     assert_eq!(ui.wiz_step.get(), WizStep::Storage);
     assert_eq!(ui.login_phase.get(), LoginPhase::Idle);
-    let ui = official_wizard();
+    assert_eq!(sent_ops(), ["login_start", "login_cancel"]);
+
+    super::SENT.with(|s| s.borrow_mut().clear());
+    let ui = inline_official_wizard();
     ui.close_wizard();
     assert!(!ui.wizard.get());
     assert_eq!(ui.login_phase.get(), LoginPhase::Idle);
+    assert_eq!(sent_ops(), ["login_start", "login_cancel"]);
+}
+
+/// 已登录、绑定失败后关向导：也要取消，同步进程手里没用上的令牌随之吊销。
+#[test]
+fn close_after_failed_bind_cancels_login() {
+    let _m = MockRun::start();
+    let ui = inline_official_wizard();
+    *ui.login_account.borrow_mut() = Some(("acc-1".into(), "a***".into()));
+    ui.login_phase.set(LoginPhase::Failed);
+    super::SENT.with(|s| s.borrow_mut().clear());
+    ui.close_wizard();
+    assert_eq!(sent_ops(), ["login_cancel"]);
+}
+
+/// 重新登录时总开关关着：只写回一次设置（开关原样），不测连接，完成文案不说重新开启。
+#[test]
+fn relogin_keeps_master_switch_off() {
+    let _m = MockRun::start();
+    let ui = SyncUi::new();
+    ui.inline_rpc.set(true);
+    ui.apply_form(&Form::from_settings(&json!({
+        "enabled": false,
+        "backend": { "type": "official", "account_id": "acc-1", "account": "a***@example.com" },
+    })));
+    ui.open_relogin();
+    assert_eq!(ui.login_phase.get(), LoginPhase::Waiting);
+    super::SENT.with(|s| s.borrow_mut().clear());
+    ui.apply_status(&json!({
+        "installed": true,
+        "login": { "state": "ok", "account_id": "acc-1", "account": "a***@example.com" }
+    }));
+    let sent = super::SENT.with(|s| s.borrow().clone());
+    assert_eq!(sent_ops(), ["sync.setSettings"], "不测连接");
+    assert_eq!(sent[0].1["settings"]["enabled"], json!(false));
+    assert_eq!(
+        sent[0].1["settings"]["backend"]["account_id"],
+        json!("acc-1")
+    );
+    assert_eq!(ui.wiz_step.get(), WizStep::Done);
+    assert!(!ui.wiz_done.get().contains("重新开启"));
+}
+
+#[test]
+fn relogin_with_switch_on_binds_and_tests() {
+    let _m = MockRun::start();
+    let ui = SyncUi::new();
+    ui.inline_rpc.set(true);
+    ui.apply_form(&Form::from_settings(&json!({
+        "enabled": true,
+        "backend": { "type": "official", "account_id": "acc-1", "account": "a***" },
+    })));
+    ui.open_relogin();
+    super::SENT.with(|s| s.borrow_mut().clear());
+    ui.apply_status(&json!({
+        "installed": true,
+        "login": { "state": "ok", "account_id": "acc-1", "account": "a***" }
+    }));
+    assert_eq!(
+        sent_ops(),
+        ["sync.setSettings", "test_connection", "sync.status"]
+    );
+}
+
+#[test]
+fn other_account_hint_only_when_reconfiguring_official() {
+    use wind_sync_ipc::LINK_ERR_OTHER_ACCOUNT;
+    let saved = official("acc-1");
+    assert_eq!(
+        login_error_hint(&saved, LINK_ERR_OTHER_ACCOUNT, false),
+        SWITCH_ACCOUNT_HINT
+    );
+    assert_eq!(
+        login_error_hint(&saved, LINK_ERR_OTHER_ACCOUNT, true),
+        "",
+        "导入配置文本照旧"
+    );
+    assert_eq!(
+        login_error_hint(&webdav(), LINK_ERR_OTHER_ACCOUNT, false),
+        ""
+    );
+    assert_eq!(login_error_hint(&saved, "等待授权超时，请重试", false), "");
+
+    let ui = SyncUi::new();
+    ui.apply_form(&saved);
+    ui.open_wizard();
+    ui.wizard_next();
+    ui.on_wizard(WizOp::LoginStart, Ok(vec![json!({ "url": "https://a/" })]));
+    ui.apply_status(&json!({
+        "installed": true,
+        "login": { "state": "error", "method": "browser", "error": LINK_ERR_OTHER_ACCOUNT }
+    }));
+    assert_eq!(ui.login_err.get(), LINK_ERR_OTHER_ACCOUNT);
+    assert_eq!(ui.login_hint.get(), SWITCH_ACCOUNT_HINT);
 }
 
 /// 已保存的是未知存储类型：向导默认选官方同步，但下一步只去登录，不发 setSettings。

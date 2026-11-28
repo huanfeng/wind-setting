@@ -41,7 +41,7 @@ fn layout_texts_follow_the_spec() {
     assert_eq!((BTN_MODIFY, ROW_GROUP), ("修改…", "同步组"));
     assert_eq!(
         WIZARD_INTRO,
-        "用 WebDAV 或 S3 在多台设备间同步，数据先在本机加密"
+        "用官方同步、WebDAV 或 S3 在多台设备间同步，数据先在本机加密"
     );
     assert_eq!(
         (wizard_button(false), wizard_button(true)),

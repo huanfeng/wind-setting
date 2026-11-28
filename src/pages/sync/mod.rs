@@ -295,6 +295,10 @@ pub struct SyncUi {
     login_code: Signal<String>,
     login_uri: Signal<String>,
     login_err: Signal<String>,
+    /// 登录错误下方的提示（如换账号要先清除配置）。
+    login_hint: Signal<String>,
+    /// 重新登录时总开关是关的：绑定只写回设置，不开启同步。
+    relogin_keep_off: Rc<Cell<bool>>,
     /// 要求登录的账号（重新登录、导入官方账号的配置文本）。
     login_expect: Rc<RefCell<Option<String>>>,
     /// 登录成功的账号 `(账号号, 打码邮箱)`；绑定失败重试时用。
@@ -464,6 +468,8 @@ impl SyncUi {
             login_code: s(),
             login_uri: s(),
             login_err: s(),
+            login_hint: s(),
+            relogin_keep_off: Rc::new(Cell::new(false)),
             login_expect: Rc::new(RefCell::new(None)),
             login_account: Rc::new(RefCell::new(None)),
             link_official: signal(false),
