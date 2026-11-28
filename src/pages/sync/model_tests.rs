@@ -259,6 +259,51 @@ fn location_change_is_detected_only_for_locating_fields() {
     assert!(backend_location_changed(&old, &s3), "换后端类型");
 }
 
+/// 与 core 指纹对齐：末尾 `/`、区域、前缀、寻址方式不算换位置；桶与 Access Key ID 算。
+#[test]
+fn location_change_matches_core_fingerprint() {
+    let old = Form {
+        wd_url: "https://x/dav".into(),
+        wd_user: "u".into(),
+        ..Form::default()
+    };
+    let slash = Form {
+        wd_url: " https://x/dav/ ".into(),
+        wd_user: "u ".into(),
+        ..old.clone()
+    };
+    assert!(!backend_location_changed(&old, &slash));
+    let s3 = Form {
+        s3: true,
+        s3_endpoint: "https://s3.example.com".into(),
+        s3_bucket: "b".into(),
+        s3_access_key_id: "AK".into(),
+        s3_region: "auto".into(),
+        s3_prefix: "a/".into(),
+        ..Form::default()
+    };
+    let same = Form {
+        s3_endpoint: "https://s3.example.com/".into(),
+        s3_region: "us-east-1".into(),
+        s3_prefix: "b/".into(),
+        s3_path_style: true,
+        ..s3.clone()
+    };
+    assert!(!backend_location_changed(&s3, &same));
+    for moved in [
+        Form {
+            s3_bucket: "c".into(),
+            ..s3.clone()
+        },
+        Form {
+            s3_access_key_id: "AK2".into(),
+            ..s3.clone()
+        },
+    ] {
+        assert!(backend_location_changed(&s3, &moved));
+    }
+}
+
 fn dev(id: &str, self_: bool, readable: bool, ts: i64) -> DeviceView {
     DeviceView {
         id: id.into(),
@@ -609,25 +654,6 @@ fn storage_summary_per_backend() {
 }
 
 #[test]
-fn storage_save_always_tests_the_location() {
-    let old = webdav_form();
-    let pw = || vec![json!({ "password": "p" })];
-    let steps = storage_change_steps(&old, &old, pw()).unwrap();
-    let ops: Vec<_> = steps.iter().map(|(m, v)| (*m, v["op"].clone())).collect();
-    assert_eq!(
-        ops,
-        vec![
-            ("sync.setSettings", Value::Null),
-            ("sync.command", json!("set_secret")),
-            ("sync.command", json!("test_connection")),
-        ],
-        "先换位置再写密码，最后看新位置有没有同步库"
-    );
-    let steps = storage_change_steps(&old, &old, vec![]).unwrap();
-    assert_eq!(steps.len(), 2, "只改间隔之外的参数、不填密码也测一次");
-}
-
-#[test]
 fn skip_cert_verify_round_trips_and_does_not_need_password() {
     let old = webdav_form();
     assert!(
@@ -645,45 +671,51 @@ fn skip_cert_verify_round_trips_and_does_not_need_password() {
         storage_summary(&new),
         "WebDAV · https://dav.example.com/dav/ · 用户 me · 跳过证书验证"
     );
-    let steps = storage_change_steps(&old, &new, vec![]).unwrap();
-    assert_eq!(steps[0].1["settings"]["skip_cert_verify"], true);
-    assert_eq!(steps.len(), 2, "同一位置只切换证书校验，不要求重填密码");
+    assert!(
+        !backend_location_changed(&old, &new),
+        "同一位置只切换证书校验，不要求重填密码"
+    );
 }
 
 #[test]
-fn storage_move_needs_password() {
-    let old = webdav_form();
-    let new = Form {
-        wd_url: "https://other/dav/".into(),
-        ..old.clone()
+fn storage_brief_shows_type_and_host() {
+    assert_eq!(storage_brief(&webdav_form()), "WebDAV · dav.example.com");
+    let s3 = Form {
+        s3: true,
+        s3_endpoint: "https://s3.example.com:9000/".into(),
+        s3_bucket: "wind".into(),
+        s3_prefix: "a/".into(),
+        ..Form::default()
+    };
+    assert_eq!(storage_brief(&s3), "S3 · s3.example.com:9000 · wind");
+    let odd = Form {
+        wd_url: "nas.local".into(),
+        wd_user: "u".into(),
+        ..Form::default()
     };
     assert_eq!(
-        storage_change_steps(&old, &new, vec![]),
-        Err("更换了存储位置，请填写新位置的密码")
+        storage_brief(&odd),
+        "WebDAV · nas.local",
+        "不像地址的原样显示"
     );
-    let steps = storage_change_steps(&old, &new, vec![json!({ "password": "p" })]).unwrap();
-    assert!(
-        !steps[0].1.to_string().contains("\"p\""),
-        "密码不进 sync.setSettings"
-    );
+    assert_eq!(storage_brief(&Form::default()), "未设置");
 }
 
 #[test]
-fn storage_test_reply_decides_next_stage() {
-    let r = |init: bool, joined: bool| json!({ "ok": true, "remote_initialized": init, "joined": joined });
-    assert_eq!(
-        storage_stage_after_test(&r(false, false)),
-        Some(StorageStage::Create)
-    );
-    assert_eq!(
-        storage_stage_after_test(&r(true, false)),
-        Some(StorageStage::Join)
-    );
-    assert_eq!(
-        storage_stage_after_test(&r(true, true)),
-        None,
-        "已加入：直接完成"
-    );
+fn reset_word_must_match_exactly() {
+    assert!(reset_word_ok("重置远端"));
+    assert!(reset_word_ok(" 重置远端 "));
+    assert!(!reset_word_ok("重置"));
+    assert!(!reset_word_ok(""));
+}
+
+#[test]
+fn clear_config_outcome_texts() {
+    let ok = outcome("clear_config", &Ok(json!({ "ok": true })));
+    assert!(ok.ok);
+    assert_eq!(ok.toast, "已清除同步配置");
+    let err = outcome("clear_config", &Err("同步进程未运行".into()));
+    assert!(err.toast.starts_with("清除同步配置"), "{}", err.toast);
 }
 
 #[test]
@@ -1408,4 +1440,29 @@ fn adopt_failure_text_has_no_failure_prefix() {
     assert!(link_adopt_failed(e));
     assert_eq!(link_error_text(e), e);
     assert!(!link_adopt_failed("认证失败：401"));
+}
+
+#[test]
+fn clear_unknown_is_a_notice_not_a_failure() {
+    assert!(clear_result_unknown(wind_sync_ipc::CLEAR_UNKNOWN));
+    assert!(clear_result_unknown("core 无响应（超时）"));
+    assert!(!clear_result_unknown("同步进程未运行"));
+    let o = outcome("clear_config", &Err(wind_sync_ipc::CLEAR_UNKNOWN.into()));
+    assert!(!o.ok && o.notice);
+    assert_eq!(o.toast, CLEAR_UNKNOWN_TOAST);
+    let o = outcome("import_link", &Err(wind_sync_ipc::CLEAR_UNKNOWN.into()));
+    assert!(!o.notice, "只有清除本身的超时按结果未知处理");
+}
+
+#[test]
+fn clear_busy_is_shown_as_is_for_any_command() {
+    for op in ["sync_now", "interval", "export_key"] {
+        let o = outcome(op, &Err(wind_sync_ipc::CLEAR_BUSY.into()));
+        assert_eq!(o.toast, "正在清除同步配置，请稍后", "{op}");
+        assert!(o.notice);
+    }
+    assert_eq!(
+        key_error_text("加入同步库", wind_sync_ipc::CLEAR_BUSY),
+        "正在清除同步配置，请稍后"
+    );
 }

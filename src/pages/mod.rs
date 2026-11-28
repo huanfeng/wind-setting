@@ -334,7 +334,7 @@ fn advanced_page(app: &Rc<RefCell<AppState>>, state: &AppState, nav: &SubNav) ->
     sections_page("高级", "服务与实验性功能", secs)
 }
 
-/// 同步页：未配置与已配置两套卡片按状态切换，二级导航跟着只列可见的。
+/// 同步页：未配置与已配置两套卡片按状态切换，二级导航跟着只列可见的；未配置时只剩向导一项也照列。
 ///
 /// 定制版 `feature:sync` 藏掉时整页不建（不触发同步状态加载），页被标成空页，侧栏无入口。
 fn sync_page(app: &Rc<RefCell<AppState>>, state: &AppState, nav: &SubNav) -> Element {
@@ -343,6 +343,7 @@ fn sync_page(app: &Rc<RefCell<AppState>>, state: &AppState, nav: &SubNav) -> Ele
     } else {
         sync::build_page(app, state)
     };
+    nav.keep_single();
     let secs = cards
         .into_iter()
         .map(|(name, el, vis)| match name {

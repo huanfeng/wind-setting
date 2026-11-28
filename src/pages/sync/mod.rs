@@ -13,7 +13,7 @@
 //!
 //! WebDAV 密码、S3 secret、粘贴的同步密钥都只存在于输入框信号里，提交后立刻清空；
 //! 界面上唯一的「是否已有」来源是状态里的 `has_secret`，据此把占位符写成「已保存」。
-//! 回到界面的机密只有同步密钥：刚生成（建库、重置远端）或用户点「查看…」时放在只读框里，关框即清。
+//! 回到界面的机密只有同步密钥：刚生成（建库、重置远端）或用户点「查看…」时放在只读框里（查看时默认遮住），关框即清。
 //!
 //! # 不在 UI 线程上等
 //!
@@ -34,6 +34,7 @@
 //! | `export_link` | `{passphrase}`（空串 = 不加口令，否则至少 8 个字符） | `{link, encrypted}`（配置文本） |
 //! | `inspect_link` | `{link, passphrase?}` | `{encrypted, backend, skip_cert_verify}`（只解析不连接）；解析失败回 `{error_code, error}` |
 //! | `import_link` | `{link, passphrase?}` | `{ok, settings}`（设置已由 core 写下；最长等约 3 分钟） |
+//! | `clear_config` | `{confirm: true}` | `{ok}`（本机回到未配置；不动本机数据与远端） |
 
 mod dialogs;
 pub(crate) mod model;
@@ -71,7 +72,7 @@ pub enum SyncMsg {
         op: String,
         result: Result<Value, String>,
     },
-    /// 向导、确认身份与更换存储的命令：每一步的回执都带回（测试连接要看结果、建库要拿密钥）。
+    /// 向导与确认身份的命令：每一步的回执都带回（测试连接要看结果、建库要拿密钥）。
     Wizard {
         op: WizOp,
         result: Result<Vec<Value>, (usize, String)>,
@@ -95,6 +96,8 @@ pub struct SyncUi {
     secret_hint: Signal<&'static str>,
     /// 已装且已加入：显示全部卡片，否则只有向导卡。
     configured: Signal<bool>,
+    /// 本机留有同步配置（密码 / 密钥或存储设置）：可清除，未加入时也算。
+    has_residue: Signal<bool>,
     /// 状态卡「数据同步」总开关的状态，随状态里的 `enabled`。
     enabled: Signal<bool>,
     needs_identity: Signal<bool>,
@@ -133,18 +136,20 @@ pub struct SyncUi {
     /// 最近一次从 core 读到 / 成功保存的表单：存储摘要、改间隔、停用都以它为准。
     saved: Rc<RefCell<Form>>,
     storage_summary: Signal<String>,
+    /// 向导卡首行的存储摘要（类型与主机）。
+    storage_brief: Signal<String>,
+    /// 未加入但留有配置时向导卡首行的说明（见 [`residue_text`]）。
+    residue_line: Signal<String>,
     /// 间隔改了但有写入在途，等它结束再发最新值。
     interval_pending: Rc<Cell<bool>>,
     /// 内容开关在途时又拨了开关：回执后按当前开关值重发。
     content_pending: Rc<Cell<bool>>,
     /// 在途的内容开关值，成功后成为已保存值。
     content_sent: Rc<Cell<Option<Content>>>,
-    /// 在途的「更换存储」表单：成功后立即作为已保存值，免得随后的间隔保存带着旧存储设置。
-    storage_sent: Rc<RefCell<Option<Form>>>,
     /// 有命令在途：按钮置灰，避免重复点。
     busy: Signal<bool>,
 
-    // 存储表单（更换存储对话框与向导共用）。
+    // 向导第 1 步的存储表单。
     /// 0 = WebDAV，1 = S3。
     backend: Signal<usize>,
     wd_url: Signal<String>,
@@ -165,9 +170,9 @@ pub struct SyncUi {
     content_completion: Signal<bool>,
     content_stats: Signal<bool>,
 
-    /// 粘贴的同步密钥（向导第 3 步与更换存储共用）。
+    /// 粘贴的同步密钥（向导第 3 步）。
     import_key: Signal<String>,
-    /// 刚生成的同步密钥（向导建库、更换存储建库、重置远端）；关框即清。
+    /// 刚生成的同步密钥（向导建库、重置远端）；关框即清。
     new_key: Signal<String>,
     /// 「我已保存同步密钥」：显示新密钥时勾上才能前进或关框。
     key_ack: Signal<bool>,
@@ -179,7 +184,7 @@ pub struct SyncUi {
     export_pass: Signal<String>,
     /// 导出区的校验错误（口令太短）。
     export_err: Signal<String>,
-    /// 向导第 1 步改用「从配置文本导入」。
+    /// 向导开在「从配置文本导入」流程（向导卡「从配置文本导入…」打开，整个对话框不变）。
     link_mode: Signal<bool>,
     /// 粘贴的配置文本与口令；提交成功或关向导即清。
     link_text: Signal<String>,
@@ -199,9 +204,19 @@ pub struct SyncUi {
     /// 结果未知后点过「刷新状态」且仍未落地：放开「返回修改」，显示最近的错误。
     link_refreshed: Signal<bool>,
     export_dialog: Signal<bool>,
+    /// 「导出配置文本…」对话框。
+    link_export_dialog: Signal<bool>,
     reset_dialog: Signal<bool>,
-    reset_ack: Signal<bool>,
+    /// 确认框里照打的文字，等于 [`RESET_CONFIRM_WORD`] 才能重置。
+    reset_typed: Signal<String>,
     reset_guard: ResetGuard,
+    /// 「清除同步配置…」确认框与它的二次确认闸。
+    clear_dialog: Signal<bool>,
+    clear_guard: MassDeleteGuard,
+    /// 清除超时、结果未知：确认框改显示提示与「刷新状态」，状态显示已清除时自动关框。
+    clear_unknown: Signal<bool>,
+    /// 结果未知后刷新过、仍留有配置：放开「清除」重试。
+    clear_refreshed: Signal<bool>,
 
     devices: Signal<Vec<DeviceView>>,
     /// 设备区的读取失败说明；空 = 无。
@@ -231,9 +246,6 @@ pub struct SyncUi {
     usage_rows: Signal<Vec<(String, String)>>,
     usage_dialog: Signal<bool>,
 
-    storage_dialog: Signal<bool>,
-    storage_stage: Signal<StorageStage>,
-    storage_err: Signal<String>,
     conflicts_dialog: Signal<bool>,
 
     /// 配置向导（见 [`wizard`]）。
@@ -300,6 +312,7 @@ impl SyncUi {
             has_secret: signal(false),
             secret_hint: signal(secret_placeholder(false, false)),
             configured: signal(false),
+            has_residue: signal(false),
             enabled: signal(false),
             needs_identity: signal(false),
             dup_device: signal(false),
@@ -324,10 +337,11 @@ impl SyncUi {
             group_line: s(),
             saved: Rc::new(RefCell::new(Form::default())),
             storage_summary: signal(storage_summary(&f)),
+            storage_brief: signal(storage_brief(&f)),
+            residue_line: signal(residue_text(&f)),
             interval_pending: Rc::new(Cell::new(false)),
             content_pending: Rc::new(Cell::new(false)),
             content_sent: Rc::new(Cell::new(None)),
-            storage_sent: Rc::new(RefCell::new(None)),
             busy: signal(false),
             backend: signal(0),
             wd_url: s(),
@@ -364,9 +378,14 @@ impl SyncUi {
             link_unknown: signal(false),
             link_refreshed: signal(false),
             export_dialog: signal(false),
+            link_export_dialog: signal(false),
             reset_dialog: signal(false),
-            reset_ack: signal(false),
+            reset_typed: s(),
             reset_guard: ResetGuard::default(),
+            clear_dialog: signal(false),
+            clear_guard: MassDeleteGuard::default(),
+            clear_unknown: signal(false),
+            clear_refreshed: signal(false),
             devices: signal(Vec::new()),
             devices_err: s(),
             remove_dialog: signal(false),
@@ -385,9 +404,6 @@ impl SyncUi {
             usage: Rc::new(RefCell::new(None)),
             usage_rows: signal(Vec::new()),
             usage_dialog: signal(false),
-            storage_dialog: signal(false),
-            storage_stage: signal(StorageStage::Form),
-            storage_err: s(),
             conflicts_dialog: signal(false),
             wizard: signal(false),
             wiz_step: signal(WizStep::Storage),
@@ -496,6 +512,25 @@ impl SyncUi {
         });
     }
 
+    /// 过 `secs` 秒再按「设置、状态、名册」刷新一次（清除结果未知时等它做完）。
+    fn refresh_all_after(&self, secs: u64) {
+        let Some(tx) = self.tx.borrow().clone() else {
+            return;
+        };
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(secs));
+            let _ = tx.send(SyncMsg::Settings(rpc::call_core(
+                "sync.getSettings",
+                &json!({}),
+            )));
+            let _ = tx.send(SyncMsg::Status(rpc::call_core("sync.status", &json!({}))));
+            let _ = tx.send(SyncMsg::Devices(rpc::call_core(
+                "sync.command",
+                &json!({ "op": "list_devices", "args": {} }),
+            )));
+        });
+    }
+
     /// 拉一次设备名册（后台线程，不占 busy）。
     fn refresh_devices(&self) {
         let Some(tx) = self.tx.borrow().clone() else {
@@ -582,7 +617,31 @@ impl SyncUi {
             format!("{text}。会自动重试，无需处理"),
         ));
         self.mass_text.set(pick(ErrorKind::MassDelete, text));
+        self.update_residue();
         self.check_link_landed();
+    }
+
+    fn update_residue(&self) {
+        self.has_residue
+            .set(has_residue(self.has_secret.get(), &self.saved.borrow()));
+        self.check_clear_landed();
+    }
+
+    /// 清除结果未知期间：状态与设置都显示没有残留了就当清除完成，关框。
+    fn check_clear_landed(&self) {
+        if self.clear_unknown.get() && !self.has_residue.get() && !self.configured.get() {
+            self.clear_unknown.set(false);
+            self.clear_refreshed.set(false);
+            self.clear_guard.disarm();
+            self.clear_dialog.set(false);
+        }
+    }
+
+    /// 结果未知时点「刷新状态」：没清完就放开「清除」重试（core 若仍在清除会回「正在清除」）。
+    fn refresh_clear_status(&self) {
+        self.clear_refreshed.set(true);
+        self.clear_guard.arm();
+        self.refresh_all();
     }
 
     /// 明细各行；设备名取名册（名册没到时显示设备号）。
@@ -618,7 +677,9 @@ impl SyncUi {
     fn apply_form(&self, f: &Form) {
         *self.saved.borrow_mut() = f.clone();
         self.storage_summary.set(storage_summary(f));
-        if !self.storage_dialog.get() && !self.wizard.get() {
+        self.storage_brief.set(storage_brief(f));
+        self.residue_line.set(residue_text(f));
+        if !self.wizard.get() {
             self.reset_storage_form();
         }
         self.interval.set(f.interval_min as f64);
@@ -628,6 +689,7 @@ impl SyncUi {
         self.content_completion.set(f.content.completion);
         self.content_stats.set(f.content.stats);
         self.update_secret_hint();
+        self.update_residue();
         self.check_link_landed();
     }
 
@@ -638,10 +700,17 @@ impl SyncUi {
         ));
     }
 
+    /// 向导里改了存储位置时，已存的密码会被 core 清掉，占位改成要新密码。
     fn update_secret_hint(&self) {
-        let saved_backend = !self.saved.borrow().backend_blank();
-        self.secret_hint
-            .set(secret_placeholder(self.has_secret.get(), saved_backend));
+        let saved = self.saved.borrow().clone();
+        let hint = if self.wizard.get() && backend_location_changed(&saved, &self.storage_form()) {
+            RELOCATED_PLACEHOLDER
+        } else {
+            secret_placeholder(self.has_secret.get(), !saved.backend_blank())
+        };
+        if self.secret_hint.get() != hint {
+            self.secret_hint.set(hint);
+        }
     }
 
     fn reset_storage_form(&self) {
@@ -725,7 +794,7 @@ impl SyncUi {
             SyncMsg::Command { op, result } => {
                 self.busy.set(false);
                 let mut o = outcome(&op, &result);
-                if op == "export_link" && !self.export_dialog.get() {
+                if op == "export_link" && !self.link_export_dialog.get() {
                     o.toast.clear();
                 }
                 match (o.toast.is_empty(), o.ok, o.notice) {
@@ -740,7 +809,7 @@ impl SyncUi {
                         self.exported_key.set(o.key.clone().unwrap_or_default());
                     }
                     // 框已关就不再往剪贴板里放凭据。
-                    "export_link" if o.ok && self.export_dialog.get() => {
+                    "export_link" if o.ok && self.link_export_dialog.get() => {
                         if let Some(link) = result.as_ref().ok().and_then(link_from_reply) {
                             ctx.clipboard_set(&link);
                         }
@@ -765,6 +834,7 @@ impl SyncUi {
                                 self.saved.borrow_mut().content = c;
                             }
                         }
+                        "clear_config" => self.after_clear(),
                         "disable" => self.saved.borrow_mut().enabled = false,
                         "enable" => self.saved.borrow_mut().enabled = true,
                         _ => {}
@@ -774,6 +844,14 @@ impl SyncUi {
                 } else if op == "reset_remote" && self.reset_dialog.get() {
                     // 失败后框还开着：可以直接再点一次。
                     self.reset_guard.arm();
+                } else if op == "clear_config" && self.clear_dialog.get() {
+                    if result.as_ref().is_err_and(|e| clear_result_unknown(e)) {
+                        self.clear_unknown.set(true);
+                        self.clear_refreshed.set(false);
+                        self.refresh_all_after(CLEAR_RECHECK_SECS);
+                    } else {
+                        self.clear_guard.arm();
+                    }
                 }
                 if op == OP_CONTENT && !o.ok {
                     // 失败：开关退回已保存的值，在途的后续改动一并作废
@@ -793,7 +871,7 @@ impl SyncUi {
                     self.save_interval();
                 }
                 // 命令常带来状态变化（has_secret、阶段），事件之外再拉一次兜底。
-                if matches!(op.as_str(), "rename" | "group") {
+                if matches!(op.as_str(), "rename" | "group" | "clear_config") {
                     self.refresh_all();
                 } else {
                     self.refresh();
@@ -909,63 +987,6 @@ impl SyncUi {
         }
     }
 
-    fn open_storage_dialog(&self) {
-        self.reset_storage_form();
-        self.clear_secrets();
-        self.clear_new_key();
-        self.storage_stage.set(StorageStage::Form);
-        self.storage_err.set(String::new());
-        self.storage_dialog.set(true);
-    }
-
-    /// 关「更换存储」：新建的同步密钥没勾「我已保存」时不关。
-    fn close_storage_dialog(&self) {
-        if self.key_unacked() {
-            return;
-        }
-        self.storage_dialog.set(false);
-        self.reset_storage_form();
-        self.clear_secrets();
-        self.clear_new_key();
-    }
-
-    /// 「更换存储」对话框里点保存：先校验，再按 [`storage_change_steps`] 发送；机密随即清空。
-    fn save_storage(&self) {
-        if self.busy.get() {
-            return;
-        }
-        let new = self.storage_form();
-        let secrets = secret_commands(new.s3, &self.wd_password.get(), &self.s3_secret.get());
-        // 先放掉 saved 的借用：mock 下命令当场执行，回执会写 saved。
-        let steps = storage_change_steps(&self.saved.borrow(), &new, secrets);
-        match steps {
-            Err(e) => self.storage_err.set(e.to_string()),
-            Ok(steps) => {
-                self.storage_err.set(String::new());
-                self.clear_secrets();
-                *self.storage_sent.borrow_mut() = Some(new);
-                self.spawn_wizard(WizOp::StorageSave, steps);
-            }
-        }
-    }
-
-    /// 新位置还没有同步库：「在新位置创建同步库」。
-    fn create_storage_library(&self) {
-        self.storage_err.set(String::new());
-        self.spawn_wizard(WizOp::StorageCreate, create_key_steps());
-    }
-
-    /// 新位置已有同步库：粘贴同步密钥加入。
-    fn join_storage(&self) {
-        match import_key_steps(&self.import_key.get()) {
-            Err(e) => self.storage_err.set(e.to_string()),
-            Ok(steps) => {
-                self.storage_err.set(String::new());
-                self.spawn_wizard(WizOp::StorageJoin, steps);
-            }
-        }
-    }
-
     /// 「查看…」：先开框（显示「正在读取…」），密钥回来再填进去。
     fn open_export(&self) {
         self.exported_key.set(String::new());
@@ -976,6 +997,17 @@ impl SyncUi {
     fn close_export(&self) {
         self.export_dialog.set(false);
         self.exported_key.set(String::new());
+    }
+
+    /// 「导出配置文本…」：口令从空开始。
+    fn open_link_export(&self) {
+        self.export_pass.set(String::new());
+        self.export_err.set(String::new());
+        self.link_export_dialog.set(true);
+    }
+
+    fn close_link_export(&self) {
+        self.link_export_dialog.set(false);
         self.export_pass.set(String::new());
         self.export_err.set(String::new());
     }
@@ -992,7 +1024,7 @@ impl SyncUi {
     }
 
     fn open_reset_dialog(&self) {
-        self.reset_ack.set(false);
+        self.reset_typed.set(String::new());
         self.clear_new_key();
         self.reset_guard.arm();
         self.reset_dialog.set(true);
@@ -1009,9 +1041,62 @@ impl SyncUi {
     }
 
     fn confirm_reset(&self) {
+        if !reset_word_ok(&self.reset_typed.get()) {
+            return;
+        }
         if let Some(args) = self.reset_guard.take() {
             self.run("reset_remote", vec![("reset_remote", args)]);
         }
+    }
+
+    /// 「清除同步配置…」：先弹确认框并上闸。
+    fn open_clear_dialog(&self) {
+        self.clear_unknown.set(false);
+        self.clear_refreshed.set(false);
+        self.clear_guard.arm();
+        self.clear_dialog.set(true);
+    }
+
+    fn close_clear_dialog(&self) {
+        if self.busy.get() {
+            return;
+        }
+        self.clear_guard.disarm();
+        self.clear_dialog.set(false);
+        self.clear_unknown.set(false);
+        self.clear_refreshed.set(false);
+    }
+
+    fn confirm_clear(&self) {
+        if self.clear_unknown.get() && !self.clear_refreshed.get() {
+            return;
+        }
+        if self.clear_guard.take() {
+            self.clear_unknown.set(false);
+            self.run(
+                "clear_config",
+                vec![("clear_config", json!({ "confirm": true }))],
+            );
+        }
+    }
+
+    /// 清除成功：关框，本地先回到未配置（已保存表单、机密、设备号与名册都清掉），不等刷新：
+    /// 期间点「开始配置…」不会预填旧存储、也不会因旧的 has_secret 免填密码。
+    fn after_clear(&self) {
+        self.clear_dialog.set(false);
+        self.clear_unknown.set(false);
+        self.clear_refreshed.set(false);
+        self.has_secret.set(false);
+        self.device.set(String::new());
+        self.apply_form(&Form::default());
+        self.devices.set(Vec::new());
+        self.devices_err.set(String::new());
+        self.devices_loaded.set(false);
+        self.removed_with_data.set(Vec::new());
+        self.purge_text.set(String::new());
+        *self.link_target.borrow_mut() = None;
+        self.configured.set(false);
+        self.show_enabled(false);
     }
 
     /// 总开关：关 → `enabled:false`，开 → `enabled:true`；与其他写入走同一条串行通道。

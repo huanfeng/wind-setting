@@ -264,6 +264,30 @@ fn storage_step_advances_and_clears_secret_on_dispatch() {
     assert_eq!(ui.wd_password.get(), "");
 }
 
+#[test]
+fn reconfigure_prefills_storage_and_flags_relocation() {
+    let ui = SyncUi::new();
+    ui.apply_form(&webdav());
+    ui.open_wizard();
+    assert_eq!(ui.wd_url.get(), webdav().wd_url, "重新配置预填当前存储");
+    let saved = ui.saved.borrow().clone();
+    assert!(!relocated_without_secret(&saved, &ui.storage_form(), ""));
+    assert!(
+        ui.secret_hint.get().starts_with("已保存") || ui.secret_hint.get().starts_with("如已保存")
+    );
+    ui.wd_url.set("https://other/dav/".into());
+    ui.update_secret_hint();
+    assert_eq!(ui.secret_hint.get(), RELOCATED_PLACEHOLDER);
+    assert!(relocated_without_secret(&saved, &ui.storage_form(), ""));
+    assert!(
+        !relocated_without_secret(&saved, &ui.storage_form(), "pw"),
+        "填了就不再提示"
+    );
+    ui.wizard_next();
+    assert_eq!(ui.wiz_step.get(), WizStep::Storage);
+    assert_eq!(ui.wiz_err.get(), "请填写密码");
+}
+
 fn test_reply(remote_initialized: bool, joined: bool) -> Result<Vec<Value>, (usize, String)> {
     Ok(vec![
         json!({ "ok": true }),
@@ -369,15 +393,12 @@ fn already_exists_but_local_key_verifies_shows_exported_key() {
     ui.on_wizard(WizOp::CreateKey, Err((0, TAKEN.into())));
     assert!(!ui.wiz_remote_init.get(), "先核对本机密钥，不急着切粘贴");
     ui.on_wizard(
-        WizOp::Recover { storage: false },
+        WizOp::Recover,
         Ok(vec![
             json!({ "ok": true, "remote_initialized": true, "joined": true }),
         ]),
     );
-    ui.on_wizard(
-        WizOp::RecoverExport { storage: false },
-        Ok(vec![json!({ "key": KEY })]),
-    );
+    ui.on_wizard(WizOp::RecoverExport, Ok(vec![json!({ "key": KEY })]));
     assert_eq!(ui.new_key.get(), KEY, "上次建库其实成功了：把密钥补给用户");
     assert!(!ui.key_ack.get());
     assert!(!ui.wiz_remote_init.get());
@@ -391,7 +412,7 @@ fn already_exists_and_not_ours_switches_to_paste() {
     ui.wiz_step.set(WizStep::Key);
     ui.on_wizard(WizOp::CreateKey, Err((0, TAKEN.into())));
     ui.on_wizard(
-        WizOp::Recover { storage: false },
+        WizOp::Recover,
         Ok(vec![
             json!({ "ok": true, "remote_initialized": true, "joined": false }),
         ]),
@@ -568,20 +589,10 @@ fn switching_wizard_key_form_clears_pasted_key() {
 
 #[test]
 fn key_yielding_ops_are_the_ones_that_bring_back_a_key() {
-    for op in [
-        WizOp::CreateKey,
-        WizOp::StorageCreate,
-        WizOp::Recover { storage: false },
-        WizOp::RecoverExport { storage: true },
-    ] {
+    for op in [WizOp::CreateKey, WizOp::Recover, WizOp::RecoverExport] {
         assert!(op.yields_key(), "{op:?}");
     }
-    for op in [
-        WizOp::Test,
-        WizOp::ImportKey,
-        WizOp::StorageSave,
-        WizOp::StorageJoin,
-    ] {
+    for op in [WizOp::Test, WizOp::ImportKey, WizOp::ImportLink] {
         assert!(!op.yields_key(), "{op:?}");
     }
 }
@@ -591,17 +602,14 @@ fn key_yielding_ops_are_the_ones_that_bring_back_a_key() {
 fn dialogs_stay_open_while_a_key_is_on_its_way() {
     let ui = SyncUi::new();
     ui.wizard.set(true);
-    ui.storage_dialog.set(true);
     ui.busy.set(true);
     ui.key_pending.set(true);
     ui.close_wizard();
-    ui.close_storage_dialog();
-    assert!(ui.wizard.get() && ui.storage_dialog.get(), "建库在途不关");
+    assert!(ui.wizard.get(), "建库在途不关");
     ui.on_wizard(WizOp::CreateKey, Err((0, "网络错误".into())));
     assert!(!ui.key_pending.get(), "回执一到就解除");
     ui.close_wizard();
-    ui.close_storage_dialog();
-    assert!(!ui.wizard.get() && !ui.storage_dialog.get());
+    assert!(!ui.wizard.get());
 }
 
 const ENC_LINK: &str = "windinput-sync#e1.abcdef";
@@ -729,7 +737,8 @@ fn link_import_goes_to_identity_and_clears_inputs() {
         (ui.link_text.get(), ui.link_pass.get()),
         (String::new(), String::new())
     );
-    assert!(!ui.link_mode.get() && ui.link_rows.get().is_empty());
+    assert!(ui.link_rows.get().is_empty());
+    assert!(ui.link_mode.get(), "导入流程到底都不切回手动填写");
 }
 
 #[test]
@@ -812,16 +821,17 @@ fn back_from_confirm_keeps_text_and_drops_ack() {
 }
 
 #[test]
-fn switching_back_to_manual_forgets_link_input() {
+fn reopening_forgets_link_input_and_picks_the_flow() {
     let ui = at_confirm(true);
     ui.link_ack.set(true);
-    ui.set_link_mode(false);
-    assert!(!ui.link_mode.get());
+    ui.close_wizard();
+    ui.open_wizard();
+    assert!(!ui.link_mode.get(), "「开始配置…」从手动填写开始");
     assert_eq!(ui.link_text.get(), "");
     assert!(!ui.link_ack.get() && ui.link_rows.get().is_empty());
     assert!(!ui.link_need_pass.get(), "换一段文本重新来");
-    ui.open_wizard();
-    assert!(!ui.link_mode.get(), "「开始配置…」照旧从手动填写开始");
+    ui.open_wizard_link();
+    assert!(ui.link_mode.get() && ui.wiz_step.get() == WizStep::Storage);
 }
 
 fn unknown_after_confirm(configured: bool) -> SyncUi {
@@ -863,7 +873,7 @@ fn unknown_import_advances_to_identity_once_landed() {
     ui.apply_form(&imported_storage());
     ui.apply_status(&json!({ "installed": true, "joined": true, "needs_identity": true }));
     assert_eq!(ui.wiz_step.get(), WizStep::Identity);
-    assert!(!ui.link_unknown.get() && !ui.link_mode.get());
+    assert!(!ui.link_unknown.get() && ui.link_rows.get().is_empty());
 }
 
 #[test]

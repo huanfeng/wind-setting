@@ -403,7 +403,7 @@ pub(crate) const NAV_W: i32 = 140;
 /// 定制版 `feature:subnav` 整栏不要（`hidden`），各页都按「没有」处理。
 ///
 /// 计数**每帧现求**（`section_count` 会调各分块的 `visible` 闭包）：用户精简清单藏掉
-/// 一张卡后，那一栏该当场少一条；只剩一条时整栏收起。建树时固化成 `Vec<bool>` 的话，
+/// 一张卡后，那一栏该当场少一条；只剩一条时整栏收起（`keep_single` 的页除外）。建树时固化成 `Vec<bool>` 的话，
 /// 藏完得重开窗口才变，与「即时生效」的承诺不符。
 ///
 /// 返回 `Clone` 的闭包：导航栏与它右边那条分隔线各要一份 `visible_when`。
@@ -417,7 +417,7 @@ fn subnav_available(
         if hidden {
             return false;
         }
-        navs.get(tab.get()).is_some_and(|n| n.section_count() >= 2)
+        navs.get(tab.get()).is_some_and(|n| n.worth_showing())
     }
 }
 

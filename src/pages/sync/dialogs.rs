@@ -10,8 +10,9 @@ pub(super) fn mount(ui: &SyncUi, state: &AppState) {
     let all = [
         super::wizard::wizard_dialog(ui),
         super::wizard::identity_dialog(ui),
-        storage_dialog(ui),
         key_view_dialog(ui),
+        link_export_dialog(ui),
+        clear_dialog(ui),
         conflicts_dialog(ui),
         mass_delete_dialog(ui),
         reset_dialog(ui),
@@ -382,9 +383,9 @@ fn group_dialog(ui: &SyncUi) -> Element {
     )
 }
 
-/// 「重置远端…」：先二次确认；成功后在同一个框里显示新的同步密钥，勾选已保存才能关。
+/// 「重置远端…」：照打「重置远端」才能确认；成功后在同一个框里显示新的同步密钥，勾选已保存才能关。
 fn reset_dialog(ui: &SyncUi) -> Element {
-    let (visible, ack, key, busy) = (ui.reset_dialog, ui.reset_ack, ui.new_key, ui.busy);
+    let (visible, typed, key, busy) = (ui.reset_dialog, ui.reset_typed, ui.new_key, ui.busy);
     let confirm = Element::col()
         .width_match()
         .spacing(10)
@@ -392,7 +393,10 @@ fn reset_dialog(ui: &SyncUi) -> Element {
             "这会删除远端存储里全部同步数据（含其他设备上传的内容），以本机当前数据重新上传，并生成新的同步密钥。其他设备需要用新密钥重新加入。此操作不可撤销。",
             Role::Danger,
         ))
-        .child(Element::checkbox("我了解后果，确认重置远端", ack))
+        .child(field(
+            &format!("请输入「{RESET_CONFIRM_WORD}」以确认"),
+            Element::text_input(typed, "").width_match(),
+        ))
         .visible_when(move || key.get().is_empty());
     let done = Element::col()
         .width_match()
@@ -422,7 +426,7 @@ fn reset_dialog(ui: &SyncUi) -> Element {
             Element::button("重置远端")
                 .small()
                 .danger()
-                .enabled_when(move || ack.get() && !busy.get())
+                .enabled_when(move || reset_word_ok(&typed.get()) && !busy.get())
                 .on_click(move |_| u.confirm_reset())
                 .visible_when(move || key.get().is_empty()),
         )
@@ -508,7 +512,7 @@ pub(super) fn btn2(text: &str) -> Element {
     Element::button(text).small().outline_soft()
 }
 
-/// 存储类型与参数（更换存储与向导共用）。
+/// 向导第 1 步的存储类型与参数。改了已保存的存储位置时，密码框下方就地提示要重填密码。
 pub(super) fn storage_fields(ui: &SyncUi) -> Element {
     let b = ui.backend;
     let is_wd = move || b.get() == 0;
@@ -524,6 +528,30 @@ pub(super) fn storage_fields(ui: &SyncUi) -> Element {
                 .width_match()
         })
     };
+    let u = ui.clone();
+    let (wd_pw, s3_pw) = (ui.wd_password, ui.s3_secret);
+    let relocated = move || {
+        let f = u.storage_form();
+        let secret = if f.s3 { s3_pw.get() } else { wd_pw.get() };
+        relocated_without_secret(&u.saved.borrow(), &f, &secret)
+    };
+    let relocated_hint =
+        move || tone(RELOCATED_HINT, Role::Warning).visible_when(relocated.clone());
+    // 改了位置相关字段就重算密码框占位（已保存 / 新位置的密码）。
+    let fields = [
+        ui.wd_url,
+        ui.wd_user,
+        ui.s3_endpoint,
+        ui.s3_region,
+        ui.s3_bucket,
+        ui.s3_prefix,
+        ui.s3_access_key_id,
+    ];
+    let (u_hint, backend) = (ui.clone(), ui.backend);
+    let hint_updater = crate::pages::dict::reactive::reactive_effect(
+        move || fields.iter().map(|f| f.version()).sum::<u64>() + backend.version(),
+        move || u_hint.update_secret_hint(),
+    );
     let two = |a: Element, b: Element| {
         Element::row()
             .width_match()
@@ -536,7 +564,12 @@ pub(super) fn storage_fields(ui: &SyncUi) -> Element {
         .spacing(12)
         .child(field(
             "存储类型",
-            Element::segmented(vec!["WebDAV", "S3 兼容存储"], ui.backend),
+            Element::row()
+                .child(Element::segmented(
+                    vec!["WebDAV", "S3 兼容存储"],
+                    ui.backend,
+                ))
+                .child(hint_updater),
         ))
         .child(
             Element::col()
@@ -550,6 +583,7 @@ pub(super) fn storage_fields(ui: &SyncUi) -> Element {
                     field("用户名", inp(ui.wd_user, "")),
                     field("密码", secret(ui.wd_password)),
                 ))
+                .child(relocated_hint())
                 .visible_when(is_wd),
         )
         .child(
@@ -568,6 +602,7 @@ pub(super) fn storage_fields(ui: &SyncUi) -> Element {
                     field("Access Key ID", inp(ui.s3_access_key_id, "")),
                     field("Secret", secret(ui.s3_secret)),
                 ))
+                .child(relocated_hint())
                 .child(two(
                     field("路径前缀（可留空）", inp(ui.s3_prefix, "windinput/")),
                     field(
@@ -596,103 +631,7 @@ pub(super) fn storage_fields(ui: &SyncUi) -> Element {
         )
 }
 
-/// 「更换存储…」：先填存储参数并测试新位置；新位置没有同步库就给「在新位置创建同步库」并显示新密钥，
-/// 已有就粘贴同步密钥加入。
-fn storage_dialog(ui: &SyncUi) -> Element {
-    let stage = ui.storage_stage;
-    let at = move |s: StorageStage| move || stage.get() == s;
-    let form = Element::col()
-        .width_match()
-        .spacing(14)
-        .child(muted(
-            "换到别的存储位置时要重填该位置的密码。保存后会检查新位置：还没有同步库就在那里新建，已有就粘贴它的同步密钥加入。原存储里的数据不会被删除。",
-        ))
-        .child(storage_fields(ui))
-        .visible_when(at(StorageStage::Form));
-    let create = muted(
-        "设置已保存。新位置还没有同步库：创建后本机的数据会上传到这里，并生成新的同步密钥，其他设备要用新密钥加入。",
-    )
-    .visible_when(at(StorageStage::Create));
-    let join = Element::col()
-        .width_match()
-        .spacing(10)
-        .child(muted(
-            "设置已保存。新位置已有同步库：粘贴它的同步密钥加入（可在已加入的设备上「安全」→「同步密钥」→「查看…」）。",
-        ))
-        .child(field("同步密钥", key_input(ui.import_key)))
-        .visible_when(at(StorageStage::Join));
-    let created = Element::col()
-        .width_match()
-        .spacing(10)
-        .child(tone("已在新位置创建同步库。新的同步密钥：", Role::Success))
-        .child(new_key_block(ui))
-        .visible_when(at(StorageStage::Created));
-    let body = Element::col()
-        .width_match()
-        .padding_xy(20, 16)
-        .spacing(14)
-        .child(form)
-        .child(create)
-        .child(join)
-        .child(created)
-        .child({
-            let err = ui.storage_err;
-            Element::label_signal(err)
-                .font_size(12.5)
-                .fg_role(Role::Danger)
-                .width_match()
-                .max_lines(3)
-                .visible_when(move || !err.get().is_empty())
-        });
-    // S3 表单较高：小窗口里正文滚动，标题与按钮不出框。
-    let body = Element::scroll().width_match().max_height(460).child(body);
-    let (busy, ack) = (ui.busy, ui.key_ack);
-    let (u_save, u_create, u_join, u_cancel, u_done) =
-        (ui.clone(), ui.clone(), ui.clone(), ui.clone(), ui.clone());
-    let primary = |text: &str, s: StorageStage, f: Box<dyn Fn()>| {
-        btn(text)
-            .enabled_when(move || !busy.get())
-            .on_click(move |_| f())
-            .visible_when(at(s))
-    };
-    let footer = Element::row()
-        .spacing(8)
-        .child(
-            btn2("取消")
-                .on_click(move |_| u_cancel.close_storage_dialog())
-                .visible_when(move || stage.get() != StorageStage::Created),
-        )
-        .child(primary(
-            "保存",
-            StorageStage::Form,
-            Box::new(move || u_save.save_storage()),
-        ))
-        .child(primary(
-            "在新位置创建同步库",
-            StorageStage::Create,
-            Box::new(move || u_create.create_storage_library()),
-        ))
-        .child(primary(
-            "加入",
-            StorageStage::Join,
-            Box::new(move || u_join.join_storage()),
-        ))
-        .child(
-            btn("完成")
-                .enabled_when(move || ack.get())
-                .on_click(move |_| u_done.close_storage_dialog())
-                .visible_when(at(StorageStage::Created)),
-        );
-    let visible = ui.storage_dialog;
-    let u3 = ui.clone();
-    Element::dialog_closable(
-        visible,
-        dialog_frame_w(560, "更换存储", body, footer),
-        move |_| u3.close_storage_dialog(),
-    )
-}
-
-/// 「查看…」：同步密钥回来前显示「正在读取…」；关框即清掉。
+/// 「查看…」：只有同步密钥，默认遮住，点眼睛显示；同步密钥回来前显示「正在读取…」，关框即清。
 fn key_view_dialog(ui: &SyncUi) -> Element {
     let key = ui.exported_key;
     let body = Element::col()
@@ -702,14 +641,32 @@ fn key_view_dialog(ui: &SyncUi) -> Element {
         .child(muted(
             "其他设备加入同步时粘贴这串同步密钥。它能解开全部同步数据。",
         ))
-        .child(muted("正在读取…").visible_when(move || key.get().is_empty()))
-        .child(key_box(key).visible_when(move || !key.get().is_empty()))
+        .child(
+            Element::row()
+                .width_match()
+                .cross(Align::Center)
+                .spacing(10)
+                .child(
+                    Element::text_input(key, "正在读取…")
+                        .password()
+                        .reveal_toggle()
+                        .read_only()
+                        .font_family("Consolas")
+                        .weight(1.0),
+                )
+                .child(
+                    btn2("复制")
+                        .enabled_when(move || !key.get().is_empty())
+                        .on_click(move |ctx| {
+                            ctx.clipboard_set(&key.get());
+                            ctx.toast_ok("已复制同步密钥，粘贴后请清空剪贴板");
+                        }),
+                ),
+        )
         .child(tone(
             "请离线保存（如密码管理器），不要发到聊天或网盘。任何拿到它的人都能读取你的同步数据。",
             Role::Warning,
-        ))
-        .child(Element::divider())
-        .child(link_export_block(ui));
+        ));
     let (u, u2) = (ui.clone(), ui.clone());
     Element::dialog_closable(
         ui.export_dialog,
@@ -722,48 +679,95 @@ fn key_view_dialog(ui: &SyncUi) -> Element {
     )
 }
 
-/// 「复制配置文本」：另一台设备在向导里粘贴即可设好存储与同步密钥。口令可留空。
-fn link_export_block(ui: &SyncUi) -> Element {
+/// 「导出配置文本…」：填口令（可留空）后复制；另一台设备在「从配置文本导入…」里粘贴即可加入。
+fn link_export_dialog(ui: &SyncUi) -> Element {
     let (u, busy) = (ui.clone(), ui.busy);
-    Element::col()
+    let err = ui.export_err;
+    let body = Element::col()
         .width_match()
-        .spacing(8)
-        .child(
-            Element::label("配置文本")
-                .font_size(13.0)
-                .font_weight(600)
-                .fg_role(Role::Text),
-        )
+        .padding_xy(18, 14)
+        .spacing(10)
         .child(muted(
-            "含存储设置与同步密钥。其他设备在同步向导里选「从配置文本导入」，粘贴即可加入。",
+            "配置文本含存储设置与同步密钥。在其他设备的同步页点「从配置文本导入…」，粘贴即可加入。",
+        ))
+        .child(field(
+            "导入口令",
+            Element::text_input(ui.export_pass, "至少 8 位，留空则不加密")
+                .password()
+                .reveal_toggle()
+                .width_match(),
         ))
         .child(
-            Element::row()
-                .width_match()
-                .cross(Align::Center)
-                .spacing(10)
-                .child(
-                    Element::text_input(ui.export_pass, "导入口令（至少 8 位，留空则不加密）")
-                        .password()
-                        .reveal_toggle()
-                        .weight(1.0),
-                )
-                .child(
-                    btn2("复制配置文本")
-                        .enabled_when(move || !busy.get())
-                        .on_click(move |_| u.export_link()),
-                ),
-        )
-        .child({
-            let err = ui.export_err;
             Element::label_signal(err)
                 .font_size(12.5)
                 .fg_role(Role::Danger)
                 .width_match()
                 .max_lines(2)
-                .visible_when(move || !err.get().is_empty())
-        })
-        .child(tone(LINK_WARN, Role::Warning))
+                .visible_when(move || !err.get().is_empty()),
+        )
+        .child(tone(LINK_WARN, Role::Warning));
+    let (u_close, u_close2) = (ui.clone(), ui.clone());
+    let footer = Element::row()
+        .spacing(8)
+        .child(btn2("关闭").on_click(move |_| u_close.close_link_export()))
+        .child(
+            btn("复制配置文本")
+                .enabled_when(move || !busy.get())
+                .on_click(move |_| u.export_link()),
+        );
+    Element::dialog_closable(
+        ui.link_export_dialog,
+        dialog_frame("导出配置文本", body, footer),
+        move |_| u_close2.close_link_export(),
+    )
+}
+
+/// 「清除同步配置…」：说明清掉什么、不动什么，确认后发 `clear_config`。
+fn clear_dialog(ui: &SyncUi) -> Element {
+    let body = Element::col()
+        .width_match()
+        .padding_xy(18, 14)
+        .spacing(10)
+        .child(tone(CLEAR_WHAT, Role::Danger))
+        .child(muted(CLEAR_KEEP))
+        .child({
+            let (unknown, refreshed) = (ui.clear_unknown, ui.clear_refreshed);
+            let u_refresh = ui.clone();
+            Element::col()
+                .width_match()
+                .spacing(8)
+                .child(tone(CLEAR_UNKNOWN_TEXT, Role::Warning))
+                .child(
+                    tone(CLEAR_PENDING_TEXT, Role::Warning).visible_when(move || refreshed.get()),
+                )
+                .child(
+                    Element::row().child(
+                        btn2("刷新状态").on_click(move |_| u_refresh.refresh_clear_status()),
+                    ),
+                )
+                .visible_when(move || unknown.get())
+        });
+    let (unknown, refreshed) = (ui.clear_unknown, ui.clear_refreshed);
+    let (u, u_cancel, u_x, busy) = (ui.clone(), ui.clone(), ui.clone(), ui.busy);
+    let footer = Element::row()
+        .spacing(8)
+        .child(
+            btn2("取消")
+                .enabled_when(move || !busy.get())
+                .on_click(move |_| u_cancel.close_clear_dialog()),
+        )
+        .child(
+            Element::button("清除")
+                .small()
+                .danger()
+                .enabled_when(move || !busy.get() && (!unknown.get() || refreshed.get()))
+                .on_click(move |_| u.confirm_clear()),
+        );
+    Element::dialog_closable(
+        ui.clear_dialog,
+        dialog_frame("清除同步配置", body, footer),
+        move |_| u_x.close_clear_dialog(),
+    )
 }
 
 /// 冲突副本列表（同步进程给的路径，新到旧）。
