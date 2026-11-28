@@ -959,8 +959,10 @@ fn unknown_storage_is_read_only_until_reconfigured() {
     );
     ui.open_wizard();
     assert_eq!(ui.backend.get(), 0);
-    assert_eq!(ui.storage_form().kind, StorageKind::Webdav);
+    assert_eq!(ui.storage_form().kind, StorageKind::Official);
     ui.backend.set(1);
+    assert_eq!(ui.storage_form().kind, StorageKind::Webdav);
+    ui.backend.set(2);
     assert_eq!(ui.storage_form().kind, StorageKind::S3);
 }
 

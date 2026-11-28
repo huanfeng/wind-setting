@@ -6,7 +6,7 @@ use std::rc::Rc;
 use serde_json::{Value, json};
 use wind_sync_ipc::{
     CLEAR_BUSY, CLEAR_UNKNOWN, LINK_ERR_BAD_PASSPHRASE, LINK_ERR_BROKEN, LINK_ERR_NEED_PASSPHRASE,
-    LINK_ERR_TOO_NEW, LINK_IMPORT_ADOPT_FAILED, LINK_IMPORT_BUSY, LINK_IMPORT_UNKNOWN,
+    LINK_ERR_TOO_NEW, LINK_IMPORT_ADOPT_FAILED, LINK_IMPORT_BUSY, LINK_IMPORT_UNKNOWN, RELOGIN,
 };
 
 // ───────────────────────────── 纯逻辑（可测） ─────────────────────────────
@@ -43,6 +43,10 @@ pub(crate) struct StatusView {
     /// 冲突副本路径（相对用户目录，新到旧，core 最多给 50 条）；旧版 core 没有这个字段。
     pub conflict_paths: Vec<String>,
     pub has_secret: bool,
+    /// 官方同步的账号与用量；还没取到（重启后首轮之前）或不是官方同步时为空。
+    pub official: Option<OfficialView>,
+    /// 进行中或刚结束的登录。
+    pub login: Option<LoginView>,
     /// 本机已加入同步库（持有同步密钥）。
     pub joined: bool,
     /// 本机设备号。
@@ -243,6 +247,113 @@ pub(crate) fn usage_rows(u: &UsageView, roster: &[DeviceView]) -> Vec<(String, S
     rows
 }
 
+/// 官方同步的账号状态；时间为 Unix 秒。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct OfficialView {
+    pub account: String,
+    pub used: u64,
+    pub quota: u64,
+    /// `active` / `read_only` / `purged` / `none`。
+    pub state: String,
+    pub expires_at: Option<i64>,
+    pub purge_at: Option<i64>,
+    pub manage_url: String,
+}
+
+impl OfficialView {
+    fn parse(v: &Value) -> Option<Self> {
+        v.is_object().then(|| {
+            let s = |k: &str| {
+                v.get(k)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            let n = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
+            OfficialView {
+                account: s("account"),
+                used: n("used"),
+                quota: n("quota"),
+                state: s("state"),
+                expires_at: v.get("expires_at").and_then(Value::as_i64),
+                purge_at: v.get("purge_at").and_then(Value::as_i64),
+                manage_url: s("manage_url"),
+            }
+        })
+    }
+}
+
+/// 进行中或刚结束的登录。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct LoginView {
+    /// `waiting` / `ok` / `error`。
+    pub state: String,
+    /// `browser` / `device` / `app`。
+    pub method: String,
+    pub url: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub account_id: String,
+    pub account: String,
+    pub error: String,
+}
+
+impl LoginView {
+    fn parse(v: &Value) -> Option<Self> {
+        v.is_object().then(|| {
+            let s = |k: &str| {
+                v.get(k)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            LoginView {
+                state: s("state"),
+                method: s("method"),
+                url: s("url"),
+                user_code: s("user_code"),
+                verification_uri: s("verification_uri"),
+                account_id: s("account_id"),
+                account: s("account"),
+                error: s("error"),
+            }
+        })
+    }
+}
+
+/// 官方同步「已用空间」行的值：`已用 / 总量`。
+pub(crate) fn official_usage_line(o: &OfficialView) -> String {
+    format!("{} / {}", usage_size(o.used), usage_size(o.quota))
+}
+
+/// 官方同步「已用空间」行的说明：按账号状态给出到期、已满或只读提示；日期按本地时区。
+pub(crate) fn official_usage_desc(o: &OfficialView, _today: chrono::NaiveDate) -> String {
+    let date = |ts: Option<i64>| {
+        ts.and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+            .map(|t| {
+                t.with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d")
+                    .to_string()
+            })
+    };
+    match o.state.as_str() {
+        "none" => "尚未开通官方同步，请到账号中心查看".to_string(),
+        "read_only" => match date(o.purge_at) {
+            Some(d) => format!("官方同步已到期，云端数据只读，{d} 删除"),
+            None => "官方同步已到期，云端数据只读".to_string(),
+        },
+        "active" if o.quota > 0 && o.used >= o.quota => "云端空间已满，新改动暂不上传".to_string(),
+        "active" => date(o.expires_at).map_or_else(String::new, |d| format!("到期日 {d}")),
+        _ => String::new(),
+    }
+}
+
+/// 官方同步需要（重新）登录：从没登录过（没有令牌），或同步进程报令牌失效。
+pub(crate) fn needs_login(saved: &Form, st: &StatusView) -> bool {
+    saved.kind == StorageKind::Official
+        && (!st.has_secret || st.last_error.as_deref() == Some(RELOGIN))
+}
+
 impl StatusView {
     /// 已装且已加入远端：显示全部卡片，否则只有向导卡。
     /// 总开关关掉（`enabled` 为假）仍算已配置，配置都保留。
@@ -302,6 +413,8 @@ impl StatusView {
                 })
                 .unwrap_or_default(),
             has_secret: b("has_secret"),
+            official: v.get("official").and_then(OfficialView::parse),
+            login: v.get("login").and_then(LoginView::parse),
             joined: b("joined"),
             device: s("device"),
             device_name: s("device_name"),
@@ -446,6 +559,7 @@ fn backend_fingerprint(f: &Form) -> String {
             f.s3_access_key_id.trim()
         ),
         StorageKind::Webdav => format!("webdav\n{}\n{}", url(&f.wd_url), f.wd_user.trim()),
+        StorageKind::Official => format!("official\n{}", f.official_account_id.trim()),
         StorageKind::Unknown => "unknown".to_string(),
     }
 }
@@ -565,6 +679,7 @@ fn storage_location(f: &Form) -> String {
         StorageKind::Webdav => {
             format!("WebDAV · {} · 用户 {}", f.wd_url.trim(), f.wd_user.trim())
         }
+        StorageKind::Official => format!("官方同步 · {}", f.official_account.trim()),
         StorageKind::Unknown => STORAGE_UNKNOWN.to_string(),
     }
 }
@@ -577,6 +692,7 @@ pub(crate) fn storage_brief(f: &Form) -> String {
     match f.kind {
         StorageKind::S3 => format!("S3 · {} · {}", url_host(&f.s3_endpoint), f.s3_bucket.trim()),
         StorageKind::Webdav => format!("WebDAV · {}", url_host(&f.wd_url)),
+        StorageKind::Official => format!("官方同步 · {}", f.official_account.trim()),
         StorageKind::Unknown => STORAGE_UNKNOWN.to_string(),
     }
 }
@@ -699,6 +815,11 @@ pub(crate) fn link_preview_rows(v: &Value) -> Vec<(String, String)> {
     let row = |k: &str, v: &str| (k.to_string(), v.to_string());
     let mut rows = if f.kind == StorageKind::Unknown {
         vec![row("存储类型", STORAGE_UNKNOWN)]
+    } else if f.kind == StorageKind::Official {
+        vec![
+            row("存储类型", "官方同步"),
+            row("账号", &f.official_account),
+        ]
     } else if f.kind == StorageKind::S3 {
         let mut bucket = f.s3_bucket.clone();
         if !f.s3_prefix.is_empty() {
@@ -965,11 +1086,18 @@ impl MassDeleteGuard {
 pub(crate) enum StorageKind {
     Webdav,
     S3,
+    /// 官方同步：用清风账号登录，令牌放在机密里，这里只有账号。
+    Official,
     Unknown,
 }
 
 /// 向导里可选的存储类型（单选列表的顺序）：`(类型, 名称, 说明)`。
-pub(crate) const STORAGE_CHOICES: [(StorageKind, &str, &str); 2] = [
+pub(crate) const STORAGE_CHOICES: [(StorageKind, &str, &str); 3] = [
+    (
+        StorageKind::Official,
+        "官方同步",
+        "用清风账号登录，空间由清风托管",
+    ),
     (
         StorageKind::Webdav,
         "WebDAV",
@@ -1012,6 +1140,9 @@ pub(crate) struct Form {
     pub s3_prefix: String,
     pub s3_access_key_id: String,
     pub s3_path_style: bool,
+    /// 官方同步的账号号与打码邮箱（登录后由同步进程写入，设置页不编辑）。
+    pub official_account_id: String,
+    pub official_account: String,
     /// 不校验存储服务的 HTTPS 证书（自签名证书的自建服务）。不算换位置，不要求重填密码。
     pub skip_cert_verify: bool,
     pub interval_min: u32,
@@ -1068,6 +1199,8 @@ impl Default for Form {
             s3_prefix: String::new(),
             s3_access_key_id: String::new(),
             s3_path_style: false,
+            official_account_id: String::new(),
+            official_account: String::new(),
             skip_cert_verify: false,
             interval_min: 15,
             device_name: String::new(),
@@ -1122,6 +1255,11 @@ impl Form {
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
                 }
+                Some("official") => {
+                    f.kind = StorageKind::Official;
+                    f.official_account_id = str_of(b, "account_id");
+                    f.official_account = str_of(b, "account");
+                }
                 // 更新版本的存储类型（核心回 `unknown`）：只读，参数不在本版本手里
                 Some(_) => f.kind = StorageKind::Unknown,
             }
@@ -1136,6 +1274,7 @@ impl Form {
                 .iter()
                 .all(|s| s.trim().is_empty()),
             StorageKind::Webdav => self.wd_url.trim().is_empty() && self.wd_user.trim().is_empty(),
+            StorageKind::Official => self.official_account_id.trim().is_empty(),
             StorageKind::Unknown => false,
         }
     }
@@ -1162,6 +1301,11 @@ impl Form {
             out["backend"] = match self.kind {
                 // 原样交回让核心拒绝（只读态本不该走到这里）
                 StorageKind::Unknown => json!({ "type": "unknown" }),
+                StorageKind::Official => json!({
+                    "type": "official",
+                    "account_id": self.official_account_id.trim(),
+                    "account": self.official_account.trim(),
+                }),
                 StorageKind::S3 => json!({
                     "type": "s3",
                     "endpoint": self.s3_endpoint.trim(),
@@ -1505,7 +1649,8 @@ pub(crate) fn secret_commands(
     let value = match kind {
         StorageKind::Webdav => webdav_password,
         StorageKind::S3 => s3_secret,
-        StorageKind::Unknown => "",
+        // 官方同步的令牌由登录流程直接写入，不经表单
+        StorageKind::Official | StorageKind::Unknown => "",
     };
     if value.is_empty() {
         Vec::new()

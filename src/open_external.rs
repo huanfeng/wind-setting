@@ -26,6 +26,89 @@ pub fn open_with_default_app(path: &Path) -> Result<(), String> {
     }
 }
 
+/// 用系统默认浏览器打开网址。只放行 `https://` 与本机回环的 `http://`（`127.0.0.1` / `localhost`），
+/// 其余（`file:`、`javascript:`、明文外网等）先拒绝再谈打开，不起进程。
+pub fn open_url(url: &str) -> Result<(), String> {
+    if !url_allowed(url) {
+        return Err("不支持打开这个网址".to_string());
+    }
+    #[cfg(windows)]
+    {
+        win::shell_open(Path::new(url))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        spawn("open", Path::new(url))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        spawn("xdg-open", Path::new(url))
+    }
+}
+
+fn url_allowed(url: &str) -> bool {
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    if url
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+    {
+        return url.len() > 8;
+    }
+    let Some(rest) = url
+        .get(..7)
+        .filter(|p| p.eq_ignore_ascii_case("http://"))
+        .map(|_| &url[7..])
+    else {
+        return false;
+    };
+    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let auth = &rest[..host_end];
+    let host = auth.split_once(':').map_or(auth, |(h, port)| {
+        if port.chars().all(|c| c.is_ascii_digit()) {
+            h
+        } else {
+            ""
+        }
+    });
+    host.eq_ignore_ascii_case("127.0.0.1") || host.eq_ignore_ascii_case("localhost")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_url_rejects_other_schemes() {
+        for u in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "http://example.com",
+            "http://127.0.0.1.evil.com/",
+            "http://user@127.0.0.1@evil.com/",
+            "ftp://x",
+            "https://",
+            "https://a b",
+            "",
+        ] {
+            assert!(open_url(u).is_err(), "{u}");
+        }
+    }
+
+    #[test]
+    fn url_allowed_accepts_https_and_loopback() {
+        for u in [
+            "https://windinput.com/a?b=1",
+            "HTTPS://windinput.com",
+            "http://127.0.0.1:8080/callback",
+            "http://localhost/x",
+        ] {
+            assert!(url_allowed(u), "{u}");
+        }
+    }
+}
+
 #[cfg(not(windows))]
 fn spawn(cmd: &str, path: &Path) -> Result<(), String> {
     std::process::Command::new(cmd)
