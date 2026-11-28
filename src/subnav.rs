@@ -89,6 +89,8 @@ struct Inner {
     request: Cell<Option<usize>>,
     /// 点击跳转钉住的高亮：`(分块序号, 落定后的 scroll_y)`。见 [`SubNav::resolve`]。
     pinned: Cell<Option<(usize, i32)>>,
+    /// 只剩一块时也显示导航（见 [`SubNav::keep_single`]）。
+    keep_single: Cell<bool>,
 }
 
 /// 一页的二级导航句柄。克隆很轻（一个 `Rc`）。
@@ -105,6 +107,7 @@ impl SubNav {
             active: signal(0usize),
             request: Cell::new(None),
             pinned: Cell::new(None),
+            keep_single: Cell::new(false),
         }))
     }
 
@@ -201,6 +204,18 @@ impl SubNav {
             .iter()
             .filter(|it| (it.visible)())
             .count()
+    }
+
+    /// 只剩一块时也保留导航栏：同步页未配置时只有向导卡，导航照常列出它，
+    /// 免得配置前后整栏忽隐忽现。
+    pub fn keep_single(&self) {
+        self.0.keep_single.set(true);
+    }
+
+    /// 导航栏此刻值不值得显示：可见分块至少两个（[`keep_single`](Self::keep_single) 时一个）。
+    pub fn worth_showing(&self) -> bool {
+        let min = if self.0.keep_single.get() { 1 } else { 2 };
+        self.section_count() >= min
     }
 
     pub fn active(&self) -> Signal<usize> {
@@ -664,5 +679,19 @@ mod tests {
         for (i, it) in items.iter().enumerate() {
             assert_eq!(it.section, i);
         }
+    }
+
+    /// 一块时默认收起导航，`keep_single` 的页照列；一块都没有时都不显示。
+    #[test]
+    fn single_section_shown_only_when_kept() {
+        let nav = SubNav::new(0);
+        assert!(!nav.worth_showing());
+        let _ = nav.wrap("a", 0, Element::leaf());
+        assert!(!nav.worth_showing());
+        nav.keep_single();
+        assert!(nav.worth_showing());
+        let empty = SubNav::new(1);
+        empty.keep_single();
+        assert!(!empty.worth_showing());
     }
 }
