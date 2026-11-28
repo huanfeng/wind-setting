@@ -10,6 +10,8 @@
 //!   只解析、给用户核对存储位置，确认后 `import_link` 由 core 一次做完存设置、存密码、测连接、核对密钥，
 //!   成功后到本机身份或完成页。导入最长等约 3 分钟，超时报「结果未知」时不当失败，提示刷新状态。
 //! - 「重新配置…」同「开始配置…」，只是表单预填当前存储；换存储也走这里。
+//! - 官方同步：第 2 步换成登录（[`WizStep::Login`]）。登录等待期间不发设置（core 会放掉登录保活），
+//!   状态里的 `login` 变成 ok 后才存设置、测连接，之后同测试连接通过；导入官方账号的配置文本也先登录再导入。
 //! - 第 3 步：生成同步密钥即建库，core 自动确认身份；显示密钥、勾选「我已保存同步密钥」后直接完成。
 //!   粘贴同步密钥加入之后必须确认身份，core 在那之前不同步。
 //!
@@ -24,6 +26,11 @@ use super::*;
 const DIALOG_W: i32 = 600;
 const DIALOG_H: i32 = 560;
 
+/// 登录步：浏览器方式等授权时的提示。
+pub(crate) const LOGIN_BROWSER_HINT: &str = "已在浏览器打开授权页，完成后回到这里";
+/// 登录步：验证码方式的提示。
+pub(crate) const LOGIN_DEVICE_HINT: &str = "在任意设备的浏览器打开下面的网址，输入这个验证码：";
+
 // ───────────────────────────── 纯逻辑 ─────────────────────────────
 
 /// 向导所在的步骤。
@@ -31,6 +38,8 @@ const DIALOG_H: i32 = 560;
 pub(crate) enum WizStep {
     Storage,
     Test,
+    /// 官方同步代替测试连接：登录清风账号，成功后存设置、测连接。
+    Login,
     Key,
     Identity,
     Done,
@@ -41,7 +50,7 @@ impl WizStep {
     pub fn number(self) -> Option<usize> {
         match self {
             WizStep::Storage => Some(1),
-            WizStep::Test => Some(2),
+            WizStep::Test | WizStep::Login => Some(2),
             WizStep::Key => Some(3),
             WizStep::Identity => Some(4),
             WizStep::Done => None,
@@ -70,6 +79,10 @@ pub enum WizOp {
     InspectLink,
     /// 导入流程：确认后导入配置文本。
     ImportLink,
+    /// 官方同步：开始登录（浏览器或验证码）。
+    LoginStart,
+    /// 官方同步登录成功：存设置（切到该账号）、测连接、读状态。
+    Bind,
 }
 
 impl WizOp {
@@ -83,7 +96,8 @@ impl WizOp {
 }
 
 /// 当前步骤成功后去哪一步。`joined` 是测试连接时本机已加入（重新开启同步）；`mode` 是第 3 步的
-/// 做法：生成同步密钥为 `"init"`，粘贴加入为 `"import"`；`needs_identity` 取自随后的状态。
+/// 做法：生成同步密钥为 `"init"`，粘贴加入为 `"import"`；第 1 步选了官方同步为 `"official"`；
+/// `needs_identity` 取自随后的状态。
 pub(crate) fn next_step(step: WizStep, joined: bool, mode: &str, needs_identity: bool) -> WizStep {
     let identity_or_done = |needs: bool| {
         if needs {
@@ -93,9 +107,10 @@ pub(crate) fn next_step(step: WizStep, joined: bool, mode: &str, needs_identity:
         }
     };
     match step {
+        WizStep::Storage if mode == "official" => WizStep::Login,
         WizStep::Storage => WizStep::Test,
-        WizStep::Test if joined => identity_or_done(needs_identity),
-        WizStep::Test => WizStep::Key,
+        WizStep::Test | WizStep::Login if joined => identity_or_done(needs_identity),
+        WizStep::Test | WizStep::Login => WizStep::Key,
         WizStep::Key if mode == "init" => WizStep::Done,
         WizStep::Key => WizStep::Identity,
         WizStep::Identity | WizStep::Done => WizStep::Done,
@@ -105,7 +120,7 @@ pub(crate) fn next_step(step: WizStep, joined: bool, mode: &str, needs_identity:
 /// 「上一步」的去处：同步密钥生效之后就回不去了。
 pub(crate) fn back_step(step: WizStep) -> Option<WizStep> {
     match step {
-        WizStep::Test | WizStep::Key => Some(WizStep::Storage),
+        WizStep::Test | WizStep::Login | WizStep::Key => Some(WizStep::Storage),
         _ => None,
     }
 }
@@ -116,7 +131,9 @@ pub(crate) fn done_text(from: WizStep, mode: &str) -> &'static str {
         (WizStep::Key, "init") => {
             "同步已开启。本机是第一台设备，其他设备加入时粘贴刚才的同步密钥即可。"
         }
-        (WizStep::Test, _) => "本机此前已加入，同步已重新开启。",
+        (WizStep::Login, "relogin_off") => "已重新登录。同步仍处于关闭状态，需要时在状态卡打开。",
+        (WizStep::Login, "relogin") => "已重新登录，同步会继续。",
+        (WizStep::Test | WizStep::Login, _) => "本机此前已加入，同步已重新开启。",
         (WizStep::Identity, _) => "已确认本机身份，同步会在后台开始。",
         _ => "已加入同步库，同步会在后台开始。",
     }
@@ -124,12 +141,16 @@ pub(crate) fn done_text(from: WizStep, mode: &str) -> &'static str {
 
 /// 第 1 步的校验：要有存储地址；换了存储位置（core 会清掉旧密码）、或此前没有存储参数又没存过机密时要填密码。
 /// 已有存储参数时可留空：core 有已存密码就继续，没有则测试连接报「尚未保存存储凭据」。
+/// 官方同步没有地址与密码，登录代替。
 pub(crate) fn check_wizard_storage(
     saved: &Form,
     new: &Form,
     has_secret: bool,
     secret: &str,
 ) -> Result<(), &'static str> {
+    if new.kind == StorageKind::Official {
+        return Ok(());
+    }
     if new.backend_blank() {
         return Err("请填写存储地址");
     }
@@ -156,6 +177,89 @@ pub(crate) fn wizard_test_steps(form: &Form, secrets: Vec<Value>) -> Vec<Step> {
     let mut steps = save_steps(on.to_settings(), cmds);
     steps.push(("sync.status", json!({})));
     steps
+}
+
+/// 官方同步登录：`method` 为 `browser` / `device`；`expect` 是要求登录的账号（重新登录、导入配置文本）。
+pub(crate) fn official_login_steps(method: &str, expect: Option<&str>) -> Vec<Step> {
+    let mut args = json!({ "method": method });
+    if let Some(a) = expect.filter(|a| !a.is_empty()) {
+        args["expect_account"] = json!(a);
+    }
+    vec![("sync.command", json!({ "op": "login_start", "args": args }))]
+}
+
+/// 登录成功后：存设置（启用、切到这个账号，同步进程这时才把令牌写进机密）→ 测试连接 → 读状态。
+pub(crate) fn official_bind_steps(form: &Form, account_id: &str, account: &str) -> Vec<Step> {
+    let on = Form {
+        enabled: true,
+        kind: StorageKind::Official,
+        official_account_id: account_id.to_string(),
+        official_account: account.to_string(),
+        skip_cert_verify: false,
+        ..form.clone()
+    };
+    let mut steps = save_steps(on.to_settings(), vec![("test_connection", json!({}))]);
+    steps.push(("sync.status", json!({})));
+    steps
+}
+
+/// 重新登录而总开关是关的：只把新账号写回设置（开关原样），不测连接，同步保持关闭。
+pub(crate) fn official_relogin_off_steps(
+    saved: &Form,
+    account_id: &str,
+    account: &str,
+) -> Vec<Step> {
+    let f = Form {
+        kind: StorageKind::Official,
+        official_account_id: account_id.to_string(),
+        official_account: account.to_string(),
+        skip_cert_verify: false,
+        ..saved.clone()
+    };
+    vec![("sync.setSettings", json!({ "settings": f.to_settings() }))]
+}
+
+/// 重新配置时登录到了另一个账号：同步进程只认已保存的账号，要换账号得先清除配置。导入配置文本时不加。
+pub(crate) fn login_error_hint(saved: &Form, err: &str, link_mode: bool) -> &'static str {
+    if !link_mode
+        && saved.kind == StorageKind::Official
+        && err.trim() == wind_sync_ipc::LINK_ERR_OTHER_ACCOUNT
+    {
+        SWITCH_ACCOUNT_HINT
+    } else {
+        ""
+    }
+}
+
+pub(crate) const SWITCH_ACCOUNT_HINT: &str = "要换用其他账号，请先在同步页清除同步配置";
+
+/// 已存官方账号时导入另一个官方账号的配置文本：同步进程只认已保存的账号，登录前就拦下。
+pub(crate) fn link_switches_account(saved: &Form, target: &Form) -> bool {
+    let id = |f: &Form| f.official_account_id.trim().to_string();
+    saved.kind == StorageKind::Official
+        && target.kind == StorageKind::Official
+        && !id(saved).is_empty()
+        && id(saved) != id(target)
+}
+
+/// 登录状态的截止时间已过却仍在等：同步进程那边没收尾，界面按超时处理。
+pub(crate) fn login_expired(l: &LoginView, now: i64) -> bool {
+    l.state == "waiting" && l.expires_at > 0 && now >= l.expires_at
+}
+
+pub(crate) const LOGIN_TIMED_OUT: &str = "登录已超时，请重试";
+
+/// 官方同步登录在向导里的进度。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LoginPhase {
+    Idle,
+    /// `login_start` 已发、回执未到：这时的状态可能还是上一次登录的，不看。
+    Starting,
+    /// 等用户在浏览器里授权；状态里的 `login` 变成 ok / error 再往下走。
+    Waiting,
+    /// 登录成功，正在存设置并测试连接（或导入配置文本）。
+    Binding,
+    Failed,
 }
 
 /// 第 3 步：远端为空时生成同步密钥（不看输入框），已有时粘贴同步密钥加入；之后读一次状态。
@@ -298,8 +402,18 @@ fn run_all(steps: Vec<Step>) -> Result<Vec<Value>, (usize, String)> {
     steps
         .into_iter()
         .enumerate()
-        .map(|(i, (method, params))| rpc::call_core(method, &params).map_err(|e| (i, e)))
+        .map(|(i, (method, params))| {
+            #[cfg(test)]
+            SENT.with(|s| s.borrow_mut().push((method, params.clone())));
+            rpc::call_core(method, &params).map_err(|e| (i, e))
+        })
         .collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// 测试用：本线程经 [`run_all`] 发出的每一步。
+    pub(super) static SENT: std::cell::RefCell<Vec<Step>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 // ───────────────────────────── 界面状态 ─────────────────────────────
@@ -332,6 +446,7 @@ impl SyncUi {
         self.clear_link();
         self.link_mode.set(link);
         self.reset_identity();
+        self.reset_login();
         self.wizard.set(true);
         self.update_secret_hint();
     }
@@ -381,6 +496,7 @@ impl SyncUi {
     /// 回到粘贴框，粘贴的内容留着。
     fn link_back(&self) {
         self.link_rows.set(Vec::new());
+        self.link_official.set(false);
         self.link_reject.set(String::new());
         self.link_ack.set(false);
         self.link_unknown.set(false);
@@ -416,6 +532,15 @@ impl SyncUi {
             self.wiz_err.set(format!("请先勾选「{LINK_REPLACE_ACK}」"));
             return;
         }
+        // 官方账号的配置文本：先登录这个账号，成功后再导入（见 [`Self::bind_login`]）。
+        if self.link_official.get() {
+            self.start_link_login();
+            return;
+        }
+        self.send_import_link();
+    }
+
+    fn send_import_link(&self) {
         match import_link_steps(
             &self.link_text.get(),
             &self.link_pass.get(),
@@ -437,6 +562,7 @@ impl SyncUi {
         if self.key_unacked() || self.link_importing.get() {
             return;
         }
+        self.cancel_login();
         self.wizard.set(false);
         self.clear_secrets();
         self.clear_new_key();
@@ -495,6 +621,15 @@ impl SyncUi {
                     self.wiz_err.set(e.to_string());
                     return;
                 }
+                // 官方同步：先登录，成功后才存设置（等待期间发设置会让 core 放掉登录保活）。
+                if new.kind == StorageKind::Official {
+                    *self.wiz_sent.borrow_mut() = Some((new, None));
+                    self.clear_secrets();
+                    let next = next_step(WizStep::Storage, false, "official", false);
+                    self.go(next, WizStep::Storage, "");
+                    self.start_login("browser");
+                    return;
+                }
                 let secrets = secret_commands(new.kind, &wd, &s3);
                 // wizard_test_steps 里 set_secret 紧跟在 setSettings 之后。
                 let secret_step = (!secrets.is_empty()).then_some(1);
@@ -515,7 +650,8 @@ impl SyncUi {
                 );
                 self.go(next, WizStep::Test, "");
             }
-            WizStep::Test => {}
+            // 登录成功后自动往下走，没有手动的下一步。
+            WizStep::Test | WizStep::Login => {}
             // 已生成同步密钥：勾了「我已保存」才完成。
             WizStep::Key if !self.new_key.get().is_empty() => {
                 if self.key_ack.get() {
@@ -559,6 +695,10 @@ impl SyncUi {
             return;
         }
         if let Some(b) = back_step(self.wiz_step.get()) {
+            if self.wiz_step.get() == WizStep::Login {
+                self.cancel_login();
+                *self.login_expect.borrow_mut() = None;
+            }
             self.import_key.set(String::new());
             self.go(b, self.wiz_step.get(), "");
         }
@@ -635,6 +775,9 @@ impl SyncUi {
                 Ok(rs) => self.wizard_ok(op, &rs),
                 Err((at, e)) => self.wizard_failed(op, at, &e),
             }
+        } else if op == WizOp::LoginStart && result.is_ok() {
+            // 框已关才开始的登录：收回，免得同步进程白等。
+            self.send_login_cancel();
         }
         if self.interval_pending.get() {
             self.save_interval();
@@ -653,6 +796,8 @@ impl SyncUi {
             WizOp::Devices => "读取设备列表",
             WizOp::Confirm => "确认身份",
             WizOp::InspectLink | WizOp::ImportLink => "导入配置文本",
+            WizOp::LoginStart => "登录",
+            WizOp::Bind => "测试连接",
         };
         let text = if matches!(op, WizOp::InspectLink | WizOp::ImportLink) {
             link_error_text(e)
@@ -704,6 +849,12 @@ impl SyncUi {
             | WizOp::ImportLink
             | WizOp::Recover => self.wiz_err.set(text),
             WizOp::Devices | WizOp::Confirm => self.id_err.set(text),
+            // 已取消（上一步）后才回来的失败不再显示。
+            WizOp::LoginStart if self.login_phase.get() != LoginPhase::Starting => {}
+            WizOp::LoginStart | WizOp::Bind => {
+                self.login_err.set(text);
+                self.settle_login(LoginPhase::Failed);
+            }
         }
     }
 
@@ -775,9 +926,26 @@ impl SyncUi {
             }
             // 解析失败走正常回执：要口令（或口令不对）就露出口令框，其余就地报错。
             WizOp::InspectLink => match parse_inspect(rs.first().unwrap_or(&Value::Null)) {
+                LinkInspect::Preview(rows)
+                    if link_switches_account(
+                        &self.saved.borrow(),
+                        &link_target(rs.first().unwrap_or(&Value::Null)),
+                    ) =>
+                {
+                    *self.link_target.borrow_mut() = None;
+                    self.link_official.set(false);
+                    self.wiz_err.set(String::new());
+                    self.link_ack.set(false);
+                    self.link_reject.set(format!(
+                        "{}。{SWITCH_ACCOUNT_HINT}",
+                        wind_sync_ipc::LINK_ERR_OTHER_ACCOUNT
+                    ));
+                    self.link_rows.set(rows);
+                }
                 LinkInspect::Preview(rows) => {
-                    *self.link_target.borrow_mut() =
-                        Some(link_target(rs.first().unwrap_or(&Value::Null)));
+                    let target = link_target(rs.first().unwrap_or(&Value::Null));
+                    self.link_official.set(target.kind == StorageKind::Official);
+                    *self.link_target.borrow_mut() = Some(target);
                     self.wiz_err.set(String::new());
                     self.link_ack.set(false);
                     self.link_unknown.set(false);
@@ -791,6 +959,7 @@ impl SyncUi {
                 // 存储设置过不了校验（如公网明文 http）：列出来并说明原因，不给导入。
                 LinkInspect::Rejected(rows, why) => {
                     *self.link_target.borrow_mut() = None;
+                    self.link_official.set(false);
                     self.wiz_err.set(String::new());
                     self.link_ack.set(false);
                     self.link_reject.set(why);
@@ -830,7 +999,259 @@ impl SyncUi {
                     self.go(WizStep::Done, WizStep::Identity, "");
                 }
             }
+            WizOp::LoginStart => self.login_started(rs.first().unwrap_or(&Value::Null)),
+            // 同测试连接通过：远端有库去粘贴密钥，没有就生成；已加入的直接到身份或完成。
+            // 重新登录且总开关关着：只写回了设置，直接完成。
+            WizOp::Bind if self.relogin_keep_off.get() => {
+                self.settle_login(LoginPhase::Idle);
+                self.go(WizStep::Done, WizStep::Login, "relogin_off");
+            }
+            WizOp::Bind => {
+                let reply = rs
+                    .len()
+                    .checked_sub(2)
+                    .and_then(|i| rs.get(i))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                let flag = |k: &str| reply.get(k).and_then(Value::as_bool).unwrap_or(false);
+                self.apply_status(&status);
+                self.settle_login(LoginPhase::Idle);
+                self.wiz_remote_init.set(flag("remote_initialized"));
+                let needs = StatusView::parse(&status).needs_identity;
+                let next = next_step(WizStep::Login, flag("joined"), "", needs);
+                let mode = if self.login_expect.borrow().is_some() && !self.link_mode.get() {
+                    "relogin"
+                } else {
+                    ""
+                };
+                self.go(next, WizStep::Login, mode);
+            }
         }
+    }
+
+    // ───────────── 官方同步登录 ─────────────
+
+    fn reset_login(&self) {
+        self.login_phase.set(LoginPhase::Idle);
+        self.login_id.set(0);
+        self.login_method.set(String::new());
+        self.login_url.set(String::new());
+        self.login_code.set(String::new());
+        self.login_uri.set(String::new());
+        self.login_err.set(String::new());
+        self.login_hint.set(String::new());
+        *self.login_expect.borrow_mut() = None;
+        *self.login_account.borrow_mut() = None;
+        self.relogin_keep_off.set(false);
+    }
+
+    /// 登录等待中（`login_start` 在途或等授权）：这时不发 setSettings。
+    pub(super) fn login_waiting(&self) -> bool {
+        matches!(
+            self.login_phase.get(),
+            LoginPhase::Starting | LoginPhase::Waiting
+        )
+    }
+
+    /// 登录告一段落：推迟的同步间隔这时补发。
+    fn settle_login(&self, phase: LoginPhase) {
+        self.login_phase.set(phase);
+        if self.interval_pending.get() && !self.busy.get() {
+            self.save_interval();
+        }
+    }
+
+    /// 开始登录（`browser` / `device`），期望账号取 [`SyncUi::login_expect`]。
+    pub(super) fn start_login(&self, method: &str) {
+        if self.busy.get() {
+            return;
+        }
+        let expect = self.login_expect.borrow().clone();
+        self.login_method.set(method.to_string());
+        self.login_url.set(String::new());
+        self.login_code.set(String::new());
+        self.login_uri.set(String::new());
+        self.login_err.set(String::new());
+        self.login_hint.set(String::new());
+        *self.login_account.borrow_mut() = None;
+        self.login_phase.set(LoginPhase::Starting);
+        self.spawn_wizard(
+            WizOp::LoginStart,
+            official_login_steps(method, expect.as_deref()),
+        );
+    }
+
+    /// 「用验证码登录」。
+    pub(super) fn use_device_code(&self) {
+        self.start_login("device");
+    }
+
+    /// 「重试」：已登录成功、只是存设置或测连接失败就重做那一步，否则重新登录。
+    pub(super) fn retry_login(&self) {
+        if self.login_account.borrow().is_some() {
+            self.bind_login();
+            return;
+        }
+        let method = self.login_method.get();
+        self.start_login(if method.is_empty() {
+            "browser"
+        } else {
+            &method
+        });
+    }
+
+    /// 「重新打开」授权页。
+    fn reopen_browser(&self) {
+        self.open_browser(&self.login_url.get());
+    }
+
+    fn open_browser(&self, url: &str) {
+        // 测试与 mock 截图不起浏览器。
+        if url.is_empty() || cfg!(test) || rpc::is_mock() {
+            return;
+        }
+        if let Err(e) = crate::open_external::open_url(url) {
+            self.login_err
+                .set(format!("无法打开浏览器（{e}），可改用验证码登录"));
+        }
+    }
+
+    /// 存储卡「重新登录」：向导直接开在登录步，要求登录当前账号。
+    pub(super) fn open_relogin(&self) {
+        self.open_wizard();
+        let saved = self.saved.borrow().clone();
+        *self.login_expect.borrow_mut() =
+            Some(saved.official_account_id.trim().to_string()).filter(|a| !a.is_empty());
+        self.relogin_keep_off.set(!saved.enabled);
+        *self.wiz_sent.borrow_mut() = Some((saved, None));
+        self.go(WizStep::Login, WizStep::Storage, "");
+        self.start_login("browser");
+    }
+
+    /// 配置文本是官方账号：登录它（带期望账号），成功后接着导入。
+    fn start_link_login(&self) {
+        let account = self
+            .link_target
+            .borrow()
+            .as_ref()
+            .map(|t| t.official_account_id.trim().to_string())
+            .filter(|a| !a.is_empty());
+        *self.login_expect.borrow_mut() = account;
+        self.go(WizStep::Login, WizStep::Storage, "");
+        self.start_login("browser");
+    }
+
+    /// 取消进行中的登录（上一步、关向导）；绑定在途不取消，否则令牌会被吊销。
+    /// 已登录但绑定失败的也取消：同步进程手里那张没用上的令牌随之吊销。
+    fn cancel_login(&self) {
+        let unused =
+            self.login_phase.get() == LoginPhase::Failed && self.login_account.borrow().is_some();
+        if self.login_waiting() || unused {
+            self.send_login_cancel();
+        }
+        self.settle_login(LoginPhase::Idle);
+    }
+
+    /// 发 `login_cancel`，不占 busy、不等结果。
+    fn send_login_cancel(&self) {
+        let steps = vec![("sync.command", json!({ "op": "login_cancel", "args": {} }))];
+        if self.inline_rpc.get() {
+            let _ = run_all(steps);
+            return;
+        }
+        if self.tx.borrow().is_none() {
+            return;
+        }
+        std::thread::spawn(move || {
+            let _ = run_all(steps);
+        });
+    }
+
+    /// `login_start` 的回执：浏览器方式打开授权页，验证码方式显示码。回执前已取消的收回。
+    fn login_started(&self, reply: &Value) {
+        if self.login_phase.get() != LoginPhase::Starting {
+            self.send_login_cancel();
+            return;
+        }
+        self.login_phase.set(LoginPhase::Waiting);
+        self.login_id
+            .set(reply.get("id").and_then(Value::as_u64).unwrap_or(0));
+        let s = |k: &str| reply.get(k).and_then(Value::as_str).unwrap_or_default();
+        if !s("user_code").is_empty() {
+            self.login_code.set(s("user_code").to_string());
+            self.login_uri.set(s("verification_uri").to_string());
+        }
+        if !s("url").is_empty() {
+            self.login_url.set(s("url").to_string());
+            self.open_browser(s("url"));
+        }
+    }
+
+    /// 状态里的登录进度（[`SyncUi::apply_status`] 调用）。只看本向导发起、回执已到的这次登录。
+    pub(super) fn on_login_status(&self, l: Option<&LoginView>) {
+        let Some(l) = l else {
+            return;
+        };
+        // 只认本次回执里的那次登录；回执未到（Starting）时编号未知，一概不看
+        if !self.wizard.get()
+            || self.login_phase.get() != LoginPhase::Waiting
+            || l.id != self.login_id.get()
+        {
+            return;
+        }
+        if login_expired(l, chrono::Utc::now().timestamp()) {
+            self.send_login_cancel();
+            self.login_err.set(LOGIN_TIMED_OUT.to_string());
+            self.login_hint.set(String::new());
+            self.settle_login(LoginPhase::Failed);
+            return;
+        }
+        if l.state == "waiting" && l.method == self.login_method.get() && !l.user_code.is_empty() {
+            self.login_code.set(l.user_code.clone());
+            self.login_uri.set(l.verification_uri.clone());
+        }
+        match l.state.as_str() {
+            // 有命令在途时先不动，命令结束后的状态刷新会再带来 ok。
+            "ok" if !self.busy.get() => {
+                *self.login_account.borrow_mut() = Some((l.account_id.clone(), l.account.clone()));
+                self.bind_login();
+            }
+            "error" => {
+                self.login_err.set(l.error.clone());
+                self.login_hint.set(
+                    login_error_hint(&self.saved.borrow(), &l.error, self.link_mode.get())
+                        .to_string(),
+                );
+                self.settle_login(LoginPhase::Failed);
+            }
+            _ => {}
+        }
+    }
+
+    /// 登录成功之后：导入流程接着导入配置文本，手动向导存设置并测试连接。
+    fn bind_login(&self) {
+        let Some((id, account)) = self.login_account.borrow().clone() else {
+            return;
+        };
+        self.login_err.set(String::new());
+        if self.link_mode.get() {
+            self.settle_login(LoginPhase::Idle);
+            self.go(WizStep::Storage, WizStep::Login, "");
+            self.send_import_link();
+            return;
+        }
+        self.login_phase.set(LoginPhase::Binding);
+        let form = self
+            .wiz_sent
+            .borrow()
+            .as_ref()
+            .map_or_else(|| self.saved.borrow().clone(), |(f, _)| f.clone());
+        let steps = if self.relogin_keep_off.get() {
+            official_relogin_off_steps(&form, &id, &account)
+        } else {
+            official_bind_steps(&form, &id, &account)
+        };
+        self.spawn_wizard(WizOp::Bind, steps);
     }
 
     /// 截图核对用：`WIND_RPC_MOCK_SYNC_WIZ=<步骤>` 直接把向导或对话框开到某一步。只在 mock 下由
@@ -957,6 +1378,7 @@ pub(super) fn wizard_dialog(ui: &SyncUi) -> Element {
         .weight(1.0)
         .child(page(storage_body(ui), WizStep::Storage))
         .child(page(test_body(ui), WizStep::Test))
+        .child(page(login_body(ui), WizStep::Login))
         .child(page(key_body(ui), WizStep::Key))
         .child(page(identity_step_body(ui), WizStep::Identity))
         .child(page(done_body(ui), WizStep::Done));
@@ -1237,6 +1659,104 @@ fn test_body(ui: &SyncUi) -> Element {
         )
 }
 
+/// 官方同步的登录步：浏览器方式提示回到这里，可重新打开或改用验证码；验证码方式显示码与输入页。
+fn login_body(ui: &SyncUi) -> Element {
+    let (phase, method, busy) = (ui.login_phase, ui.login_method, ui.busy);
+    let (url, code, uri, err) = (ui.login_url, ui.login_code, ui.login_uri, ui.login_err);
+    let hint = ui.login_hint;
+    let (u_reopen, u_device, u_retry, u_uri) = (ui.clone(), ui.clone(), ui.clone(), ui.clone());
+    let is = move |p: LoginPhase| phase.get() == p;
+    let device = move || method.get() == "device";
+    let browser_waiting = Element::col()
+        .width_match()
+        .spacing(12)
+        .child(muted(LOGIN_BROWSER_HINT))
+        .child(
+            Element::row()
+                .spacing(8)
+                .child(
+                    btn2("重新打开")
+                        .enabled_when(move || !url.get().is_empty())
+                        .on_click(move |_| u_reopen.reopen_browser()),
+                )
+                .child(
+                    btn2("用验证码登录")
+                        .enabled_when(move || !busy.get())
+                        .on_click(move |_| u_device.use_device_code()),
+                ),
+        )
+        .visible_when(move || is(LoginPhase::Waiting) && !device());
+    let device_waiting = Element::col()
+        .width_match()
+        .spacing(12)
+        .child(muted(LOGIN_DEVICE_HINT))
+        .child(
+            Element::row()
+                .cross(Align::Center)
+                .spacing(12)
+                .child(
+                    Element::label_signal(code)
+                        .font_family("Consolas")
+                        .font_size(26.0)
+                        .font_weight(600)
+                        .fg_role(Role::Text)
+                        .max_lines(1),
+                )
+                .child(btn2("复制").on_click(move |ctx| {
+                    ctx.clipboard_set(&code.get());
+                    ctx.toast_ok("已复制验证码");
+                })),
+        )
+        .child(
+            Element::link(uri)
+                .font_size(13.0)
+                .on_click(move |_| u_uri.open_browser(&u_uri.login_uri.get())),
+        )
+        .visible_when(move || is(LoginPhase::Waiting) && device() && !code.get().is_empty());
+    body()
+        .child(head(
+            "登录清风账号",
+            "官方同步用清风账号登录，同步数据仍在本机加密后才上传。",
+        ))
+        .child(muted("正在打开授权页…").visible_when(move || is(LoginPhase::Starting) && !device()))
+        .child(muted("正在获取验证码…").visible_when(move || {
+            device()
+                && (is(LoginPhase::Starting) || is(LoginPhase::Waiting) && code.get().is_empty())
+        }))
+        .child(browser_waiting)
+        .child(device_waiting)
+        .child(muted("登录成功，正在连接…").visible_when(move || is(LoginPhase::Binding)))
+        .child(
+            Element::row()
+                .width_match()
+                .cross(Align::Center)
+                .spacing(8)
+                .child(
+                    Element::label_signal(err)
+                        .font_size(12.5)
+                        .fg_role(Role::Danger)
+                        .max_lines(4)
+                        .weight(1.0),
+                )
+                .child(
+                    btn2("重试")
+                        .enabled_when(move || !busy.get())
+                        .on_click(move |_| u_retry.retry_login())
+                        .visible_when(move || is(LoginPhase::Failed)),
+                )
+                .visible_when(move || !err.get().is_empty() || is(LoginPhase::Failed)),
+        )
+        .child(muted_signal(hint).visible_when(move || !hint.get().is_empty()))
+}
+
+fn muted_signal(text: Signal<String>) -> Element {
+    Element::label_signal(text)
+        .font_size(12.5)
+        .fg_role(Role::TextMuted)
+        .width_match()
+        .max_lines(3)
+}
+
 /// 第 3 步：远端为空 → 「生成同步密钥」，生成后显示密钥并要求勾选已保存；远端已有 → 粘贴同步密钥。
 fn key_body(ui: &SyncUi) -> Element {
     let (remote, key, busy) = (ui.wiz_remote_init, ui.new_key, ui.busy);
@@ -1392,7 +1912,7 @@ fn wizard_footer(ui: &SyncUi) -> Element {
     let (remote, key, ack) = (ui.wiz_remote_init, ui.new_key, ui.key_ack);
     let (link_mode, cfg, link_ack) = (ui.link_mode, ui.configured, ui.link_ack);
     let (link_rows, importing, unknown) = (ui.link_rows, ui.link_importing, ui.link_unknown);
-    let link_reject = ui.link_reject;
+    let (link_reject, link_official) = (ui.link_reject, ui.link_official);
     let (u_cancel, u_back, u_next) = (ui.clone(), ui.clone(), ui.clone());
     let (u_inspect, u_link) = (ui.clone(), ui.clone());
     let linking = move || step.get() == WizStep::Storage && link_mode.get();
@@ -1439,7 +1959,8 @@ fn wizard_footer(ui: &SyncUi) -> Element {
                     })
                     .on_click(move |_| u.wizard_next())
             })
-            .visible_when(move || !linking()),
+            // 登录步成功后自动往下走
+            .visible_when(move || !linking() && step.get() != WizStep::Login),
         )
         .child(
             btn("下一步")
@@ -1448,12 +1969,19 @@ fn wizard_footer(ui: &SyncUi) -> Element {
                 .visible_when(move || linking() && !confirming()),
         )
         .child(
-            btn("导入")
+            Element::switcher(link_official, move |official: bool| {
+                let u = u_link.clone();
+                btn(if official {
+                    "登录并导入"
+                } else {
+                    "导入"
+                })
                 .enabled_when(move || {
                     !busy.get() && !unknown.get() && (!cfg.get() || link_ack.get())
                 })
-                .on_click(move |_| u_link.wizard_next())
-                .visible_when(move || confirming() && link_reject.get().is_empty()),
+                .on_click(move |_| u.wizard_next())
+            })
+            .visible_when(move || confirming() && link_reject.get().is_empty()),
         )
 }
 

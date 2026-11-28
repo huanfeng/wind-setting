@@ -533,6 +533,7 @@ pub(super) fn storage_fields(ui: &SyncUi) -> Element {
     let b = ui.backend;
     let is_wd = move || StorageKind::from_choice(b.get()) == StorageKind::Webdav;
     let is_s3 = move || StorageKind::from_choice(b.get()) == StorageKind::S3;
+    let is_official = move || StorageKind::from_choice(b.get()) == StorageKind::Official;
     let inp = |s: Signal<String>, ph: &str| Element::text_input(s, ph).width_match();
     let hint = ui.secret_hint;
     let skip = ui.skip_cert_verify;
@@ -630,10 +631,12 @@ pub(super) fn storage_fields(ui: &SyncUi) -> Element {
                 ))
                 .visible_when(is_s3),
         )
+        .child(muted(OFFICIAL_LEAD).visible_when(is_official))
         .child(
             Element::col()
                 .width_match()
                 .spacing(6)
+                .visible_when(move || !is_official())
                 .child(Element::checkbox(
                     "跳过证书验证（自签名证书的自建服务）",
                     ui.skip_cert_verify,

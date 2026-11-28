@@ -1469,7 +1469,7 @@ fn clear_busy_is_shown_as_is_for_any_command() {
 
 #[test]
 fn unknown_storage_kind_is_kept_and_summarized() {
-    let f = Form::from_settings(&json!({ "backend": { "type": "official", "x": 1 } }));
+    let f = Form::from_settings(&json!({ "backend": { "type": "future_kind", "x": 1 } }));
     assert_eq!(f.kind, StorageKind::Unknown);
     assert!(!f.backend_blank(), "未知类型算已配置，可清除");
     assert_eq!(storage_brief(&f), STORAGE_UNKNOWN);
@@ -1493,7 +1493,10 @@ fn unknown_storage_kind_is_kept_and_summarized() {
 #[test]
 fn storage_choices_map_to_kinds() {
     let kinds: Vec<StorageKind> = STORAGE_CHOICES.iter().map(|c| c.0).collect();
-    assert_eq!(kinds, [StorageKind::Webdav, StorageKind::S3]);
+    assert_eq!(
+        kinds,
+        [StorageKind::Official, StorageKind::Webdav, StorageKind::S3]
+    );
     for (i, k) in kinds.iter().enumerate() {
         assert_eq!(k.choice_index(), i);
         assert_eq!(StorageKind::from_choice(i), *k);
@@ -1509,4 +1512,214 @@ fn link_preview_of_unknown_storage() {
         rows[0],
         ("存储类型".to_string(), STORAGE_UNKNOWN.to_string())
     );
+}
+
+fn official_form() -> Form {
+    Form {
+        kind: StorageKind::Official,
+        official_account_id: "u42".into(),
+        official_account: "a***@example.com".into(),
+        ..Form::default()
+    }
+}
+
+fn official_view(state: &str) -> OfficialView {
+    OfficialView {
+        state: state.into(),
+        used: 12_900_000,
+        quota: 50_000_000,
+        ..OfficialView::default()
+    }
+}
+
+fn day(y: i32, m: u32, d: u32) -> chrono::NaiveDate {
+    chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap()
+}
+
+/// 本地时区正午对应的 Unix 秒，避开时区换日。
+fn noon_ts(y: i32, m: u32, d: u32) -> i64 {
+    use chrono::TimeZone;
+    chrono::Local
+        .with_ymd_and_hms(y, m, d, 12, 0, 0)
+        .unwrap()
+        .timestamp()
+}
+
+#[test]
+fn official_form_roundtrip() {
+    let f = Form {
+        enabled: true,
+        ..official_form()
+    };
+    let v = f.to_settings();
+    assert_eq!(
+        v["backend"],
+        json!({ "type": "official", "account_id": "u42", "account": "a***@example.com" })
+    );
+    let back = Form::from_settings(&v);
+    assert_eq!(back, f);
+    assert!(Form::default().to_settings().get("backend").is_none());
+}
+
+#[test]
+fn storage_summary_official() {
+    assert_eq!(
+        storage_summary(&official_form()),
+        "官方同步 · a***@example.com"
+    );
+    assert_eq!(
+        storage_brief(&official_form()),
+        "官方同步 · a***@example.com"
+    );
+    let none = Form {
+        kind: StorageKind::Official,
+        ..Form::default()
+    };
+    assert_eq!(storage_summary(&none), "未设置");
+    let no_account = Form {
+        official_account: String::new(),
+        ..official_form()
+    };
+    assert_eq!(storage_summary(&no_account), "官方同步");
+    assert_eq!(storage_brief(&no_account), "官方同步");
+}
+
+#[test]
+fn official_status_parses_and_is_optional() {
+    let st = StatusView::parse(&json!({}));
+    assert!(st.official.is_none() && st.login.is_none());
+    let st = StatusView::parse(&json!({
+        "official": { "account": "a***@example.com", "used": 5, "quota": 10, "state": "active",
+                      "expires_at": 100, "manage_url": "https://x/" },
+        "login": { "state": "waiting", "method": "device", "user_code": "ABCD", "verification_uri": "https://v/" },
+    }));
+    let o = st.official.unwrap();
+    assert_eq!(
+        (o.used, o.quota, o.expires_at, o.purge_at),
+        (5, 10, Some(100), None)
+    );
+    assert_eq!(o.manage_url, "https://x/");
+    let l = st.login.unwrap();
+    assert_eq!(
+        (l.state.as_str(), l.user_code.as_str()),
+        ("waiting", "ABCD")
+    );
+}
+
+#[test]
+fn official_usage_line_formats_bytes() {
+    let o = OfficialView {
+        used: 12_900_000,
+        quota: 50_000_000,
+        ..OfficialView::default()
+    };
+    assert_eq!(official_usage_line(&o), "12.3 MB / 47.7 MB");
+}
+
+#[test]
+fn official_usage_desc_states() {
+    let today = day(2026, 11, 28);
+    let none = official_view("none");
+    assert_eq!(
+        official_usage_desc(&none, today),
+        "尚未开通官方同步，请到账号中心查看"
+    );
+    let active = OfficialView {
+        expires_at: Some(noon_ts(2027, 1, 5)),
+        ..official_view("active")
+    };
+    assert_eq!(official_usage_desc(&active, today), "到期日 2027-01-05");
+    let full = OfficialView {
+        used: active.quota,
+        ..active.clone()
+    };
+    assert_eq!(
+        official_usage_desc(&full, today),
+        "云端空间已满，新改动暂不上传"
+    );
+    let ro = OfficialView {
+        purge_at: Some(noon_ts(2027, 2, 1)),
+        ..official_view("read_only")
+    };
+    assert_eq!(
+        official_usage_desc(&ro, today),
+        "官方同步已到期，云端数据只读，2027-02-01 删除"
+    );
+}
+
+#[test]
+fn needs_login_cases() {
+    let off = official_form();
+    let ok = StatusView {
+        has_secret: true,
+        ..StatusView::default()
+    };
+    assert!(!needs_login(&off, &ok));
+    assert!(needs_login(&off, &StatusView::default()), "没有令牌");
+    let expired = StatusView {
+        last_error: Some(wind_sync_ipc::RELOGIN.into()),
+        ..ok.clone()
+    };
+    assert!(needs_login(&off, &expired));
+    let other = StatusView {
+        last_error: Some("别的错误".into()),
+        ..ok.clone()
+    };
+    assert!(!needs_login(&off, &other));
+    assert!(!needs_login(&webdav_form(), &StatusView::default()));
+}
+
+#[test]
+fn official_link_preview_and_fingerprint() {
+    let rows = link_preview_rows(
+        &json!({ "backend": { "type": "official", "account_id": "u1", "account": "a***@e.com" } }),
+    );
+    assert_eq!(rows[0], ("存储类型".to_string(), "官方同步".to_string()));
+    assert_eq!(rows[1], ("账号".to_string(), "a***@e.com".to_string()));
+    let other = Form {
+        official_account_id: "u43".into(),
+        ..official_form()
+    };
+    assert!(backend_location_changed(&official_form(), &other));
+    assert!(!backend_location_changed(
+        &official_form(),
+        &official_form()
+    ));
+}
+
+#[test]
+fn wizard_defaults_to_official_when_unconfigured_or_unknown() {
+    assert_eq!(wizard_default_kind(&Form::default()), StorageKind::Official);
+    let unknown = Form::from_settings(&json!({ "backend": { "type": "unknown" } }));
+    assert_eq!(wizard_default_kind(&unknown), StorageKind::Official);
+    let dav = Form {
+        wd_url: "https://a/dav/".into(),
+        wd_user: "u".into(),
+        ..Form::default()
+    };
+    assert_eq!(wizard_default_kind(&dav), StorageKind::Webdav);
+}
+
+/// 官方同步不用「跳过证书验证」：摘要与配置文本确认页都不提它。
+#[test]
+fn official_ignores_skip_cert_in_summary_and_preview() {
+    let f = Form::from_settings(&json!({
+        "skip_cert_verify": true,
+        "backend": { "type": "official", "account_id": "acc-1", "account": "a***" },
+    }));
+    assert!(!storage_summary(&f).contains("跳过证书验证"));
+    let rows = link_preview_rows(&json!({
+        "backend": { "type": "official", "account_id": "acc-1", "account": "a***" },
+        "skip_cert_verify": true,
+    }));
+    assert!(rows.iter().all(|(k, _)| k != "证书验证"), "{rows:?}");
+}
+
+#[test]
+fn login_view_parses_id_and_deadline() {
+    let st = StatusView::parse(&json!({
+        "login": { "id": 7, "state": "waiting", "expires_at": 1_900_000_000 }
+    }));
+    let l = st.login.unwrap();
+    assert_eq!((l.id, l.expires_at), (7, 1_900_000_000));
 }

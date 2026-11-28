@@ -245,6 +245,7 @@ fn identity_view_with_empty_roster_only_offers_new_group() {
 fn storage_step_rejects_missing_password_without_advancing() {
     let ui = SyncUi::new();
     ui.open_wizard();
+    ui.backend.set(StorageKind::Webdav.choice_index());
     ui.wd_url.set("https://dav/".into());
     ui.wd_user.set("u".into());
     ui.wizard_next();
@@ -256,6 +257,7 @@ fn storage_step_rejects_missing_password_without_advancing() {
 fn storage_step_advances_and_clears_secret_on_dispatch() {
     let ui = SyncUi::new();
     ui.open_wizard();
+    ui.backend.set(StorageKind::Webdav.choice_index());
     ui.wd_url.set("https://dav/".into());
     ui.wd_user.set("u".into());
     ui.wd_password.set("hunter2".into());
@@ -487,6 +489,7 @@ fn retry_allowed_only_when_password_already_stored() {
 fn test_retry_follows_failed_step() {
     let ui = SyncUi::new();
     ui.open_wizard();
+    ui.backend.set(StorageKind::Webdav.choice_index());
     ui.wd_url.set("https://dav/".into());
     ui.wd_user.set("u".into());
     ui.wd_password.set("pw".into());
@@ -999,4 +1002,517 @@ fn storage_check_from_unknown_needs_secret() {
         check_wizard_storage(&unknown, &webdav(), true, "pw"),
         Ok(())
     );
+}
+
+// ───────────────────────────── 官方同步 ─────────────────────────────
+
+#[test]
+fn official_goes_through_login_step() {
+    assert_eq!(
+        next_step(WizStep::Storage, false, "official", false),
+        WizStep::Login
+    );
+    assert_eq!(next_step(WizStep::Storage, false, "", false), WizStep::Test);
+    for (joined, needs) in [(false, false), (true, false), (true, true)] {
+        assert_eq!(
+            next_step(WizStep::Login, joined, "", needs),
+            next_step(WizStep::Test, joined, "", needs),
+            "登录通过与测试通过去向一致"
+        );
+    }
+    assert_eq!(WizStep::Login.number(), Some(2));
+    assert_eq!(back_step(WizStep::Login), Some(WizStep::Storage));
+    assert_eq!(done_text(WizStep::Login, ""), done_text(WizStep::Test, ""));
+}
+
+fn official(id: &str) -> Form {
+    Form {
+        kind: StorageKind::Official,
+        official_account_id: id.into(),
+        ..Form::default()
+    }
+}
+
+#[test]
+fn official_skips_address_and_secret_check() {
+    assert_eq!(
+        check_wizard_storage(&Form::default(), &official(""), false, ""),
+        Ok(())
+    );
+    assert_eq!(
+        check_wizard_storage(&webdav(), &official(""), true, ""),
+        Ok(())
+    );
+}
+
+#[test]
+fn official_login_steps_args() {
+    assert_eq!(
+        official_login_steps("browser", None),
+        vec![(
+            "sync.command",
+            json!({ "op": "login_start", "args": { "method": "browser" } })
+        )]
+    );
+    assert_eq!(
+        official_login_steps("device", Some("acc-1")),
+        vec![(
+            "sync.command",
+            json!({ "op": "login_start", "args": { "method": "device", "expect_account": "acc-1" } })
+        )]
+    );
+    assert_eq!(
+        official_login_steps("browser", Some("")),
+        official_login_steps("browser", None),
+        "空账号不算期望"
+    );
+}
+
+#[test]
+fn official_bind_steps_enable_and_test() {
+    let form = Form {
+        enabled: false,
+        interval_min: 30,
+        ..official("")
+    };
+    let steps = official_bind_steps(&form, "acc-1", "a***@example.com");
+    let names: Vec<String> = steps
+        .iter()
+        .map(|(m, p)| match p.get("op").and_then(Value::as_str) {
+            Some(op) => format!("{m}:{op}"),
+            None => m.to_string(),
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "sync.setSettings",
+            "sync.command:test_connection",
+            "sync.status"
+        ]
+    );
+    let s = &steps[0].1["settings"];
+    assert_eq!(s["enabled"], json!(true));
+    assert_eq!(s["interval_min"], json!(30));
+    assert_eq!(
+        s["backend"],
+        json!({ "type": "official", "account_id": "acc-1", "account": "a***@example.com" })
+    );
+}
+
+fn official_inspected() -> Result<Vec<Value>, (usize, String)> {
+    Ok(vec![json!({
+        "encrypted": false,
+        "backend": { "type": "official", "account_id": "acc-1", "account": "a***@example.com" },
+        "skip_cert_verify": false
+    })])
+}
+
+/// 官方账号的配置文本：确认页的按钮先登录（带期望账号），登录成功才 import_link。
+#[test]
+fn link_official_logs_in_before_import() {
+    let _m = MockRun::start();
+    let ui = link_wizard(false);
+    ui.link_text.set("windinput-sync#abc".into());
+    ui.on_wizard(WizOp::InspectLink, official_inspected());
+    assert!(ui.link_official.get(), "确认页按钮是「登录并导入」");
+    assert!(
+        ui.link_rows
+            .get()
+            .contains(&("账号".to_string(), "a***@example.com".to_string()))
+    );
+    ui.inline_rpc.set(true);
+    ui.wizard_next();
+    assert_eq!(ui.wiz_step.get(), WizStep::Login, "先登录");
+    assert_eq!(ui.login_expect.borrow().as_deref(), Some("acc-1"));
+    assert_eq!(ui.login_phase.get(), LoginPhase::Waiting);
+    // 等待中：还没导入
+    ui.apply_status(
+        &json!({ "installed": true, "login": { "state": "waiting", "method": "browser" } }),
+    );
+    assert_eq!(ui.wiz_step.get(), WizStep::Login);
+    ui.apply_status(&json!({
+        "installed": true,
+        "login": { "state": "ok", "method": "browser", "account_id": "acc-1", "account": "a***@example.com" }
+    }));
+    assert_eq!(ui.wiz_step.get(), WizStep::Done, "登录成功后直接导入");
+    assert_eq!(ui.link_text.get(), "", "导入后清掉配置文本");
+}
+
+#[test]
+fn link_errors_about_login_shown_verbatim() {
+    use wind_sync_ipc::{LINK_ERR_OTHER_ACCOUNT, LINK_NEED_LOGIN};
+    assert_eq!(link_error_text(LINK_NEED_LOGIN), LINK_NEED_LOGIN);
+    assert_eq!(
+        link_error_text(LINK_ERR_OTHER_ACCOUNT),
+        LINK_ERR_OTHER_ACCOUNT
+    );
+}
+
+fn official_wizard() -> SyncUi {
+    let ui = SyncUi::new();
+    ui.open_wizard();
+    ui.backend.set(StorageKind::Official.choice_index());
+    ui.wizard_next();
+    ui
+}
+
+#[test]
+fn official_storage_step_starts_browser_login_without_saving() {
+    let ui = official_wizard();
+    assert_eq!(ui.wiz_step.get(), WizStep::Login);
+    assert_eq!(ui.login_phase.get(), LoginPhase::Starting);
+    assert_eq!(ui.login_method.get(), "browser");
+    ui.on_wizard(
+        WizOp::LoginStart,
+        Ok(vec![
+            json!({ "url": "https://auth.example.com/authorize?x=1" }),
+        ]),
+    );
+    assert_eq!(ui.login_phase.get(), LoginPhase::Waiting);
+    assert_eq!(ui.login_url.get(), "https://auth.example.com/authorize?x=1");
+}
+
+#[test]
+fn login_ok_binds_then_follows_test_route() {
+    let ui = official_wizard();
+    ui.on_wizard(WizOp::LoginStart, Ok(vec![json!({ "url": "https://a/" })]));
+    ui.apply_status(&json!({
+        "installed": true,
+        "login": { "state": "ok", "account_id": "acc-1", "account": "a***@example.com" }
+    }));
+    assert_eq!(ui.login_phase.get(), LoginPhase::Binding);
+    // 远端为空：去生成同步密钥
+    ui.on_wizard(
+        WizOp::Bind,
+        Ok(vec![
+            json!({ "ok": true }),
+            json!({ "ok": true, "remote_initialized": false, "joined": false }),
+            json!({ "installed": true }),
+        ]),
+    );
+    assert_eq!(ui.wiz_step.get(), WizStep::Key);
+    assert!(!ui.wiz_remote_init.get());
+    // 之后再来的 ok 状态不再重复绑定
+    ui.apply_status(
+        &json!({ "installed": true, "login": { "state": "ok", "account_id": "acc-1" } }),
+    );
+    assert_eq!(ui.wiz_step.get(), WizStep::Key);
+}
+
+#[test]
+fn login_error_offers_retry() {
+    let ui = official_wizard();
+    ui.on_wizard(WizOp::LoginStart, Ok(vec![json!({ "url": "https://a/" })]));
+    ui.apply_status(&json!({
+        "installed": true,
+        "login": { "state": "error", "method": "browser", "error": "等待授权超时，请重试" }
+    }));
+    assert_eq!(ui.login_phase.get(), LoginPhase::Failed);
+    assert_eq!(ui.login_err.get(), "等待授权超时，请重试");
+    ui.retry_login();
+    assert_eq!(ui.login_phase.get(), LoginPhase::Starting);
+    assert_eq!(ui.login_err.get(), "");
+}
+
+#[test]
+fn stale_login_status_before_reply_is_ignored() {
+    let ui = official_wizard();
+    ui.apply_status(&json!({
+        "installed": true,
+        "login": { "state": "ok", "account_id": "old" }
+    }));
+    assert_eq!(
+        ui.login_phase.get(),
+        LoginPhase::Starting,
+        "回执前的状态可能是上一次的"
+    );
+}
+
+/// mock + 当场执行，并清空本线程的命令记录；返回的守卫在测试结束时还原环境变量。
+struct MockRun(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+impl MockRun {
+    fn start() -> MockRun {
+        let g = crate::rpc::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // SAFETY: 持有 ENV_LOCK，测试间不并发改环境变量。
+        unsafe { std::env::set_var("WIND_RPC_MOCK", "1") };
+        super::SENT.with(|s| s.borrow_mut().clear());
+        MockRun(g)
+    }
+}
+
+impl Drop for MockRun {
+    fn drop(&mut self) {
+        unsafe { std::env::remove_var("WIND_RPC_MOCK") };
+    }
+}
+
+fn sent_ops() -> Vec<String> {
+    super::SENT.with(|s| {
+        s.borrow()
+            .iter()
+            .map(|(m, p)| match p.get("op").and_then(Value::as_str) {
+                Some(op) => op.to_string(),
+                None => m.to_string(),
+            })
+            .collect()
+    })
+}
+
+fn inline_official_wizard() -> SyncUi {
+    let ui = SyncUi::new();
+    ui.inline_rpc.set(true);
+    ui.open_wizard();
+    ui.backend.set(StorageKind::Official.choice_index());
+    ui.wizard_next();
+    assert_eq!(ui.login_phase.get(), LoginPhase::Waiting);
+    ui
+}
+
+#[test]
+fn back_or_close_from_login_cancels() {
+    let _m = MockRun::start();
+    let ui = inline_official_wizard();
+    ui.wizard_back();
+    assert_eq!(ui.wiz_step.get(), WizStep::Storage);
+    assert_eq!(ui.login_phase.get(), LoginPhase::Idle);
+    assert_eq!(sent_ops(), ["login_start", "login_cancel"]);
+
+    super::SENT.with(|s| s.borrow_mut().clear());
+    let ui = inline_official_wizard();
+    ui.close_wizard();
+    assert!(!ui.wizard.get());
+    assert_eq!(ui.login_phase.get(), LoginPhase::Idle);
+    assert_eq!(sent_ops(), ["login_start", "login_cancel"]);
+}
+
+/// 已登录、绑定失败后关向导：也要取消，同步进程手里没用上的令牌随之吊销。
+#[test]
+fn close_after_failed_bind_cancels_login() {
+    let _m = MockRun::start();
+    let ui = inline_official_wizard();
+    *ui.login_account.borrow_mut() = Some(("acc-1".into(), "a***".into()));
+    ui.login_phase.set(LoginPhase::Failed);
+    super::SENT.with(|s| s.borrow_mut().clear());
+    ui.close_wizard();
+    assert_eq!(sent_ops(), ["login_cancel"]);
+}
+
+/// 重新登录时总开关关着：只写回一次设置（开关原样），不测连接，完成文案不说重新开启。
+#[test]
+fn relogin_keeps_master_switch_off() {
+    let _m = MockRun::start();
+    let ui = SyncUi::new();
+    ui.inline_rpc.set(true);
+    ui.apply_form(&Form::from_settings(&json!({
+        "enabled": false,
+        "backend": { "type": "official", "account_id": "acc-1", "account": "a***@example.com" },
+    })));
+    ui.open_relogin();
+    assert_eq!(ui.login_phase.get(), LoginPhase::Waiting);
+    super::SENT.with(|s| s.borrow_mut().clear());
+    ui.apply_status(&json!({
+        "installed": true,
+        "login": { "state": "ok", "account_id": "acc-1", "account": "a***@example.com" }
+    }));
+    let sent = super::SENT.with(|s| s.borrow().clone());
+    assert_eq!(sent_ops(), ["sync.setSettings"], "不测连接");
+    assert_eq!(sent[0].1["settings"]["enabled"], json!(false));
+    assert_eq!(
+        sent[0].1["settings"]["backend"]["account_id"],
+        json!("acc-1")
+    );
+    assert_eq!(ui.wiz_step.get(), WizStep::Done);
+    assert!(!ui.wiz_done.get().contains("重新开启"));
+}
+
+#[test]
+fn relogin_with_switch_on_binds_and_tests() {
+    let _m = MockRun::start();
+    let ui = SyncUi::new();
+    ui.inline_rpc.set(true);
+    ui.apply_form(&Form::from_settings(&json!({
+        "enabled": true,
+        "backend": { "type": "official", "account_id": "acc-1", "account": "a***" },
+    })));
+    ui.open_relogin();
+    super::SENT.with(|s| s.borrow_mut().clear());
+    ui.apply_status(&json!({
+        "installed": true,
+        "login": { "state": "ok", "account_id": "acc-1", "account": "a***" }
+    }));
+    assert_eq!(
+        sent_ops(),
+        ["sync.setSettings", "test_connection", "sync.status"]
+    );
+}
+
+/// 重新登录而总开关开着：完成页说同步会继续。
+#[test]
+fn relogin_with_switch_on_says_sync_continues() {
+    let ui = SyncUi::new();
+    ui.apply_form(&Form::from_settings(&json!({
+        "enabled": true,
+        "backend": { "type": "official", "account_id": "acc-1", "account": "a***" },
+    })));
+    ui.open_relogin();
+    ui.on_wizard(WizOp::LoginStart, Ok(vec![json!({ "url": "https://a/" })]));
+    ui.apply_status(&json!({
+        "installed": true,
+        "login": { "state": "ok", "account_id": "acc-1", "account": "a***" }
+    }));
+    assert_eq!(ui.login_phase.get(), LoginPhase::Binding);
+    ui.on_wizard(
+        WizOp::Bind,
+        Ok(vec![
+            json!({ "ok": true }),
+            json!({ "ok": true, "remote_initialized": true, "joined": true }),
+            json!({ "installed": true, "joined": true }),
+        ]),
+    );
+    assert_eq!(ui.wiz_step.get(), WizStep::Done);
+    assert_eq!(ui.wiz_done.get(), "已重新登录，同步会继续。");
+}
+
+#[test]
+fn other_account_hint_only_when_reconfiguring_official() {
+    use wind_sync_ipc::LINK_ERR_OTHER_ACCOUNT;
+    let saved = official("acc-1");
+    assert_eq!(
+        login_error_hint(&saved, LINK_ERR_OTHER_ACCOUNT, false),
+        SWITCH_ACCOUNT_HINT
+    );
+    assert_eq!(
+        login_error_hint(&saved, LINK_ERR_OTHER_ACCOUNT, true),
+        "",
+        "导入配置文本照旧"
+    );
+    assert_eq!(
+        login_error_hint(&webdav(), LINK_ERR_OTHER_ACCOUNT, false),
+        ""
+    );
+    assert_eq!(login_error_hint(&saved, "等待授权超时，请重试", false), "");
+
+    let ui = SyncUi::new();
+    ui.apply_form(&saved);
+    ui.open_wizard();
+    ui.wizard_next();
+    ui.on_wizard(WizOp::LoginStart, Ok(vec![json!({ "url": "https://a/" })]));
+    ui.apply_status(&json!({
+        "installed": true,
+        "login": { "state": "error", "method": "browser", "error": LINK_ERR_OTHER_ACCOUNT }
+    }));
+    assert_eq!(ui.login_err.get(), LINK_ERR_OTHER_ACCOUNT);
+    assert_eq!(ui.login_hint.get(), SWITCH_ACCOUNT_HINT);
+}
+
+/// 已保存的是未知存储类型：向导默认选官方同步，但下一步只去登录，不发 setSettings。
+#[test]
+fn unknown_saved_storage_does_not_save_as_official_before_login() {
+    let ui = SyncUi::new();
+    ui.apply_form(&Form::from_settings(
+        &json!({ "backend": { "type": "unknown" } }),
+    ));
+    ui.open_wizard();
+    assert_eq!(ui.storage_form().kind, StorageKind::Official);
+    ui.wizard_next();
+    assert_eq!(ui.wiz_step.get(), WizStep::Login);
+    assert_eq!(ui.saved.borrow().kind, StorageKind::Unknown);
+}
+
+/// 已存官方账号 A 时导入账号 B 的配置文本：确认页就拦下，不给「登录并导入」。
+#[test]
+fn link_of_other_official_account_is_refused_before_login() {
+    let saved = official("acc-0");
+    let target = link_target(&official_inspected().unwrap()[0]);
+    assert!(link_switches_account(&saved, &target));
+    assert!(
+        !link_switches_account(&official("acc-1"), &target),
+        "同账号照常"
+    );
+    assert!(
+        !link_switches_account(&webdav(), &target),
+        "原先不是官方同步照常"
+    );
+    assert!(!link_switches_account(&saved, &webdav()));
+
+    let _m = MockRun::start();
+    let ui = link_wizard(true);
+    ui.apply_form(&saved);
+    ui.link_text.set("windinput-sync#abc".into());
+    ui.on_wizard(WizOp::InspectLink, official_inspected());
+    assert!(!ui.link_official.get());
+    assert!(ui.link_reject.get().contains(SWITCH_ACCOUNT_HINT));
+    super::SENT.with(|s| s.borrow_mut().clear());
+    ui.inline_rpc.set(true);
+    ui.link_ack.set(true);
+    ui.wizard_next();
+    assert!(sent_ops().is_empty(), "不发起登录：{:?}", sent_ops());
+    assert_ne!(ui.wiz_step.get(), WizStep::Login);
+}
+
+/// 登录绑定时关掉「跳过证书验证」：官方同步不用这个开关。
+#[test]
+fn official_bind_clears_skip_cert() {
+    let form = Form {
+        skip_cert_verify: true,
+        ..webdav()
+    };
+    for steps in [
+        official_bind_steps(&form, "acc-1", "a***"),
+        official_relogin_off_steps(&form, "acc-1", "a***"),
+    ] {
+        assert!(steps[0].1["settings"].get("skip_cert_verify").is_none());
+    }
+}
+
+/// 只认本次回执编号的登录状态：编号不同的 ok / error 都不理。
+#[test]
+fn login_status_with_other_id_is_ignored() {
+    let ui = official_wizard();
+    ui.on_wizard(
+        WizOp::LoginStart,
+        Ok(vec![json!({ "id": 5, "url": "https://a/" })]),
+    );
+    ui.apply_status(&json!({
+        "installed": true,
+        "login": { "id": 4, "state": "ok", "account_id": "old" }
+    }));
+    ui.apply_status(&json!({
+        "installed": true,
+        "login": { "id": 4, "state": "error", "error": "已取消登录" }
+    }));
+    assert_eq!(ui.login_phase.get(), LoginPhase::Waiting);
+    ui.apply_status(&json!({
+        "installed": true,
+        "login": { "id": 5, "state": "error", "error": "已取消登录" }
+    }));
+    assert_eq!(ui.login_phase.get(), LoginPhase::Failed);
+}
+
+/// 截止时间已过仍在等：按超时失败，并取消同步进程里的这次登录。
+#[test]
+fn expired_waiting_login_fails_as_timed_out() {
+    let l = |expires_at| LoginView {
+        state: "waiting".into(),
+        expires_at,
+        ..LoginView::default()
+    };
+    assert!(login_expired(&l(100), 100));
+    assert!(!login_expired(&l(100), 99));
+    assert!(!login_expired(&l(0), 1_000), "截止时间未知不判超时");
+
+    let _m = MockRun::start();
+    let ui = inline_official_wizard();
+    super::SENT.with(|s| s.borrow_mut().clear());
+    ui.apply_status(&json!({
+        "installed": true,
+        "login": { "state": "waiting", "method": "browser", "expires_at": 1 }
+    }));
+    assert_eq!(ui.login_phase.get(), LoginPhase::Failed);
+    assert_eq!(ui.login_err.get(), LOGIN_TIMED_OUT);
+    assert_eq!(sent_ops(), ["login_cancel"]);
 }
