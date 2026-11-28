@@ -31,6 +31,8 @@ pub(super) const WIZARD_INTRO: &str = "用 WebDAV 或 S3 在多台设备间同�
 pub(super) const WIZARD_CONFIGURED: &str = "已配置";
 /// 未加入但留有配置时向导卡首行的标题。
 pub(super) const WIZARD_PARTIAL: &str = "未完成配置";
+/// 已保存的存储类型本版本不认识时向导卡首行的标题。
+pub(super) const WIZARD_UNKNOWN: &str = "需要更新版本";
 pub(super) const BTN_IMPORT_LINK: &str = "从配置文本导入…";
 pub(super) const BTN_EXPORT_LINK: &str = "导出配置文本…";
 pub(super) const BTN_CLEAR: &str = "清除同步配置…";
@@ -96,10 +98,11 @@ fn value_and(text: Signal<String>, button: Element) -> Element {
 /// 下面一行是从配置文本导入，已配置时另有导出配置文本；本机留有配置（含没加入、清了一半）就给清除同步配置。
 fn wizard_card(ui: &SyncUi) -> Element {
     let (installed, busy, cfg, residue) = (ui.installed, ui.busy, ui.configured, ui.has_residue);
+    let unknown = ui.storage_unknown;
     let ready = move || installed.get() && !busy.get();
     let (u_start, u_again, u_import, u_export, u_clear) =
         (ui.clone(), ui.clone(), ui.clone(), ui.clone(), ui.clone());
-    let u_resume = ui.clone();
+    let (u_resume, u_redo) = (ui.clone(), ui.clone());
     let actions = Element::row()
         .width_match()
         .cross(Align::Center)
@@ -157,7 +160,17 @@ fn wizard_card(ui: &SyncUi) -> Element {
                         .enabled_when(ready)
                         .on_click(move |_| u_resume.open_wizard()),
                 ),
-                vis(move || !cfg.get() && residue.get()),
+                vis(move || !cfg.get() && residue.get() && !unknown.get()),
+            ),
+            CardItem::RowWhen(
+                setting_row_desc_signal(
+                    WIZARD_UNKNOWN,
+                    ui.residue_line,
+                    btn(wizard_button(true))
+                        .enabled_when(ready)
+                        .on_click(move |_| u_redo.open_wizard()),
+                ),
+                vis(move || !cfg.get() && unknown.get()),
             ),
             CardItem::RowWhen(
                 setting_row_desc_signal(

@@ -512,11 +512,27 @@ pub(super) fn btn2(text: &str) -> Element {
     Element::button(text).small().outline_soft()
 }
 
+/// 存储类型单选列表：一项 = 单选 + 紧贴的说明。
+fn storage_kind_choices(pick: Signal<usize>) -> Element {
+    STORAGE_CHOICES.iter().enumerate().fold(
+        Element::col().width_match().spacing(8),
+        |col, (i, (_, label, cap))| {
+            col.child(
+                Element::col()
+                    .width_match()
+                    .spacing(2)
+                    .child(Element::radio(*label, pick, i))
+                    .child(muted(cap).padding_xy(26, 0)),
+            )
+        },
+    )
+}
+
 /// 向导第 1 步的存储类型与参数。改了已保存的存储位置时，密码框下方就地提示要重填密码。
 pub(super) fn storage_fields(ui: &SyncUi) -> Element {
     let b = ui.backend;
-    let is_wd = move || b.get() == 0;
-    let is_s3 = move || b.get() == 1;
+    let is_wd = move || StorageKind::from_choice(b.get()) == StorageKind::Webdav;
+    let is_s3 = move || StorageKind::from_choice(b.get()) == StorageKind::S3;
     let inp = |s: Signal<String>, ph: &str| Element::text_input(s, ph).width_match();
     let hint = ui.secret_hint;
     let skip = ui.skip_cert_verify;
@@ -532,7 +548,11 @@ pub(super) fn storage_fields(ui: &SyncUi) -> Element {
     let (wd_pw, s3_pw) = (ui.wd_password, ui.s3_secret);
     let relocated = move || {
         let f = u.storage_form();
-        let secret = if f.s3 { s3_pw.get() } else { wd_pw.get() };
+        let secret = if f.kind == StorageKind::S3 {
+            s3_pw.get()
+        } else {
+            wd_pw.get()
+        };
         relocated_without_secret(&u.saved.borrow(), &f, &secret)
     };
     let relocated_hint =
@@ -564,11 +584,9 @@ pub(super) fn storage_fields(ui: &SyncUi) -> Element {
         .spacing(12)
         .child(field(
             "存储类型",
-            Element::row()
-                .child(Element::segmented(
-                    vec!["WebDAV", "S3 兼容存储"],
-                    ui.backend,
-                ))
+            Element::col()
+                .width_match()
+                .child(storage_kind_choices(ui.backend))
                 .child(hint_updater),
         ))
         .child(

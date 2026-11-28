@@ -2442,6 +2442,17 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
                     v["conflicts"] = json!(0);
                     v["conflict_paths"] = json!([]);
                 }
+                // 更新版本写下的存储类型（降级打开）：核心不认，未加入、报需升级。
+                Some("unknown_backend") => {
+                    v["joined"] = json!(false);
+                    v["phase"] = json!("error");
+                    v["last_error"] =
+                        json!("这种存储类型需要更新版本的清风输入法，请升级，或重新配置存储");
+                    v["last_ok"] = json!(null);
+                    v["pending"] = json!(0);
+                    v["conflicts"] = json!(0);
+                    v["conflict_paths"] = json!([]);
+                }
                 // 正在统计空间占用 / 从未统计过。
                 Some("usage_busy") => v["usage_busy"] = json!(true),
                 Some("usage_never") => {
@@ -2489,6 +2500,14 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
             json!({
             "settings": { "enabled": false, "interval_min": 15 },
             "installed": true, "has_secret": false
+            })
+        }
+        "sync.getSettings"
+            if std::env::var("WIND_RPC_MOCK_SYNC").as_deref() == Ok("unknown_backend") =>
+        {
+            json!({
+                "settings": { "enabled": true, "backend": { "type": "unknown" }, "interval_min": 15 },
+                "installed": true, "has_secret": true
             })
         }
         "sync.getSettings" => json!({

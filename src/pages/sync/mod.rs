@@ -98,6 +98,8 @@ pub struct SyncUi {
     configured: Signal<bool>,
     /// 本机留有同步配置（密码 / 密钥或存储设置）：可清除，未加入时也算。
     has_residue: Signal<bool>,
+    /// 已保存的是本版本不认识的存储类型：向导卡只给重新配置与清除。
+    storage_unknown: Signal<bool>,
     /// 状态卡「数据同步」总开关的状态，随状态里的 `enabled`。
     enabled: Signal<bool>,
     needs_identity: Signal<bool>,
@@ -150,7 +152,7 @@ pub struct SyncUi {
     busy: Signal<bool>,
 
     // 向导第 1 步的存储表单。
-    /// 0 = WebDAV，1 = S3。
+    /// 存储类型在 [`STORAGE_CHOICES`] 里的位置。
     backend: Signal<usize>,
     wd_url: Signal<String>,
     wd_user: Signal<String>,
@@ -313,6 +315,7 @@ impl SyncUi {
             secret_hint: signal(secret_placeholder(false, false)),
             configured: signal(false),
             has_residue: signal(false),
+            storage_unknown: signal(false),
             enabled: signal(false),
             needs_identity: signal(false),
             dup_device: signal(false),
@@ -679,6 +682,7 @@ impl SyncUi {
         self.storage_summary.set(storage_summary(f));
         self.storage_brief.set(storage_brief(f));
         self.residue_line.set(residue_text(f));
+        self.storage_unknown.set(f.kind == StorageKind::Unknown);
         if !self.wizard.get() {
             self.reset_storage_form();
         }
@@ -715,7 +719,7 @@ impl SyncUi {
 
     fn reset_storage_form(&self) {
         let f = self.saved.borrow().clone();
-        self.backend.set(usize::from(f.s3));
+        self.backend.set(f.kind.choice_index());
         self.wd_url.set(f.wd_url);
         self.wd_user.set(f.wd_user);
         self.s3_endpoint.set(f.s3_endpoint);
@@ -752,7 +756,7 @@ impl SyncUi {
     /// 存储表单 + 已保存的其余设置。
     fn storage_form(&self) -> Form {
         Form {
-            s3: self.backend.get() == 1,
+            kind: StorageKind::from_choice(self.backend.get()),
             wd_url: self.wd_url.get(),
             wd_user: self.wd_user.get(),
             s3_endpoint: self.s3_endpoint.get(),
