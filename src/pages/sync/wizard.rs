@@ -132,6 +132,7 @@ pub(crate) fn done_text(from: WizStep, mode: &str) -> &'static str {
             "同步已开启。本机是第一台设备，其他设备加入时粘贴刚才的同步密钥即可。"
         }
         (WizStep::Login, "relogin_off") => "已重新登录。同步仍处于关闭状态，需要时在状态卡打开。",
+        (WizStep::Login, "relogin") => "已重新登录，同步会继续。",
         (WizStep::Test | WizStep::Login, _) => "本机此前已加入，同步已重新开启。",
         (WizStep::Identity, _) => "已确认本机身份，同步会在后台开始。",
         _ => "已加入同步库，同步会在后台开始。",
@@ -194,6 +195,7 @@ pub(crate) fn official_bind_steps(form: &Form, account_id: &str, account: &str) 
         kind: StorageKind::Official,
         official_account_id: account_id.to_string(),
         official_account: account.to_string(),
+        skip_cert_verify: false,
         ..form.clone()
     };
     let mut steps = save_steps(on.to_settings(), vec![("test_connection", json!({}))]);
@@ -211,6 +213,7 @@ pub(crate) fn official_relogin_off_steps(
         kind: StorageKind::Official,
         official_account_id: account_id.to_string(),
         official_account: account.to_string(),
+        skip_cert_verify: false,
         ..saved.clone()
     };
     vec![("sync.setSettings", json!({ "settings": f.to_settings() }))]
@@ -229,6 +232,22 @@ pub(crate) fn login_error_hint(saved: &Form, err: &str, link_mode: bool) -> &'st
 }
 
 pub(crate) const SWITCH_ACCOUNT_HINT: &str = "要换用其他账号，请先在同步页清除同步配置";
+
+/// 已存官方账号时导入另一个官方账号的配置文本：同步进程只认已保存的账号，登录前就拦下。
+pub(crate) fn link_switches_account(saved: &Form, target: &Form) -> bool {
+    let id = |f: &Form| f.official_account_id.trim().to_string();
+    saved.kind == StorageKind::Official
+        && target.kind == StorageKind::Official
+        && !id(saved).is_empty()
+        && id(saved) != id(target)
+}
+
+/// 登录状态的截止时间已过却仍在等：同步进程那边没收尾，界面按超时处理。
+pub(crate) fn login_expired(l: &LoginView, now: i64) -> bool {
+    l.state == "waiting" && l.expires_at > 0 && now >= l.expires_at
+}
+
+pub(crate) const LOGIN_TIMED_OUT: &str = "登录已超时，请重试";
 
 /// 官方同步登录在向导里的进度。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -907,6 +926,22 @@ impl SyncUi {
             }
             // 解析失败走正常回执：要口令（或口令不对）就露出口令框，其余就地报错。
             WizOp::InspectLink => match parse_inspect(rs.first().unwrap_or(&Value::Null)) {
+                LinkInspect::Preview(rows)
+                    if link_switches_account(
+                        &self.saved.borrow(),
+                        &link_target(rs.first().unwrap_or(&Value::Null)),
+                    ) =>
+                {
+                    *self.link_target.borrow_mut() = None;
+                    self.link_official.set(false);
+                    self.wiz_err.set(String::new());
+                    self.link_ack.set(false);
+                    self.link_reject.set(format!(
+                        "{}。{SWITCH_ACCOUNT_HINT}",
+                        wind_sync_ipc::LINK_ERR_OTHER_ACCOUNT
+                    ));
+                    self.link_rows.set(rows);
+                }
                 LinkInspect::Preview(rows) => {
                     let target = link_target(rs.first().unwrap_or(&Value::Null));
                     self.link_official.set(target.kind == StorageKind::Official);
@@ -984,7 +1019,12 @@ impl SyncUi {
                 self.wiz_remote_init.set(flag("remote_initialized"));
                 let needs = StatusView::parse(&status).needs_identity;
                 let next = next_step(WizStep::Login, flag("joined"), "", needs);
-                self.go(next, WizStep::Login, "");
+                let mode = if self.login_expect.borrow().is_some() && !self.link_mode.get() {
+                    "relogin"
+                } else {
+                    ""
+                };
+                self.go(next, WizStep::Login, mode);
             }
         }
     }
@@ -993,6 +1033,7 @@ impl SyncUi {
 
     fn reset_login(&self) {
         self.login_phase.set(LoginPhase::Idle);
+        self.login_id.set(0);
         self.login_method.set(String::new());
         self.login_url.set(String::new());
         self.login_code.set(String::new());
@@ -1133,6 +1174,8 @@ impl SyncUi {
             return;
         }
         self.login_phase.set(LoginPhase::Waiting);
+        self.login_id
+            .set(reply.get("id").and_then(Value::as_u64).unwrap_or(0));
         let s = |k: &str| reply.get(k).and_then(Value::as_str).unwrap_or_default();
         if !s("user_code").is_empty() {
             self.login_code.set(s("user_code").to_string());
@@ -1149,15 +1192,23 @@ impl SyncUi {
         let Some(l) = l else {
             return;
         };
-        if !self.wizard.get() || !self.login_waiting() {
+        // 只认本次回执里的那次登录；回执未到（Starting）时编号未知，一概不看
+        if !self.wizard.get()
+            || self.login_phase.get() != LoginPhase::Waiting
+            || l.id != self.login_id.get()
+        {
+            return;
+        }
+        if login_expired(l, chrono::Utc::now().timestamp()) {
+            self.send_login_cancel();
+            self.login_err.set(LOGIN_TIMED_OUT.to_string());
+            self.login_hint.set(String::new());
+            self.settle_login(LoginPhase::Failed);
             return;
         }
         if l.state == "waiting" && l.method == self.login_method.get() && !l.user_code.is_empty() {
             self.login_code.set(l.user_code.clone());
             self.login_uri.set(l.verification_uri.clone());
-        }
-        if self.login_phase.get() != LoginPhase::Waiting {
-            return;
         }
         match l.state.as_str() {
             // 有命令在途时先不动，命令结束后的状态刷新会再带来 ok。

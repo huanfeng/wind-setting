@@ -839,6 +839,12 @@ fn wizard_after_clear_starts_blank_and_asks_password() {
     });
     ui.open_wizard();
     assert_eq!(
+        ui.storage_form().kind,
+        StorageKind::Official,
+        "清除后向导默认官方同步"
+    );
+    ui.backend.set(StorageKind::Webdav.choice_index());
+    assert_eq!(
         (ui.wd_url.get(), ui.wd_user.get()),
         (String::new(), String::new())
     );
@@ -1027,6 +1033,16 @@ fn storage_card_official_rows() {
     assert!(!ui.remote_writable.get());
 }
 
+/// 收到首份状态前不显示「需要登录」：默认的空状态没有令牌，会让这一行闪一下。
+#[test]
+fn relogin_row_waits_for_first_status() {
+    let ui = SyncUi::new();
+    official_saved(&ui);
+    assert!(!ui.needs_relogin.get());
+    ui.apply_status(&json!({ "installed": true, "joined": true, "has_secret": false }));
+    assert!(ui.needs_relogin.get());
+}
+
 #[test]
 fn storage_card_offers_relogin_when_token_invalid() {
     let ui = SyncUi::new();
@@ -1063,9 +1079,10 @@ fn login_page_shows_device_code() {
     ui.wizard_next();
     ui.use_device_code();
     assert_eq!(ui.login_method.get(), "device");
+    ui.on_wizard(WizOp::LoginStart, Ok(vec![json!({ "id": 1 })]));
     ui.apply_status(&json!({
         "installed": true,
-        "login": { "state": "waiting", "method": "device",
+        "login": { "id": 1, "state": "waiting", "method": "device",
                    "user_code": "WXYZ-1234", "verification_uri": "https://example.com/device" }
     }));
     assert_eq!(ui.login_code.get(), "WXYZ-1234");

@@ -1686,3 +1686,40 @@ fn official_link_preview_and_fingerprint() {
         &official_form()
     ));
 }
+
+#[test]
+fn wizard_defaults_to_official_when_unconfigured_or_unknown() {
+    assert_eq!(wizard_default_kind(&Form::default()), StorageKind::Official);
+    let unknown = Form::from_settings(&json!({ "backend": { "type": "unknown" } }));
+    assert_eq!(wizard_default_kind(&unknown), StorageKind::Official);
+    let dav = Form {
+        wd_url: "https://a/dav/".into(),
+        wd_user: "u".into(),
+        ..Form::default()
+    };
+    assert_eq!(wizard_default_kind(&dav), StorageKind::Webdav);
+}
+
+/// 官方同步不用「跳过证书验证」：摘要与配置文本确认页都不提它。
+#[test]
+fn official_ignores_skip_cert_in_summary_and_preview() {
+    let f = Form::from_settings(&json!({
+        "skip_cert_verify": true,
+        "backend": { "type": "official", "account_id": "acc-1", "account": "a***" },
+    }));
+    assert!(!storage_summary(&f).contains("跳过证书验证"));
+    let rows = link_preview_rows(&json!({
+        "backend": { "type": "official", "account_id": "acc-1", "account": "a***" },
+        "skip_cert_verify": true,
+    }));
+    assert!(rows.iter().all(|(k, _)| k != "证书验证"), "{rows:?}");
+}
+
+#[test]
+fn login_view_parses_id_and_deadline() {
+    let st = StatusView::parse(&json!({
+        "login": { "id": 7, "state": "waiting", "expires_at": 1_900_000_000 }
+    }));
+    let l = st.login.unwrap();
+    assert_eq!((l.id, l.expires_at), (7, 1_900_000_000));
+}

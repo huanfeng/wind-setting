@@ -35,7 +35,7 @@
 //! | `inspect_link` | `{link, passphrase?}` | `{encrypted, backend, skip_cert_verify}`（只解析不连接）；解析失败回 `{error_code, error}` |
 //! | `import_link` | `{link, passphrase?}` | `{ok, settings}`（设置已由 core 写下；最长等约 3 分钟） |
 //! | `clear_config` | `{confirm: true}` | `{ok}`（本机回到未配置；不动本机数据与远端） |
-//! | `login_start` | `{method, expect_account?}`（官方同步登录：`browser` / `device`） | `{url}` 或 `{user_code, verification_uri}`（进度见状态里的 `login`） |
+//! | `login_start` | `{method, expect_account?}`（官方同步登录：`browser` / `device`） | `{id, url}` 或 `{id, user_code, verification_uri}`（进度见状态里 `id` 相同的 `login`） |
 //! | `login_cancel` | | `{ok}` |
 
 mod dialogs;
@@ -251,6 +251,8 @@ pub struct SyncUi {
     remote_writable: Signal<bool>,
     /// 最近一次状态；设置先到时存储卡的官方同步行据它重算。
     last_status: Rc<RefCell<StatusView>>,
+    /// 已收到过状态：之前 `last_status` 是默认值，不能据此判断要不要登录。
+    status_received: Rc<Cell<bool>>,
     /// 正在统计或正在同步：「刷新」置灰（同步中 core 会拒绝）。
     usage_busy: Signal<bool>,
     syncing: Signal<bool>,
@@ -290,6 +292,8 @@ pub struct SyncUi {
     id_err: Signal<String>,
     /// 官方同步登录（向导登录步）：进度、方式、授权页、验证码与输入页、错误。
     login_phase: Signal<LoginPhase>,
+    /// 本向导这次登录的编号（`login_start` 回执的 `id`）；只认同编号的登录状态。
+    login_id: Rc<Cell<u64>>,
     login_method: Signal<String>,
     login_url: Signal<String>,
     login_code: Signal<String>,
@@ -438,6 +442,7 @@ impl SyncUi {
             needs_relogin: signal(false),
             remote_writable: signal(true),
             last_status: Rc::new(RefCell::new(StatusView::default())),
+            status_received: Rc::new(Cell::new(false)),
             usage_busy: signal(false),
             syncing: signal(false),
             usage_ready: signal(false),
@@ -463,6 +468,7 @@ impl SyncUi {
             id_group_pick: signal(0),
             id_err: s(),
             login_phase: signal(LoginPhase::Idle),
+            login_id: Rc::new(Cell::new(0)),
             login_method: s(),
             login_url: s(),
             login_code: s(),
@@ -667,6 +673,7 @@ impl SyncUi {
         ));
         self.mass_text.set(pick(ErrorKind::MassDelete, text));
         *self.last_status.borrow_mut() = s.clone();
+        self.status_received.set(true);
         self.update_storage_rows();
         self.update_residue();
         self.check_link_landed();
@@ -719,7 +726,8 @@ impl SyncUi {
         self.usage_warn.set(warn);
         self.manage_url.set(manage);
         self.remote_writable.set(writable);
-        self.needs_relogin.set(needs_login(&saved, &st));
+        self.needs_relogin
+            .set(self.status_received.get() && needs_login(&saved, &st));
     }
 
     /// 未知存储类型不算已配置：降级后状态快照可能仍报已加入，只读态要压过它。
@@ -829,7 +837,7 @@ impl SyncUi {
 
     fn reset_storage_form(&self) {
         let f = self.saved.borrow().clone();
-        self.backend.set(f.kind.choice_index());
+        self.backend.set(wizard_default_kind(&f).choice_index());
         self.wd_url.set(f.wd_url);
         self.wd_user.set(f.wd_user);
         self.s3_endpoint.set(f.s3_endpoint);

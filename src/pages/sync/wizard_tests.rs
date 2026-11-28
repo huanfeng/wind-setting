@@ -245,6 +245,7 @@ fn identity_view_with_empty_roster_only_offers_new_group() {
 fn storage_step_rejects_missing_password_without_advancing() {
     let ui = SyncUi::new();
     ui.open_wizard();
+    ui.backend.set(StorageKind::Webdav.choice_index());
     ui.wd_url.set("https://dav/".into());
     ui.wd_user.set("u".into());
     ui.wizard_next();
@@ -256,6 +257,7 @@ fn storage_step_rejects_missing_password_without_advancing() {
 fn storage_step_advances_and_clears_secret_on_dispatch() {
     let ui = SyncUi::new();
     ui.open_wizard();
+    ui.backend.set(StorageKind::Webdav.choice_index());
     ui.wd_url.set("https://dav/".into());
     ui.wd_user.set("u".into());
     ui.wd_password.set("hunter2".into());
@@ -487,6 +489,7 @@ fn retry_allowed_only_when_password_already_stored() {
 fn test_retry_follows_failed_step() {
     let ui = SyncUi::new();
     ui.open_wizard();
+    ui.backend.set(StorageKind::Webdav.choice_index());
     ui.wd_url.set("https://dav/".into());
     ui.wd_user.set("u".into());
     ui.wd_password.set("pw".into());
@@ -1347,6 +1350,33 @@ fn relogin_with_switch_on_binds_and_tests() {
     );
 }
 
+/// 重新登录而总开关开着：完成页说同步会继续。
+#[test]
+fn relogin_with_switch_on_says_sync_continues() {
+    let ui = SyncUi::new();
+    ui.apply_form(&Form::from_settings(&json!({
+        "enabled": true,
+        "backend": { "type": "official", "account_id": "acc-1", "account": "a***" },
+    })));
+    ui.open_relogin();
+    ui.on_wizard(WizOp::LoginStart, Ok(vec![json!({ "url": "https://a/" })]));
+    ui.apply_status(&json!({
+        "installed": true,
+        "login": { "state": "ok", "account_id": "acc-1", "account": "a***" }
+    }));
+    assert_eq!(ui.login_phase.get(), LoginPhase::Binding);
+    ui.on_wizard(
+        WizOp::Bind,
+        Ok(vec![
+            json!({ "ok": true }),
+            json!({ "ok": true, "remote_initialized": true, "joined": true }),
+            json!({ "installed": true, "joined": true }),
+        ]),
+    );
+    assert_eq!(ui.wiz_step.get(), WizStep::Done);
+    assert_eq!(ui.wiz_done.get(), "已重新登录，同步会继续。");
+}
+
 #[test]
 fn other_account_hint_only_when_reconfiguring_official() {
     use wind_sync_ipc::LINK_ERR_OTHER_ACCOUNT;
@@ -1391,4 +1421,98 @@ fn unknown_saved_storage_does_not_save_as_official_before_login() {
     ui.wizard_next();
     assert_eq!(ui.wiz_step.get(), WizStep::Login);
     assert_eq!(ui.saved.borrow().kind, StorageKind::Unknown);
+}
+
+/// 已存官方账号 A 时导入账号 B 的配置文本：确认页就拦下，不给「登录并导入」。
+#[test]
+fn link_of_other_official_account_is_refused_before_login() {
+    let saved = official("acc-0");
+    let target = link_target(&official_inspected().unwrap()[0]);
+    assert!(link_switches_account(&saved, &target));
+    assert!(
+        !link_switches_account(&official("acc-1"), &target),
+        "同账号照常"
+    );
+    assert!(
+        !link_switches_account(&webdav(), &target),
+        "原先不是官方同步照常"
+    );
+    assert!(!link_switches_account(&saved, &webdav()));
+
+    let _m = MockRun::start();
+    let ui = link_wizard(true);
+    ui.apply_form(&saved);
+    ui.link_text.set("windinput-sync#abc".into());
+    ui.on_wizard(WizOp::InspectLink, official_inspected());
+    assert!(!ui.link_official.get());
+    assert!(ui.link_reject.get().contains(SWITCH_ACCOUNT_HINT));
+    super::SENT.with(|s| s.borrow_mut().clear());
+    ui.inline_rpc.set(true);
+    ui.link_ack.set(true);
+    ui.wizard_next();
+    assert!(sent_ops().is_empty(), "不发起登录：{:?}", sent_ops());
+    assert_ne!(ui.wiz_step.get(), WizStep::Login);
+}
+
+/// 登录绑定时关掉「跳过证书验证」：官方同步不用这个开关。
+#[test]
+fn official_bind_clears_skip_cert() {
+    let form = Form {
+        skip_cert_verify: true,
+        ..webdav()
+    };
+    for steps in [
+        official_bind_steps(&form, "acc-1", "a***"),
+        official_relogin_off_steps(&form, "acc-1", "a***"),
+    ] {
+        assert!(steps[0].1["settings"].get("skip_cert_verify").is_none());
+    }
+}
+
+/// 只认本次回执编号的登录状态：编号不同的 ok / error 都不理。
+#[test]
+fn login_status_with_other_id_is_ignored() {
+    let ui = official_wizard();
+    ui.on_wizard(
+        WizOp::LoginStart,
+        Ok(vec![json!({ "id": 5, "url": "https://a/" })]),
+    );
+    ui.apply_status(&json!({
+        "installed": true,
+        "login": { "id": 4, "state": "ok", "account_id": "old" }
+    }));
+    ui.apply_status(&json!({
+        "installed": true,
+        "login": { "id": 4, "state": "error", "error": "已取消登录" }
+    }));
+    assert_eq!(ui.login_phase.get(), LoginPhase::Waiting);
+    ui.apply_status(&json!({
+        "installed": true,
+        "login": { "id": 5, "state": "error", "error": "已取消登录" }
+    }));
+    assert_eq!(ui.login_phase.get(), LoginPhase::Failed);
+}
+
+/// 截止时间已过仍在等：按超时失败，并取消同步进程里的这次登录。
+#[test]
+fn expired_waiting_login_fails_as_timed_out() {
+    let l = |expires_at| LoginView {
+        state: "waiting".into(),
+        expires_at,
+        ..LoginView::default()
+    };
+    assert!(login_expired(&l(100), 100));
+    assert!(!login_expired(&l(100), 99));
+    assert!(!login_expired(&l(0), 1_000), "截止时间未知不判超时");
+
+    let _m = MockRun::start();
+    let ui = inline_official_wizard();
+    super::SENT.with(|s| s.borrow_mut().clear());
+    ui.apply_status(&json!({
+        "installed": true,
+        "login": { "state": "waiting", "method": "browser", "expires_at": 1 }
+    }));
+    assert_eq!(ui.login_phase.get(), LoginPhase::Failed);
+    assert_eq!(ui.login_err.get(), LOGIN_TIMED_OUT);
+    assert_eq!(sent_ops(), ["login_cancel"]);
 }

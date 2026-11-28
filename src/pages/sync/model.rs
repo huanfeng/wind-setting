@@ -290,6 +290,8 @@ impl OfficialView {
 /// 进行中或刚结束的登录。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct LoginView {
+    /// 这次登录的编号，与 `login_start` 回执的 `id` 相同。
+    pub id: u64,
     /// `waiting` / `ok` / `error`。
     pub state: String,
     /// `browser` / `device` / `app`。
@@ -297,6 +299,8 @@ pub(crate) struct LoginView {
     pub url: String,
     pub user_code: String,
     pub verification_uri: String,
+    /// 本次登录的截止时间（Unix 秒）；0 = 未知。
+    pub expires_at: i64,
     pub account_id: String,
     pub account: String,
     pub error: String,
@@ -307,11 +311,13 @@ impl LoginView {
         v.is_object().then(|| {
             let s = |k: &str| str_field(v, k);
             LoginView {
+                id: v.get("id").and_then(Value::as_u64).unwrap_or(0),
                 state: s("state"),
                 method: s("method"),
                 url: s("url"),
                 user_code: s("user_code"),
                 verification_uri: s("verification_uri"),
+                expires_at: v.get("expires_at").and_then(Value::as_i64).unwrap_or(0),
                 account_id: s("account_id"),
                 account: s("account"),
                 error: s("error"),
@@ -668,7 +674,8 @@ pub(crate) const SKIP_CERT_WARN: &str = "跳过后无法确认连到的是不是
 /// 存储卡的摘要：类型与地址；跳过证书验证时标出来。
 pub(crate) fn storage_summary(f: &Form) -> String {
     let base = storage_location(f);
-    if f.skip_cert_verify && !f.backend_blank() {
+    // 官方同步不用这个开关
+    if f.skip_cert_verify && !f.backend_blank() && f.kind != StorageKind::Official {
         format!("{base} · 跳过证书验证")
     } else {
         base
@@ -859,6 +866,9 @@ pub(crate) fn link_preview_rows(v: &Value) -> Vec<(String, String)> {
             row("用户名", &f.wd_user),
         ]
     };
+    if f.kind == StorageKind::Official {
+        return rows;
+    }
     rows.push(row(
         "证书验证",
         if f.skip_cert_verify {
@@ -1147,6 +1157,15 @@ impl StorageKind {
 
     pub fn from_choice(i: usize) -> StorageKind {
         STORAGE_CHOICES.get(i).map_or(StorageKind::Webdav, |c| c.0)
+    }
+}
+
+/// 向导打开时选中的存储类型：未配置或类型未知时默认官方同步，否则沿用已保存的。
+pub(crate) fn wizard_default_kind(saved: &Form) -> StorageKind {
+    if saved.kind == StorageKind::Unknown || saved.backend_blank() {
+        StorageKind::Official
+    } else {
+        saved.kind
     }
 }
 
