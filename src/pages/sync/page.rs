@@ -1,4 +1,4 @@
-//! 同步页的卡片：向导、状态、本机、设备、内容、存储、安全；未配置时只有向导卡，其余连同二级导航一起隐藏。
+//! 同步页的卡片：向导、状态、本机、设备、内容、存储、安全；未配置时只有向导卡（二级导航也只列它）。
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -25,14 +25,13 @@ pub(super) const BTN_MODIFY: &str = "修改…";
 pub(super) const ROW_GROUP: &str = "同步组";
 pub(super) const ROW_USAGE: &str = "已用空间";
 
-/// 向导卡的说明与按钮，随是否已配置。
-pub(super) fn wizard_text(configured: bool) -> &'static str {
-    if configured {
-        "已配置；要换一个同步库可重新配置"
-    } else {
-        "用 WebDAV 或 S3 在多台设备间同步，数据先在本机加密"
-    }
-}
+/// 未配置时向导卡首行的介绍。
+pub(super) const WIZARD_INTRO: &str = "用 WebDAV 或 S3 在多台设备间同步，数据先在本机加密";
+/// 已配置时向导卡首行的标题（说明是存储摘要）。
+pub(super) const WIZARD_CONFIGURED: &str = "已配置";
+pub(super) const BTN_IMPORT_LINK: &str = "从配置文本导入…";
+pub(super) const BTN_EXPORT_LINK: &str = "导出配置文本…";
+pub(super) const BTN_CLEAR: &str = "清除同步配置…";
 
 pub(super) fn wizard_button(configured: bool) -> &'static str {
     if configured {
@@ -91,9 +90,38 @@ fn value_and(text: Signal<String>, button: Element) -> Element {
         .child(button)
 }
 
-/// 向导卡：未配置是一句介绍 + 「开始配置…」，已配置是「重新配置…」。
+/// 向导卡：配置的唯一入口。首行是介绍（未配置）或存储摘要（已配置）+ 开始 / 重新配置；
+/// 下面一行是从配置文本导入，已配置时另有导出配置文本与清除同步配置。
 fn wizard_card(ui: &SyncUi) -> Element {
-    let installed = ui.installed;
+    let (installed, busy, cfg) = (ui.installed, ui.busy, ui.configured);
+    let ready = move || installed.get() && !busy.get();
+    let (u_start, u_again, u_import, u_export, u_clear) =
+        (ui.clone(), ui.clone(), ui.clone(), ui.clone(), ui.clone());
+    let actions = Element::row()
+        .width_match()
+        .cross(Align::Center)
+        .spacing(8)
+        .padding_xy(0, 10)
+        .child(
+            btn2(BTN_IMPORT_LINK)
+                .enabled_when(ready)
+                .on_click(move |_| u_import.open_wizard_link()),
+        )
+        .child(
+            btn2(BTN_EXPORT_LINK)
+                .enabled_when(ready)
+                .on_click(move |_| u_export.open_link_export())
+                .visible_when(move || cfg.get()),
+        )
+        .child(Element::leaf().weight(1.0))
+        .child(
+            Element::button(BTN_CLEAR)
+                .small()
+                .danger()
+                .enabled_when(move || !busy.get())
+                .on_click(move |_| u_clear.open_clear_dialog())
+                .visible_when(move || cfg.get()),
+        );
     section_items(
         NAV[0],
         vec![
@@ -108,28 +136,28 @@ fn wizard_card(ui: &SyncUi) -> Element {
                 .padding_xy(0, 10),
                 vis(move || !installed.get()),
             ),
-            wizard_row(ui, false),
-            wizard_row(ui, true),
+            CardItem::RowWhen(
+                setting_row(
+                    WIZARD_INTRO,
+                    None,
+                    btn(wizard_button(false))
+                        .enabled_when(ready)
+                        .on_click(move |_| u_start.open_wizard()),
+                ),
+                vis(move || !cfg.get()),
+            ),
+            CardItem::RowWhen(
+                setting_row_desc_signal(
+                    WIZARD_CONFIGURED,
+                    ui.storage_brief,
+                    btn2(wizard_button(true))
+                        .enabled_when(ready)
+                        .on_click(move |_| u_again.open_wizard()),
+                ),
+                vis(move || cfg.get()),
+            ),
+            CardItem::Row(actions),
         ],
-    )
-}
-
-fn wizard_row(ui: &SyncUi, configured: bool) -> CardItem {
-    let (installed, busy, cfg) = (ui.installed, ui.busy, ui.configured);
-    let u = ui.clone();
-    CardItem::RowWhen(
-        setting_row(
-            wizard_text(configured),
-            None,
-            if configured {
-                btn2(wizard_button(true))
-            } else {
-                btn(wizard_button(false))
-            }
-            .enabled_when(move || installed.get() && !busy.get())
-            .on_click(move |_| u.open_wizard()),
-        ),
-        vis(move || cfg.get() == configured),
     )
 }
 
@@ -395,9 +423,10 @@ fn content_card(ui: &SyncUi) -> Element {
     )
 }
 
+/// 存储卡：位置摘要与已用空间；换存储走向导卡的「重新配置…」。
 fn storage_card(ui: &SyncUi) -> Element {
-    let (u, busy) = (ui.clone(), ui.busy);
-    let (u_refresh, u_detail, u_link) = (ui.clone(), ui.clone(), ui.clone());
+    let busy = ui.busy;
+    let (u_refresh, u_detail) = (ui.clone(), ui.clone());
     let (usage_busy, ready, syncing) = (ui.usage_busy, ui.usage_ready, ui.syncing);
     section_items(
         NAV[5],
@@ -405,16 +434,7 @@ fn storage_card(ui: &SyncUi) -> Element {
             CardItem::Row(setting_row_desc_signal(
                 "存储位置",
                 ui.storage_summary,
-                btn2("更换存储…")
-                    .enabled_when(move || !busy.get())
-                    .on_click(move |_| u.open_storage_dialog()),
-            )),
-            CardItem::Row(setting_row(
-                "从配置文本导入",
-                Some("用另一台设备导出的配置文本换成它的存储与同步密钥"),
-                btn2("导入…")
-                    .enabled_when(move || !busy.get())
-                    .on_click(move |_| u_link.open_wizard_link()),
+                Element::leaf(),
             )),
             CardItem::Row(setting_row_desc_signal(
                 ROW_USAGE,

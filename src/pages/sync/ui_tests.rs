@@ -2,18 +2,6 @@ use super::*;
 use serde_json::json;
 
 #[test]
-fn secret_inputs_are_cleared_after_storage_save_dispatch() {
-    let ui = SyncUi::new();
-    ui.wd_password.set("hunter2".into());
-    ui.s3_secret.set("sk".into());
-    // 单测无 tx，命令发不出去；提交动作本身必须已清掉输入。
-    ui.save_storage();
-    assert_eq!(ui.storage_err.get(), "");
-    assert_eq!(ui.wd_password.get(), "");
-    assert_eq!(ui.s3_secret.get(), "");
-}
-
-#[test]
 fn secret_hint_follows_saved_backend_and_has_secret() {
     let ui = SyncUi::new();
     assert_eq!(ui.secret_hint.get(), "未设置");
@@ -25,23 +13,6 @@ fn secret_hint_follows_saved_backend_and_has_secret() {
     assert_eq!(ui.secret_hint.get(), "如已保存过密码可留空");
     ui.apply_status(&json!({ "installed": true, "has_secret": true }));
     assert!(ui.secret_hint.get().starts_with("已保存"));
-}
-
-#[test]
-fn storage_move_without_password_keeps_dialog_inputs() {
-    let ui = SyncUi::new();
-    *ui.saved.borrow_mut() = Form {
-        enabled: true,
-        wd_url: "https://a/dav/".into(),
-        wd_user: "u".into(),
-        ..Form::default()
-    };
-    ui.reset_storage_form();
-    ui.wd_url.set("https://b/dav/".into());
-    ui.wd_user.set("u2".into());
-    ui.save_storage();
-    assert_eq!(ui.storage_err.get(), "更换了存储位置，请填写新位置的密码");
-    assert_eq!(ui.wd_user.get(), "u2", "没发出去就不清，免得重填");
 }
 
 #[test]
@@ -69,14 +40,29 @@ fn layout_texts_follow_the_spec() {
     );
     assert_eq!((BTN_MODIFY, ROW_GROUP), ("修改…", "同步组"));
     assert_eq!(
-        wizard_text(false),
+        WIZARD_INTRO,
         "用 WebDAV 或 S3 在多台设备间同步，数据先在本机加密"
     );
-    assert_eq!(wizard_text(true), "已配置；要换一个同步库可重新配置");
     assert_eq!(
         (wizard_button(false), wizard_button(true)),
         ("开始配置…", "重新配置…")
     );
+    assert_eq!(
+        (BTN_IMPORT_LINK, BTN_EXPORT_LINK, BTN_CLEAR),
+        ("从配置文本导入…", "导出配置文本…", "清除同步配置…")
+    );
+}
+
+#[test]
+fn wizard_card_shows_brief_storage_once_loaded() {
+    let ui = SyncUi::new();
+    assert_eq!(ui.storage_brief.get(), "未设置");
+    ui.apply_form(&Form {
+        wd_url: "https://dav.example.com/dav/".into(),
+        wd_user: "me".into(),
+        ..Form::default()
+    });
+    assert_eq!(ui.storage_brief.get(), "WebDAV · dav.example.com");
 }
 
 #[test]
@@ -97,6 +83,15 @@ fn hooks_open_their_dialog_signals() {
     ui.open_wizard();
     assert!(ui.rename_dialog.get() && ui.group_dialog.get());
     assert!(ui.identity_dialog.get() && ui.wizard.get());
+}
+
+#[test]
+fn key_view_and_link_export_are_separate_dialogs() {
+    let ui = SyncUi::new();
+    ui.open_link_export();
+    assert!(ui.link_export_dialog.get() && !ui.export_dialog.get());
+    ui.close_link_export();
+    assert!(!ui.link_export_dialog.get());
 }
 
 #[test]
@@ -421,105 +416,6 @@ fn unconfigured_switch_shows_off() {
 
 const KEY: &str = "abcd-efgh-ijkl-mnop-qrst-uvwx-yz23-4567-abcd-efgh-ijkl-mnop-qrst";
 
-fn test_ok(init: bool, joined: bool) -> Result<Vec<Value>, (usize, String)> {
-    Ok(vec![
-        json!({ "ok": true }),
-        json!({ "ok": true }),
-        json!({ "ok": true, "remote_initialized": init, "joined": joined }),
-    ])
-}
-
-fn open_storage(ui: &SyncUi) {
-    ui.open_storage_dialog();
-    *ui.storage_sent.borrow_mut() = Some(Form {
-        wd_url: "https://b/dav/".into(),
-        wd_user: "u".into(),
-        ..Form::default()
-    });
-}
-
-#[test]
-fn storage_on_empty_location_offers_create_then_shows_key() {
-    let ui = SyncUi::new();
-    open_storage(&ui);
-    ui.on_wizard(WizOp::StorageSave, test_ok(false, false));
-    assert!(ui.storage_dialog.get());
-    assert_eq!(ui.storage_stage.get(), StorageStage::Create);
-    assert_eq!(
-        ui.saved.borrow().wd_url,
-        "https://b/dav/",
-        "设置已换到新位置"
-    );
-    ui.on_wizard(
-        WizOp::StorageCreate,
-        Ok(vec![json!({ "ok": true, "key": KEY })]),
-    );
-    assert_eq!(ui.storage_stage.get(), StorageStage::Created);
-    assert_eq!(ui.new_key.get(), KEY);
-    ui.close_storage_dialog();
-    assert!(ui.storage_dialog.get(), "没勾「我已保存」不能关");
-    ui.key_ack.set(true);
-    ui.close_storage_dialog();
-    assert!(!ui.storage_dialog.get());
-    assert_eq!(ui.new_key.get(), "", "关框即清掉密钥");
-}
-
-#[test]
-fn storage_on_existing_library_asks_key_then_identity() {
-    let ui = SyncUi::new();
-    open_storage(&ui);
-    ui.on_wizard(WizOp::StorageSave, test_ok(true, false));
-    assert_eq!(ui.storage_stage.get(), StorageStage::Join);
-    ui.join_storage();
-    assert_eq!(ui.storage_err.get(), "请粘贴同步密钥", "没贴不发");
-    assert!(!ui.busy.get());
-    ui.import_key.set("bad".into());
-    ui.on_wizard(WizOp::StorageJoin, Err((0, "同步密钥不对".into())));
-    assert_eq!(ui.storage_err.get(), "同步密钥不对");
-    assert_eq!(ui.import_key.get(), "bad", "失败不清，免得重贴");
-    assert!(ui.storage_dialog.get());
-    ui.import_key.set(KEY.into());
-    ui.on_wizard(
-        WizOp::StorageJoin,
-        Ok(vec![
-            json!({ "ok": true }),
-            json!({ "installed": true, "joined": true, "needs_identity": true }),
-        ]),
-    );
-    assert!(!ui.storage_dialog.get());
-    assert_eq!(ui.import_key.get(), "");
-    assert!(ui.identity_dialog.get(), "加入后要确认身份");
-}
-
-#[test]
-fn storage_already_joined_location_just_closes() {
-    let ui = SyncUi::new();
-    open_storage(&ui);
-    ui.on_wizard(WizOp::StorageSave, test_ok(true, true));
-    assert!(!ui.storage_dialog.get());
-    assert!(!ui.identity_dialog.get());
-}
-
-#[test]
-fn storage_test_failure_stays_on_form_with_error() {
-    let ui = SyncUi::new();
-    open_storage(&ui);
-    ui.on_wizard(WizOp::StorageSave, Err((2, "超时".into())));
-    assert!(ui.storage_dialog.get());
-    assert_eq!(ui.storage_stage.get(), StorageStage::Form);
-    assert_eq!(ui.storage_err.get(), "设置已保存，但连接新位置失败：超时");
-}
-
-#[test]
-fn storage_dialog_reopens_on_form_without_key() {
-    let ui = SyncUi::new();
-    ui.storage_stage.set(StorageStage::Created);
-    ui.new_key.set(KEY.into());
-    ui.open_storage_dialog();
-    assert_eq!(ui.storage_stage.get(), StorageStage::Form);
-    assert_eq!(ui.new_key.get(), "");
-}
-
 #[test]
 fn key_view_is_cleared_on_close() {
     let ui = SyncUi::new();
@@ -568,77 +464,12 @@ fn late_reset_key_is_dropped_after_close() {
 }
 
 #[test]
-fn storage_create_on_taken_location_recovers_own_key() {
-    let ui = SyncUi::new();
-    open_storage(&ui);
-    ui.storage_stage.set(StorageStage::Create);
-    ui.on_wizard(
-        WizOp::StorageCreate,
-        Err((0, "远端已有同步库，请粘贴同步密钥加入".into())),
-    );
-    assert_eq!(
-        ui.storage_stage.get(),
-        StorageStage::Create,
-        "先核对本机密钥"
-    );
-    ui.on_wizard(
-        WizOp::Recover { storage: true },
-        Ok(vec![
-            json!({ "ok": true, "remote_initialized": true, "joined": true }),
-        ]),
-    );
-    ui.on_wizard(
-        WizOp::RecoverExport { storage: true },
-        Ok(vec![json!({ "key": KEY })]),
-    );
-    assert_eq!(ui.storage_stage.get(), StorageStage::Created);
-    assert_eq!(ui.new_key.get(), KEY);
-}
-
-#[test]
-fn storage_create_on_foreign_library_switches_to_join() {
-    let ui = SyncUi::new();
-    open_storage(&ui);
-    ui.storage_stage.set(StorageStage::Create);
-    ui.on_wizard(
-        WizOp::StorageCreate,
-        Err((0, "远端已有同步库，请粘贴同步密钥加入".into())),
-    );
-    ui.on_wizard(
-        WizOp::Recover { storage: true },
-        Ok(vec![
-            json!({ "ok": true, "remote_initialized": true, "joined": false }),
-        ]),
-    );
-    assert_eq!(ui.storage_stage.get(), StorageStage::Join);
-}
-
-#[test]
-fn storage_join_on_empty_location_switches_to_create() {
-    let ui = SyncUi::new();
-    open_storage(&ui);
-    ui.storage_stage.set(StorageStage::Join);
-    ui.on_wizard(WizOp::StorageJoin, Err((0, "远端还没有同步库".into())));
-    assert_eq!(ui.storage_stage.get(), StorageStage::Create);
-}
-
-#[test]
 fn reset_dialog_stays_open_while_reset_in_flight() {
     let ui = SyncUi::new();
     ui.open_reset_dialog();
     ui.busy.set(true);
     ui.close_reset_dialog();
     assert!(ui.reset_dialog.get(), "新密钥回来前关框会把它丢掉");
-}
-
-#[test]
-fn switching_storage_join_to_create_clears_pasted_key() {
-    let ui = SyncUi::new();
-    open_storage(&ui);
-    ui.storage_stage.set(StorageStage::Join);
-    ui.import_key.set("pasted".into());
-    ui.on_wizard(WizOp::StorageJoin, Err((0, "远端还没有同步库".into())));
-    assert_eq!(ui.import_key.get(), "");
 }
 
 // ───────────────────────────── 同步内容与清除已移除设备 ─────────────────────────────
@@ -885,6 +716,9 @@ fn exported_link_is_copied_only_while_dialog_open() {
     assert_eq!(*clip.borrow(), "", "框已关，凭据不进剪贴板");
     assert!(res.toast.is_none(), "也不报「已复制」");
     ui.export_dialog.set(true);
+    let _ = windui::testing::run_with_ctx_in(&mut tree, root, |ctx| ui.on_msg(ctx, reply()));
+    assert_eq!(*clip.borrow(), "", "只开着「查看…」不算");
+    ui.link_export_dialog.set(true);
     let res = windui::testing::run_with_ctx_in(&mut tree, root, |ctx| ui.on_msg(ctx, reply()));
     assert_eq!(*clip.borrow(), "windinput-sync#x");
     assert_eq!(
@@ -894,12 +728,15 @@ fn exported_link_is_copied_only_while_dialog_open() {
 }
 
 #[test]
-fn closing_export_forgets_passphrase() {
+fn closing_link_export_forgets_passphrase() {
     let ui = SyncUi::new();
-    ui.export_dialog.set(true);
+    ui.open_link_export();
     ui.export_pass.set("pw".into());
-    ui.close_export();
+    ui.close_link_export();
     assert_eq!(ui.export_pass.get(), "");
+    ui.export_pass.set("left".into());
+    ui.open_link_export();
+    assert_eq!(ui.export_pass.get(), "", "重开从空口令开始");
 }
 
 #[test]
@@ -923,11 +760,73 @@ fn self_card_name_follows_status_then_settings() {
 #[test]
 fn short_export_passphrase_is_refused_without_sending() {
     let ui = SyncUi::new();
-    ui.export_dialog.set(true);
+    ui.open_link_export();
     ui.export_pass.set("short".into());
     ui.export_link();
     assert_eq!(ui.export_err.get(), "口令至少 8 个字符，或留空不加密");
     assert!(!ui.busy.get());
-    ui.close_export();
+    ui.close_link_export();
     assert_eq!(ui.export_err.get(), "");
+}
+
+// ───────────────────────────── 重置远端与清除配置 ─────────────────────────────
+
+#[test]
+fn reset_needs_the_confirm_word_typed() {
+    let ui = SyncUi::new();
+    ui.reset_typed.set("留着".into());
+    ui.open_reset_dialog();
+    assert_eq!(ui.reset_typed.get(), "", "每次打开都要重新输入");
+    ui.reset_typed.set("重置".into());
+    ui.confirm_reset();
+    ui.reset_typed.set(RESET_CONFIRM_WORD.into());
+    assert!(
+        ui.reset_guard.take().is_some(),
+        "没打对字时不消耗闸，也不发命令"
+    );
+}
+
+#[test]
+fn clear_config_needs_confirmation_and_resets_to_unconfigured() {
+    let ui = joined_ui(true);
+    ui.devices.set(vec![dev("d1", true, true, 0)]);
+    assert!(!ui.clear_guard.take(), "没点「清除同步配置…」不放行");
+    ui.open_clear_dialog();
+    assert!(ui.clear_dialog.get());
+    ui.close_clear_dialog();
+    assert!(
+        !ui.clear_dialog.get() && !ui.clear_guard.take(),
+        "取消即收闸"
+    );
+    ui.open_clear_dialog();
+    windui::testing::run_with_ctx(|ctx| {
+        ui.on_msg(
+            ctx,
+            SyncMsg::Command {
+                op: "clear_config".into(),
+                result: Ok(json!({ "ok": true })),
+            },
+        );
+    });
+    assert!(!ui.clear_dialog.get());
+    assert!(!ui.configured.get() && !ui.enabled.get());
+    assert!(ui.devices.get().is_empty() && !ui.devices_loaded.get());
+}
+
+#[test]
+fn clear_config_failure_keeps_dialog_and_rearms() {
+    let ui = joined_ui(true);
+    ui.open_clear_dialog();
+    ui.clear_guard.take();
+    windui::testing::run_with_ctx(|ctx| {
+        ui.on_msg(
+            ctx,
+            SyncMsg::Command {
+                op: "clear_config".into(),
+                result: Err("同步进程未运行".into()),
+            },
+        );
+    });
+    assert!(ui.clear_dialog.get() && ui.configured.get());
+    assert!(ui.clear_guard.take(), "失败后可直接再点一次");
 }

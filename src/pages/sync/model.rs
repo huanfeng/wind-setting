@@ -458,6 +458,16 @@ pub(crate) fn backend_location_changed(old: &Form, new: &Form) -> bool {
     }
 }
 
+/// 向导里改了存储位置时，密码框旁的提示。
+pub(crate) const RELOCATED_HINT: &str = "已更换存储位置，需重新填写密码";
+/// 同上时密码框的占位。
+pub(crate) const RELOCATED_PLACEHOLDER: &str = "新位置的密码";
+
+/// 改了已保存的存储位置、密码框还空着：显示 [`RELOCATED_HINT`]。
+pub(crate) fn relocated_without_secret(saved: &Form, new: &Form, secret: &str) -> bool {
+    secret.is_empty() && backend_location_changed(saved, new)
+}
+
 /// 一步 RPC：方法名 + 参数。
 pub(crate) type Step = (&'static str, Value);
 
@@ -564,45 +574,24 @@ fn storage_location(f: &Form) -> String {
     }
 }
 
-/// 「更换存储」的执行序列：存设置 → 存密码 → 测试连接。位置变了要重填存储密码（core 会清掉旧的）；
-/// 测试回执决定下一步是新建同步库、粘贴同步密钥加入，还是已加入直接完成（见 [`storage_stage_after_test`]）。
-pub(crate) fn storage_change_steps(
-    saved: &Form,
-    new: &Form,
-    secrets: Vec<Value>,
-) -> Result<Vec<Step>, &'static str> {
-    if backend_location_changed(saved, new) && secrets.is_empty() {
-        return Err("更换了存储位置，请填写新位置的密码");
+/// 向导卡的存储摘要：类型与主机（S3 另带桶名），不含路径与用户名。
+pub(crate) fn storage_brief(f: &Form) -> String {
+    if f.backend_blank() {
+        return "未设置".to_string();
     }
-    let mut cmds: Vec<(&'static str, Value)> =
-        secrets.into_iter().map(|a| ("set_secret", a)).collect();
-    cmds.push(("test_connection", json!({})));
-    Ok(save_steps(new.to_settings(), cmds))
-}
-
-/// 「更换存储」对话框所处的阶段。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StorageStage {
-    /// 填存储参数。
-    Form,
-    /// 新位置还没有同步库：给「在新位置创建同步库」。
-    Create,
-    /// 新位置已有同步库：粘贴同步密钥加入。
-    Join,
-    /// 已在新位置建库：显示新密钥，勾选已保存才能关。
-    Created,
-}
-
-/// 测试连接回执 → 下一阶段；`None` = 本机已加入该位置的同步库，直接完成。
-pub(crate) fn storage_stage_after_test(reply: &Value) -> Option<StorageStage> {
-    let b = |k: &str| reply.get(k).and_then(Value::as_bool).unwrap_or(false);
-    if !b("remote_initialized") {
-        Some(StorageStage::Create)
-    } else if b("joined") {
-        None
+    if f.s3 {
+        format!("S3 · {} · {}", url_host(&f.s3_endpoint), f.s3_bucket.trim())
     } else {
-        Some(StorageStage::Join)
+        format!("WebDAV · {}", url_host(&f.wd_url))
     }
+}
+
+/// 地址里的主机（含端口）；不像地址的原样返回。
+fn url_host(url: &str) -> String {
+    let u = url.trim();
+    let rest = u.split_once("://").map_or(u, |(_, r)| r);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    host.rsplit_once('@').map_or(host, |(_, h)| h).to_string()
 }
 
 /// 生成同步密钥并建库。单发：后面再带一步的话，那一步失败会连同回执里的密钥一起丢掉；状态由回执后的刷新带来。
@@ -870,6 +859,19 @@ pub(crate) const KEY_PLACEHOLDER: &str = "粘贴同步密钥";
 /// 安全卡「重置远端」行的说明。
 pub(crate) const RESET_DESC: &str =
     "清空远端全部同步数据并生成新的同步密钥，其他设备需要用新密钥重新加入";
+/// 「重置远端」确认框里要照打的文字。
+pub(crate) const RESET_CONFIRM_WORD: &str = "重置远端";
+
+/// 照打的文字对上了才放行重置（忽略首尾空白）。
+pub(crate) fn reset_word_ok(typed: &str) -> bool {
+    typed.trim() == RESET_CONFIRM_WORD
+}
+
+/// 「清除同步配置」确认框：清掉什么、不动什么。
+pub(crate) const CLEAR_WHAT: &str =
+    "将清除本机的同步设置、存储密码、同步密钥、设备号与同步状态，恢复到未配置。";
+pub(crate) const CLEAR_KEEP: &str =
+    "本机词库与学习数据、远端存储里的数据都不会动；之后可重新配置或从配置文本导入。";
 
 /// 同步间隔改了才要保存：返回带新间隔的设置，其余原样。
 pub(crate) fn interval_change(saved: &Form, v: f64) -> Option<Form> {
@@ -1508,6 +1510,7 @@ pub(crate) fn outcome(op: &str, r: &Result<Value, String>) -> Outcome {
         "purge_devices" => "清除已移除设备的数据",
         "refresh_usage" => "统计空间占用",
         "export_link" => "导出配置文本",
+        "clear_config" => "清除同步配置",
         other => other,
     };
     match r {
@@ -1544,6 +1547,7 @@ pub(crate) fn outcome(op: &str, r: &Result<Value, String>) -> Outcome {
                 "reset_remote" => "远端已重置，将以本机数据为准重新上传".to_string(),
                 "remove_device" => "已移除该设备".to_string(),
                 "purge_devices" => "已清除".to_string(),
+                "clear_config" => "已清除同步配置".to_string(),
                 "confirm_mass_delete" => "已确认，将把这些删除同步到所有设备".to_string(),
                 _ => format!("{label}成功"),
             };

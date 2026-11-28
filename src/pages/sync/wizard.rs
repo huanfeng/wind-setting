@@ -6,9 +6,10 @@
 //!
 //! - 第 2 步：先存设置（`enabled: true`），再 `set_secret`、`test_connection`（顺序见
 //!   [`save_steps`]），远端是否已初始化决定第 3 步是「生成同步密钥」还是「粘贴同步密钥」。
-//! - 第 1 步也可改用「从配置文本导入」：先 `inspect_link` 只解析、给用户核对存储位置，确认后 `import_link`
-//!   由 core 一次做完存设置、存密码、测连接、核对密钥，成功后直接到第 4 步。导入最长等约 3 分钟，
-//!   超时报「结果未知」时不当失败，提示刷新状态。
+//! - 向导卡「从配置文本导入…」用同一个对话框走另一条流程（与手动填写互不切换）：先 `inspect_link`
+//!   只解析、给用户核对存储位置，确认后 `import_link` 由 core 一次做完存设置、存密码、测连接、核对密钥，
+//!   成功后到本机身份或完成页。导入最长等约 3 分钟，超时报「结果未知」时不当失败，提示刷新状态。
+//! - 「重新配置…」同「开始配置…」，只是表单预填当前存储；换存储也走这里。
 //! - 第 3 步：生成同步密钥即建库，core 自动确认身份；显示密钥、勾选「我已保存同步密钥」后直接完成。
 //!   粘贴同步密钥加入之后必须确认身份，core 在那之前不同步。
 //!
@@ -48,7 +49,7 @@ impl WizStep {
     }
 }
 
-/// 向导、确认身份对话框与更换存储对话框发出的命令。
+/// 向导与确认身份对话框发出的命令。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WizOp {
     /// 保存存储设置并测试连接。
@@ -57,24 +58,17 @@ pub enum WizOp {
     CreateKey,
     /// 远端已有：粘贴同步密钥加入。
     ImportKey,
-    /// 更换存储：保存并测试新位置。
-    StorageSave,
-    /// 更换存储：在新位置建库。
-    StorageCreate,
-    /// 更换存储：粘贴同步密钥加入新位置的同步库。
-    StorageJoin,
     /// 建库时报远端已有同步库：测一次连接，看本机密钥能不能解开它（上次建库其实成功了）。
-    /// `storage` 区分更换存储对话框与向导。
-    Recover { storage: bool },
+    Recover,
     /// 本机密钥能解开：取回同步密钥，补给用户确认保存。
-    RecoverExport { storage: bool },
+    RecoverExport,
     /// 读设备名册（身份选项）。
     Devices,
     /// 按所选身份发命令。
     Confirm,
-    /// 第 1 步：解析配置文本（不连接），给用户确认存储位置。
+    /// 导入流程：解析配置文本（不连接），给用户确认存储位置。
     InspectLink,
-    /// 第 1 步：确认后导入配置文本。
+    /// 导入流程：确认后导入配置文本。
     ImportLink,
 }
 
@@ -83,10 +77,7 @@ impl WizOp {
     pub(super) fn yields_key(self) -> bool {
         matches!(
             self,
-            WizOp::CreateKey
-                | WizOp::StorageCreate
-                | WizOp::Recover { .. }
-                | WizOp::RecoverExport { .. }
+            WizOp::CreateKey | WizOp::Recover | WizOp::RecoverExport
         )
     }
 }
@@ -314,8 +305,17 @@ fn run_all(steps: Vec<Step>) -> Result<Vec<Value>, (usize, String)> {
 // ───────────────────────────── 界面状态 ─────────────────────────────
 
 impl SyncUi {
-    /// 「开始配置…」：从已保存的存储设置开始，清掉上次留下的一切。
+    /// 「开始配置…」/「重新配置…」：从已保存的存储设置开始，清掉上次留下的一切。
     pub(super) fn open_wizard(&self) {
+        self.open_wizard_as(false);
+    }
+
+    /// 向导卡「从配置文本导入…」：同一个对话框开在导入流程。
+    pub(super) fn open_wizard_link(&self) {
+        self.open_wizard_as(true);
+    }
+
+    fn open_wizard_as(&self, link: bool) {
         self.reset_storage_form();
         self.clear_secrets();
         self.clear_new_key();
@@ -329,25 +329,20 @@ impl SyncUi {
         self.wiz_needs_identity.set(false);
         self.wiz_err.set(String::new());
         self.wiz_done.set(String::new());
-        self.set_link_mode(false);
+        self.clear_link();
+        self.link_mode.set(link);
         self.reset_identity();
         self.wizard.set(true);
+        self.update_secret_hint();
     }
 
-    /// 存储卡「从配置文本导入…」：向导直接开在导入形态。
-    pub(super) fn open_wizard_link(&self) {
-        self.open_wizard();
-        self.link_mode.set(true);
-    }
-
-    /// 第 1 步在手动填写与从配置文本导入之间切换；切走时清掉另一边的输入与报错。
-    fn set_link_mode(&self, on: bool) {
+    /// 清掉导入流程的输入、解析结果与报错（导入成功或重开向导时）。
+    fn clear_link(&self) {
         self.link_text.set(String::new());
         self.link_pass.set(String::new());
         self.link_need_pass.set(false);
         *self.link_target.borrow_mut() = None;
         self.link_back();
-        self.link_mode.set(on);
     }
 
     /// 确认页「返回修改」：结果未知时不许（免得二次导入）。
@@ -378,8 +373,7 @@ impl SyncUi {
             )
         });
         if let Some(step) = step {
-            self.link_unknown.set(false);
-            self.set_link_mode(false);
+            self.clear_link();
             self.go(step, WizStep::Key, "import");
         }
     }
@@ -447,6 +441,7 @@ impl SyncUi {
         self.clear_secrets();
         self.clear_new_key();
         self.reset_storage_form();
+        self.update_secret_hint();
     }
 
     /// 状态卡「确认身份…」：与向导第 4 步同一份内容。
@@ -620,33 +615,16 @@ impl SyncUi {
         });
     }
 
-    /// 向导 / 确认身份 / 更换存储的回执。框已关才回来的结果只刷新页面，不再动对话框状态。
+    /// 向导 / 确认身份的回执。框已关才回来的结果只刷新页面，不再动对话框状态。
     pub(super) fn on_wizard(&self, op: WizOp, result: Result<Vec<Value>, (usize, String)>) {
         self.busy.set(false);
         self.key_pending.set(false);
         if op == WizOp::ImportLink {
             self.link_importing.set(false);
         }
-        if op == WizOp::StorageSave {
-            self.adopt_sent_storage(&result);
-        }
         let open = match op {
-            WizOp::Test
-            | WizOp::CreateKey
-            | WizOp::ImportKey
-            | WizOp::InspectLink
-            | WizOp::ImportLink => self.wizard.get(),
-            WizOp::Recover { storage } | WizOp::RecoverExport { storage } => {
-                if storage {
-                    self.storage_dialog.get()
-                } else {
-                    self.wizard.get()
-                }
-            }
             WizOp::Devices | WizOp::Confirm => self.wizard.get() || self.identity_dialog.get(),
-            WizOp::StorageSave | WizOp::StorageCreate | WizOp::StorageJoin => {
-                self.storage_dialog.get()
-            }
+            _ => self.wizard.get(),
         };
         if open {
             match result {
@@ -662,24 +640,12 @@ impl SyncUi {
         }
     }
 
-    /// 更换存储的保存回执：设置已写下（全部成功，或失败在设置之后）就把发出的表单当作已保存值，
-    /// 免得随后的间隔保存带着旧存储设置。
-    fn adopt_sent_storage(&self, result: &Result<Vec<Value>, (usize, String)>) {
-        let written = !matches!(result, Err((0, _)));
-        let sent = self.storage_sent.borrow_mut().take();
-        if let Some(f) = sent.filter(|_| written) {
-            self.storage_summary.set(storage_summary(&f));
-            *self.saved.borrow_mut() = f;
-        }
-    }
-
     fn wizard_failed(&self, op: WizOp, at: usize, e: &str) {
         let label = match op {
-            WizOp::Test | WizOp::Recover { .. } => "测试连接",
-            WizOp::CreateKey | WizOp::StorageCreate => "生成同步密钥",
-            WizOp::ImportKey | WizOp::StorageJoin => "加入同步库",
-            WizOp::RecoverExport { .. } => "读取同步密钥",
-            WizOp::StorageSave => "保存存储设置",
+            WizOp::Test | WizOp::Recover => "测试连接",
+            WizOp::CreateKey => "生成同步密钥",
+            WizOp::ImportKey => "加入同步库",
+            WizOp::RecoverExport => "读取同步密钥",
             WizOp::Devices => "读取设备列表",
             WizOp::Confirm => "确认身份",
             WizOp::InspectLink | WizOp::ImportLink => "导入配置文本",
@@ -697,10 +663,9 @@ impl SyncUi {
                 self.wiz_err.set(text);
             }
             // 远端已有同步库：可能是上次建库其实成功了而回执丢了，先核对本机密钥。
-            WizOp::CreateKey | WizOp::StorageCreate if e.contains(REMOTE_TAKEN) => {
-                let storage = op == WizOp::StorageCreate;
+            WizOp::CreateKey if e.contains(REMOTE_TAKEN) => {
                 self.spawn_wizard(
-                    WizOp::Recover { storage },
+                    WizOp::Recover,
                     vec![(
                         "sync.command",
                         json!({ "op": "test_connection", "args": {} }),
@@ -708,11 +673,9 @@ impl SyncUi {
                 );
             }
             // 远端其实是空的：改成生成形态。
-            WizOp::ImportKey | WizOp::StorageJoin if e.contains(REMOTE_EMPTY) => {
-                self.key_form(op == WizOp::StorageJoin, false, e);
-            }
+            WizOp::ImportKey if e.contains(REMOTE_EMPTY) => self.key_form(false, e),
             // 本机密钥解不开或读不到：只能粘贴加入。
-            WizOp::RecoverExport { storage } => self.key_form(storage, true, REMOTE_TAKEN_MSG),
+            WizOp::RecoverExport => self.key_form(true, REMOTE_TAKEN_MSG),
             // 超时：同步进程可能还在做，不当失败，等用户刷新状态。
             WizOp::ImportLink if link_result_unknown(e) => {
                 self.wiz_err.set(String::new());
@@ -735,45 +698,23 @@ impl SyncUi {
             | WizOp::ImportKey
             | WizOp::InspectLink
             | WizOp::ImportLink
-            | WizOp::Recover { storage: false } => self.wiz_err.set(text),
-            // 测试连接是最后一步：失败在它上面时设置与密码已经存下。
-            WizOp::StorageSave if at > 0 => self
-                .storage_err
-                .set(format!("设置已保存，但连接新位置失败：{e}")),
-            WizOp::StorageSave
-            | WizOp::StorageCreate
-            | WizOp::StorageJoin
-            | WizOp::Recover { storage: true } => self.storage_err.set(text),
+            | WizOp::Recover => self.wiz_err.set(text),
             WizOp::Devices | WizOp::Confirm => self.id_err.set(text),
         }
     }
 
     /// 切到粘贴（`join`）或生成形态，并说明原因；粘贴框清空。
-    fn key_form(&self, storage: bool, join: bool, why: &str) {
+    fn key_form(&self, join: bool, why: &str) {
         self.import_key.set(String::new());
-        if storage {
-            self.storage_stage.set(if join {
-                StorageStage::Join
-            } else {
-                StorageStage::Create
-            });
-            self.storage_err.set(why.to_string());
-        } else {
-            self.wiz_remote_init.set(join);
-            self.wiz_err.set(why.to_string());
-        }
+        self.wiz_remote_init.set(join);
+        self.wiz_err.set(why.to_string());
     }
 
     /// 显示刚生成（或取回）的同步密钥，等用户勾选已保存。
-    fn show_new_key(&self, storage: bool, key: String) {
+    fn show_new_key(&self, key: String) {
         self.key_ack.set(false);
         self.new_key.set(key);
-        if storage {
-            self.storage_err.set(String::new());
-            self.storage_stage.set(StorageStage::Created);
-        } else {
-            self.wiz_err.set(String::new());
-        }
+        self.wiz_err.set(String::new());
     }
 
     fn wizard_ok(&self, op: WizOp, rs: &[Value]) {
@@ -798,11 +739,11 @@ impl SyncUi {
                 self.wiz_test_ok.set(true);
             }
             WizOp::CreateKey => match rs.first().and_then(key_from_reply) {
-                Some(k) => self.show_new_key(false, k),
+                Some(k) => self.show_new_key(k),
                 // 库已建好但没拿到密钥：直接完成，可在「安全」里查看。
                 None => self.go(WizStep::Done, WizStep::Key, "init"),
             },
-            WizOp::Recover { storage } => {
+            WizOp::Recover => {
                 let joined = rs
                     .first()
                     .and_then(|v| v.get("joined"))
@@ -810,16 +751,16 @@ impl SyncUi {
                     .unwrap_or(false);
                 if joined {
                     self.spawn_wizard(
-                        WizOp::RecoverExport { storage },
+                        WizOp::RecoverExport,
                         vec![("sync.command", json!({ "op": "export_key", "args": {} }))],
                     );
                 } else {
-                    self.key_form(storage, true, REMOTE_TAKEN_MSG);
+                    self.key_form(true, REMOTE_TAKEN_MSG);
                 }
             }
-            WizOp::RecoverExport { storage } => match rs.first().and_then(key_from_reply) {
-                Some(k) => self.show_new_key(storage, k),
-                None => self.key_form(storage, true, REMOTE_TAKEN_MSG),
+            WizOp::RecoverExport => match rs.first().and_then(key_from_reply) {
+                Some(k) => self.show_new_key(k),
+                None => self.key_form(true, REMOTE_TAKEN_MSG),
             },
             WizOp::ImportKey => {
                 self.apply_status(&status);
@@ -857,7 +798,7 @@ impl SyncUi {
             WizOp::ImportLink => {
                 self.apply_status(&status);
                 self.clear_secrets();
-                self.set_link_mode(false);
+                self.clear_link();
                 // 重复导入同一段配置文本时身份不变，不用再确认。
                 let next = if StatusView::parse(&status).needs_identity {
                     WizStep::Identity
@@ -865,24 +806,6 @@ impl SyncUi {
                     WizStep::Done
                 };
                 self.go(next, WizStep::Key, "import");
-            }
-            WizOp::StorageSave => {
-                let reply = rs.last().cloned().unwrap_or(Value::Null);
-                match storage_stage_after_test(&reply) {
-                    Some(stage) => self.storage_stage.set(stage),
-                    None => self.close_storage_dialog(),
-                }
-            }
-            WizOp::StorageCreate => match rs.first().and_then(key_from_reply) {
-                Some(k) => self.show_new_key(true, k),
-                None => self.close_storage_dialog(),
-            },
-            WizOp::StorageJoin => {
-                self.apply_status(&status);
-                self.close_storage_dialog();
-                if StatusView::parse(&status).needs_identity {
-                    self.open_identity_dialog();
-                }
             }
             WizOp::Devices => {
                 let devs = parse_devices(rs.first().unwrap_or(&Value::Null));
@@ -908,8 +831,8 @@ impl SyncUi {
 
     /// 截图核对用：`WIND_RPC_MOCK_SYNC_WIZ=<步骤>` 直接把向导或对话框开到某一步。只在 mock 下由
     /// `load_mock_now` 调用（真实构建读不到这个变量），命令当场执行，不走后台线程。
-    /// 向导：`storage` `link` `link_pass` `link_confirm` `link_unknown` `test` `key` `key_created` `identity` `identity_restore` `identity_join` `done`；
-    /// 对话框：`identity_dialog` `key_view` `reset` `reset_done` `storage_dialog` `storage_next` `storage_created`。
+    /// 向导：`storage` `storage_moved` `link` `link_pass` `link_confirm` `link_unknown` `test` `key` `key_created` `identity` `identity_restore` `identity_join` `done`；
+    /// 对话框：`identity_dialog` `key_view` `link_export` `clear` `reset` `reset_typed` `reset_done`。
     /// 远端为空与否由 `WIND_RPC_MOCK_SYNC=fresh` 决定。
     pub(super) fn mock_wizard_jump(&self, to: &str) {
         self.inline_rpc.set(true);
@@ -925,8 +848,13 @@ impl SyncUi {
                 self.export_dialog.set(true);
                 self.exported_key.set(mock_cmd("export_key", json!({})));
             }
-            "reset" | "reset_done" => {
+            "link_export" => self.open_link_export(),
+            "clear" => self.open_clear_dialog(),
+            "reset" | "reset_typed" | "reset_done" => {
                 self.open_reset_dialog();
+                if to == "reset_typed" {
+                    self.reset_typed.set(RESET_CONFIRM_WORD.into());
+                }
                 if to == "reset_done" {
                     self.reset_guard.take();
                     self.new_key
@@ -953,14 +881,12 @@ impl SyncUi {
                     self.wizard_next();
                 }
             }
-            "storage_dialog" => self.open_storage_dialog(),
-            "storage_next" | "storage_created" => {
-                self.open_storage_dialog();
-                self.wd_password.set("mock-password".into());
-                self.save_storage();
-                if to == "storage_created" {
-                    self.create_storage_library();
-                }
+            // 重新配置时改了地址、没填密码就点下一步：密码框旁的提示与底部错误。
+            "storage_moved" => {
+                self.open_wizard();
+                self.wd_url.set("https://nas.example.com/dav/".into());
+                self.update_secret_hint();
+                self.wizard_next();
             }
             _ => self.mock_wizard_steps(to),
         }
@@ -1005,7 +931,9 @@ const MOCK_KEY: &str = "4cra-v4aq-os7p-s5zw-tw6e-6a5a-mtfw-rhkv-cruv-cppg-6wam-j
 
 // ───────────────────────────── 界面 ─────────────────────────────
 
-/// 向导对话框：标题行 → 各步正文（各自滚动、按步骤显隐）→ 按钮栏。
+/// 向导对话框：标题行 → 各步正文（各自滚动、按步骤显隐）→ 错误条 → 按钮栏。
+///
+/// 错误固定在按钮栏上方，不放进滚动的正文：表单高时正文底部要滚动才看得到。
 pub(super) fn wizard_dialog(ui: &SyncUi) -> Element {
     let step = ui.wiz_step;
     let page = move |body: Element, s: WizStep| {
@@ -1029,24 +957,34 @@ pub(super) fn wizard_dialog(ui: &SyncUi) -> Element {
         .border_role(Role::Border, 1)
         .corner(12.0)
         .shadow(Shadow::new(0.0, 16.0, 40.0, Color::rgba(0, 0, 0, 130)))
-        .child(title_row(step))
+        .child(title_row(step, ui.link_mode))
         .child(Element::divider())
         .child(pages)
+        .child(error_bar(&[ui.wiz_err, ui.id_err]))
         .child(Element::divider())
         .child(wizard_footer(ui));
     let u = ui.clone();
     Element::dialog_closable(ui.wizard, frame, move |_| u.close_wizard())
 }
 
-fn title_row(step: Signal<WizStep>) -> Element {
+/// 标题：手动向导带「n / 4」；导入流程只有标题，步数对不上。
+fn title_row(step: Signal<WizStep>, link: Signal<bool>) -> Element {
     let n = step.map(|s| s.number().map_or(String::new(), |n| format!("{n} / 4")));
+    let title = link.map(|l| {
+        if *l {
+            "从配置文本导入"
+        } else {
+            "设置数据同步"
+        }
+        .to_string()
+    });
     Element::row()
         .width_match()
         .cross(Align::Center)
         // 右侧让出对话框自带的关闭按钮，步骤指示才不会压在 × 上。
         .padding_edges(Insets::new(18, 14, 52, 14))
         .child(
-            Element::label("设置数据同步")
+            Element::label_signal(title)
                 .font_size(15.0)
                 .font_weight(600)
                 .fg_role(Role::Text)
@@ -1057,8 +995,19 @@ fn title_row(step: Signal<WizStep>) -> Element {
             Element::label_signal(n)
                 .font_size(12.5)
                 .fg_role(Role::TextMuted)
-                .max_lines(1),
+                .max_lines(1)
+                .visible_when(move || !link.get()),
         )
+}
+
+/// 对话框底部的错误条：有错误时才占位，始终在可见位置。
+pub(super) fn error_bar(errs: &[Signal<String>]) -> Element {
+    let all: Vec<Signal<String>> = errs.to_vec();
+    let mut col = Element::col().width_match().spacing(4).padding_xy(20, 8);
+    for e in errs {
+        col = col.child(error_line(*e));
+    }
+    col.visible_when(move || all.iter().any(|e| !e.get().is_empty()))
 }
 
 fn body() -> Element {
@@ -1098,7 +1047,6 @@ fn error_line(err: Signal<String>) -> Element {
 
 fn storage_body(ui: &SyncUi) -> Element {
     let link_mode = ui.link_mode;
-    let u = ui.clone();
     let manual = Element::col()
         .width_match()
         .spacing(14)
@@ -1106,20 +1054,14 @@ fn storage_body(ui: &SyncUi) -> Element {
             "连接存储",
             "同步数据加密后存放在你自己的 WebDAV 或 S3 兼容存储里。",
         ))
-        .child(
-            Element::link("已有配置好的设备？从配置文本导入")
-                .font_size(12.5)
-                .on_click(move |_| u.set_link_mode(true)),
-        )
         .child(storage_fields(ui))
         .visible_when(move || !link_mode.get());
     body()
         .child(manual)
         .child(link_form(ui).visible_when(move || link_mode.get()))
-        .child(error_line(ui.wiz_err))
 }
 
-/// 第 1 步的「从配置文本导入」：先粘贴（设了口令的文本要填口令），解析后到确认页核对存储位置。
+/// 导入流程：先粘贴（设了口令的文本要填口令），解析后到确认页核对存储位置。
 fn link_form(ui: &SyncUi) -> Element {
     let rows = ui.link_rows;
     body_col()
@@ -1133,11 +1075,10 @@ fn body_col() -> Element {
 
 fn link_paste(ui: &SyncUi) -> Element {
     let (text, need) = (ui.link_text, ui.link_need_pass);
-    let u = ui.clone();
     body_col()
         .child(head(
-            "从配置文本导入",
-            "粘贴在已配置的设备上「安全」→「同步密钥」→「查看…」里复制的配置文本，存储与同步密钥一次设好。",
+            "粘贴配置文本",
+            "在已配置的设备上点「向导」→「导出配置文本…」复制，粘贴到这里，存储与同步密钥一次设好。",
         ))
         .child(field(
             "配置文本",
@@ -1157,11 +1098,6 @@ fn link_paste(ui: &SyncUi) -> Element {
                     .width_match(),
             )
             .visible_when(move || need.get()),
-        )
-        .child(
-            Element::link("改为手动填写")
-                .font_size(12.5)
-                .on_click(move |_| u.set_link_mode(false)),
         )
 }
 
@@ -1276,7 +1212,6 @@ fn test_body(ui: &SyncUi) -> Element {
                 .max_lines(3)
                 .visible_when(move || ok.get()),
         )
-        .child(error_line(ui.wiz_err))
         .child(
             Element::row()
                 .width_match()
@@ -1330,10 +1265,7 @@ fn key_body(ui: &SyncUi) -> Element {
         ))
         .child(field("同步密钥", key_input(ui.import_key)))
         .visible_when(move || remote.get());
-    body()
-        .child(create)
-        .child(join)
-        .child(error_line(ui.wiz_err))
+    body().child(create).child(join)
 }
 
 fn identity_step_body(ui: &SyncUi) -> Element {
@@ -1385,7 +1317,6 @@ fn identity_body(ui: &SyncUi) -> Element {
                 .child(options)
                 .visible_when(move || loaded.get()),
         )
-        .child(error_line(ui.id_err))
         .child(
             Element::link("重新读取")
                 .font_size(12.5)
@@ -1528,10 +1459,15 @@ pub(super) fn identity_dialog(ui: &SyncUi) -> Element {
             "本机已加入同步，但还没确认身份，确认之前不会同步。选择本机以什么身份加入：",
         ))
         .child(identity_body(ui));
-    let content = Element::scroll()
+    let content = Element::col()
         .width_match()
-        .max_height(420)
-        .child(content);
+        .child(
+            Element::scroll()
+                .width_match()
+                .max_height(420)
+                .child(content),
+        )
+        .child(error_bar(&[ui.id_err]));
     let u = ui.clone();
     let footer = Element::row()
         .spacing(8)

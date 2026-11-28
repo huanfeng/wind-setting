@@ -1681,6 +1681,17 @@ const MOCK_LOCATABLE_ROOT_FILES: &[&str] = &[
     "pinyin_misread.yaml",
 ];
 
+/// mock 下点过「清除同步配置」：状态与设置按未配置回，直到再次保存设置或导入配置文本。
+static MOCK_SYNC_CLEARED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn mock_sync_cleared() -> bool {
+    MOCK_SYNC_CLEARED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn set_mock_sync_cleared(on: bool) {
+    MOCK_SYNC_CLEARED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// mock 的同步密钥：形状同 core（52 个 base32 小写字符，每 4 个用 `-` 连）。
 const MOCK_SYNC_KEY: &str = "rvzs-5yal-4xrm-gn2s-q42g-dxzq-g4da-2sqx-qq22-zhsg-xxd4-5tob-m73a";
 /// mock 重置远端后的新密钥。
@@ -2404,8 +2415,14 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
                     "provider": { "used": 3_435_973_837u64, "available": 1_932_735_283u64 }
                 }
             });
-            match std::env::var("WIND_RPC_MOCK_SYNC").as_deref() {
-                Ok("mass_delete") => {
+            let mode = std::env::var("WIND_RPC_MOCK_SYNC").ok();
+            let mode = if mock_sync_cleared() {
+                Some("unset")
+            } else {
+                mode.as_deref()
+            };
+            match mode {
+                Some("mass_delete") => {
                     v["phase"] = json!("halted");
                     v["last_error"] = json!(
                         "本机有 25/25 个文件看似被删除，为防误删已暂停。确认无误请点「继续同步」"
@@ -2415,7 +2432,7 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
                     v["conflict_paths"] = json!([]);
                 }
                 // 已装未配置：没加入远端、没启用。
-                Ok("unset") => {
+                Some("unset") => {
                     v["enabled"] = json!(false);
                     v["joined"] = json!(false);
                     v["has_secret"] = json!(false);
@@ -2426,29 +2443,29 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
                     v["conflict_paths"] = json!([]);
                 }
                 // 正在统计空间占用 / 从未统计过。
-                Ok("usage_busy") => v["usage_busy"] = json!(true),
-                Ok("usage_never") => {
+                Some("usage_busy") => v["usage_busy"] = json!(true),
+                Some("usage_never") => {
                     v.as_object_mut().unwrap().remove("usage");
                 }
                 // 已移除设备在远端仍有学习数据。
-                Ok("removed_data") => {
+                Some("removed_data") => {
                     v["removed_with_data"] = json!(["laptop-old1", "phone-old2"]);
                 }
                 // 总开关关掉：配置都在，只是没启用。
-                Ok("disabled") => {
+                Some("disabled") => {
                     v["enabled"] = json!(false);
                     v["running"] = json!(false);
                     v["phase"] = json!("disabled");
                     v["pending"] = json!(0);
                 }
                 // 撞号：另一台设备在用本机的设备号。
-                Ok("dup_id") => {
+                Some("dup_id") => {
                     v["phase"] = json!("error");
                     v["last_error"] =
                         json!("另一台设备在使用相同设备号（desktop-7f3k），请给本机改号");
                 }
                 // 刚加入远端，等待确认本机身份；identity_new 的设备号不在名册里（身份选项走列表形态）。
-                Ok(m @ ("identity" | "identity_new")) => {
+                Some(m @ ("identity" | "identity_new")) => {
                     if m == "identity_new" {
                         v["device"] = json!("desktop-n3w8");
                         v["group"] = json!("desktop-n3w8");
@@ -2465,6 +2482,10 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
             }
             v
         }
+        "sync.getSettings" if mock_sync_cleared() => json!({
+            "settings": { "enabled": false, "interval_min": 15 },
+            "installed": true, "has_secret": false
+        }),
         "sync.getSettings" => json!({
             "settings": {
                 "enabled": true,
@@ -2474,7 +2495,10 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
             },
             "installed": true, "has_secret": true
         }),
-        "sync.setSettings" => json!({ "ok": true }),
+        "sync.setSettings" => {
+            set_mock_sync_cleared(false);
+            json!({ "ok": true })
+        }
         "sync.now" => json!({ "outcome": "requested" }),
         "sync.command" => match params.get("op").and_then(Value::as_str) {
             Some("export_key") => json!({ "key": MOCK_SYNC_KEY }),
@@ -2485,7 +2509,14 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
                     "encrypted": !pass.is_empty()
                 })
             }
-            Some("import_link") => json!({ "ok": true, "settings": { "enabled": true } }),
+            Some("import_link") => {
+                set_mock_sync_cleared(false);
+                json!({ "ok": true, "settings": { "enabled": true } })
+            }
+            Some("clear_config") => {
+                set_mock_sync_cleared(true);
+                json!({ "ok": true })
+            }
             // 解析失败走正常回执（error_code）：`bad` 打头不完整，含 `#e1.` 而没口令要口令，口令 `wrong` 不对。
             Some("inspect_link") => {
                 let link = params["args"]["link"].as_str().unwrap_or("").trim();
