@@ -1,4 +1,4 @@
-//! 同步页的卡片：向导、状态、本机、设备、内容、存储、安全；未配置时只有向导卡（二级导航也只列它）。
+//! 同步页的卡片：服务器、状态、本机、设备、内容、安全；未配置时只有服务器卡（二级导航也只列它）。
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -18,25 +18,38 @@ use crate::widgets::{
 pub type Card = (Option<&'static str>, Element, Vis);
 
 /// 二级导航与卡片标题；未配置时只显示第一项。
-pub(super) const NAV: [&str; 7] = ["向导", "状态", "本机", "设备", "内容", "存储", "安全"];
+pub(super) const NAV: [&str; 6] = ["服务器", "状态", "本机", "设备", "内容", "安全"];
 /// 内容卡标题；二级导航里叫「内容」。
 pub(super) const CONTENT_TITLE: &str = "同步内容";
 pub(super) const BTN_MODIFY: &str = "修改…";
 pub(super) const ROW_GROUP: &str = "同步组";
 pub(super) const ROW_USAGE: &str = "已用空间";
-/// 官方同步：存储卡的账号中心按钮与重新登录行。
+/// 官方同步：服务器卡的账号中心按钮与重新登录行。
 pub(super) const BTN_ACCOUNT: &str = "账号中心";
 pub(super) const ROW_RELOGIN: &str = "需要登录";
 pub(super) const RELOGIN_DESC: &str = "登录已失效或尚未登录，登录后继续同步";
 pub(super) const BTN_RELOGIN: &str = "重新登录";
+pub(super) const ROW_KEY: &str = "同步密钥";
+pub(super) const KEY_DESC: &str = "其他设备加入时要粘贴它；请离线保存";
 
-/// 未配置时向导卡首行的介绍。
+/// 未配置时服务器卡首行的介绍。
 pub(super) const WIZARD_INTRO: &str = "用官方同步、WebDAV 或 S3 在多台设备间同步，数据先在本机加密";
-/// 已配置时向导卡首行的标题（说明是存储摘要）。
+/// 已配置时服务器卡首行的标题前缀，后接存储类型（「已配置 · 官方同步」）。
 pub(super) const WIZARD_CONFIGURED: &str = "已配置";
-/// 未加入但留有配置时向导卡首行的标题。
+
+/// 已配置时首行的标题。
+pub(super) fn configured_title(kind: StorageKind) -> String {
+    let name = match kind {
+        StorageKind::Official => "官方同步",
+        StorageKind::Webdav => "WebDAV",
+        StorageKind::S3 => "S3",
+        StorageKind::Unknown => return WIZARD_UNKNOWN.to_string(),
+    };
+    format!("{WIZARD_CONFIGURED} · {name}")
+}
+/// 未加入但留有配置时服务器卡首行的标题。
 pub(super) const WIZARD_PARTIAL: &str = "未完成配置";
-/// 已保存的存储类型本版本不认识时向导卡首行的标题。
+/// 已保存的存储类型本版本不认识时服务器卡首行的标题。
 pub(super) const WIZARD_UNKNOWN: &str = "需要更新版本";
 pub(super) const BTN_IMPORT_LINK: &str = "从配置文本导入…";
 pub(super) const BTN_EXPORT_LINK: &str = "导出配置文本…";
@@ -50,7 +63,7 @@ pub(super) fn wizard_button(configured: bool) -> &'static str {
     }
 }
 
-/// 第 `i` 张卡是否显示：未配置时只有向导卡，其余卡里没有能操作的东西。
+/// 第 `i` 张卡是否显示：未配置时只有服务器卡，其余卡里没有能操作的东西。
 pub(super) fn card_shown(i: usize, configured: bool) -> bool {
     i == 0 || configured
 }
@@ -64,12 +77,11 @@ pub fn build_page(_app: &Rc<RefCell<AppState>>, state: &AppState) -> Vec<Card> {
     let cfg = ui.configured;
     // 定长数组：卡数与 NAV 不一致时编译不过，zip 不会悄悄截断。
     let cards: [Element; NAV.len()] = [
-        anchor::wrap(wizard_card(&ui), ANCHOR, state.jump),
+        anchor::wrap(server_card(&ui), ANCHOR, state.jump),
         status_card(&ui),
         self_card(&ui),
         devices_card(&ui),
         content_card(&ui),
-        storage_card(&ui),
         security_card(&ui),
     ];
     NAV.iter()
@@ -99,14 +111,13 @@ fn value_and(text: Signal<String>, button: Element) -> Element {
         .child(button)
 }
 
-/// 向导卡：配置的唯一入口。首行是介绍（未配置）或存储摘要（已配置）+ 开始 / 重新配置；
-/// 下面一行是从配置文本导入，已配置时另有导出配置文本；本机留有配置（含没加入、清了一半）就给清除同步配置。
-fn wizard_card(ui: &SyncUi) -> Element {
+/// 服务器卡：配置的唯一入口。未配置时是介绍 + 开始配置；已配置时首行是「已配置 · 类型」与账号或服务器信息
+/// （官方同步另有「账号中心」），下面是重新登录、已用空间、同步密钥；末行是配置文本的导入导出与清除同步配置。
+fn server_card(ui: &SyncUi) -> Element {
     let (installed, busy, cfg, residue) = (ui.installed, ui.busy, ui.configured, ui.has_residue);
-    let unknown = ui.storage_unknown;
+    let (unknown, kind) = (ui.storage_unknown, ui.storage_kind);
     let ready = move || installed.get() && !busy.get();
-    let (u_start, u_again, u_import, u_export, u_clear) =
-        (ui.clone(), ui.clone(), ui.clone(), ui.clone(), ui.clone());
+    let (u_start, u_import, u_export, u_clear) = (ui.clone(), ui.clone(), ui.clone(), ui.clone());
     let (u_resume, u_redo) = (ui.clone(), ui.clone());
     let actions = Element::row()
         .width_match()
@@ -114,15 +125,15 @@ fn wizard_card(ui: &SyncUi) -> Element {
         .spacing(8)
         .padding_xy(0, 10)
         .child(
-            btn2(BTN_IMPORT_LINK)
-                .enabled_when(ready)
-                .on_click(move |_| u_import.open_wizard_link()),
-        )
-        .child(
             btn2(BTN_EXPORT_LINK)
                 .enabled_when(ready)
                 .on_click(move |_| u_export.open_link_export())
                 .visible_when(move || cfg.get()),
+        )
+        .child(
+            btn2(BTN_IMPORT_LINK)
+                .enabled_when(ready)
+                .on_click(move |_| u_import.open_wizard_link()),
         )
         .child(Element::leaf().weight(1.0))
         .child(
@@ -133,62 +144,152 @@ fn wizard_card(ui: &SyncUi) -> Element {
                 .on_click(move |_| u_clear.open_clear_dialog())
                 .visible_when(move || cfg.get() || residue.get()),
         );
-    section_items(
-        NAV[0],
-        vec![
-            CardItem::RowWhen(
-                Element::label(
-                    "未安装同步组件（wind_input_sync），暂不能使用。请重新运行安装程序并选择包含数据同步。",
-                )
+    let mut items = vec![
+        CardItem::RowWhen(
+            Element::label(
+                "未安装同步组件（wind_input_sync），暂不能使用。请重新运行安装程序并选择包含数据同步。",
+            )
+            .font_size(12.5)
+            .fg_role(Role::Warning)
+            .width_match()
+            .max_lines(3)
+            .padding_xy(0, 10),
+            vis(move || !installed.get()),
+        ),
+        CardItem::RowWhen(
+            setting_row(
+                WIZARD_INTRO,
+                None,
+                btn(wizard_button(false))
+                    .enabled_when(ready)
+                    .on_click(move |_| u_start.open_wizard()),
+            ),
+            vis(move || !cfg.get() && !residue.get()),
+        ),
+        CardItem::RowWhen(
+            setting_row_desc_signal(
+                WIZARD_PARTIAL,
+                ui.residue_line,
+                btn(wizard_button(false))
+                    .enabled_when(ready)
+                    .on_click(move |_| u_resume.open_wizard()),
+            ),
+            vis(move || !cfg.get() && residue.get() && !unknown.get()),
+        ),
+        CardItem::RowWhen(
+            setting_row_desc_signal(
+                WIZARD_UNKNOWN,
+                ui.residue_line,
+                btn(wizard_button(true))
+                    .enabled_when(ready)
+                    .on_click(move |_| u_redo.open_wizard()),
+            ),
+            vis(move || !cfg.get() && unknown.get()),
+        ),
+    ];
+    // 标题随类型变：每种类型一行，按已保存的类型显示其一
+    for k in [StorageKind::Official, StorageKind::Webdav, StorageKind::S3] {
+        items.push(CardItem::RowWhen(
+            setting_row_desc_signal(
+                &configured_title(k),
+                ui.storage_detail,
+                header_buttons(ui, k),
+            ),
+            vis(move || cfg.get() && kind.get() == k),
+        ));
+    }
+    items.extend(storage_rows(ui));
+    items.push(CardItem::RowWhen(key_row(ui), vis(move || cfg.get())));
+    items.push(CardItem::Row(actions));
+    section_items(NAV[0], items)
+}
+
+/// 已配置首行右侧：官方同步先给「账号中心」（有地址时），再给「重新配置…」。
+fn header_buttons(ui: &SyncUi, kind: StorageKind) -> Element {
+    let (installed, busy, manage) = (ui.installed, ui.busy, ui.manage_url);
+    let u_again = ui.clone();
+    let again = btn2(wizard_button(true))
+        .enabled_when(move || installed.get() && !busy.get())
+        .on_click(move |_| u_again.open_wizard());
+    if kind != StorageKind::Official {
+        return again;
+    }
+    Element::row()
+        .cross(Align::Center)
+        .spacing(8)
+        .child(
+            btn2(BTN_ACCOUNT)
+                .visible_when(move || !manage.get().is_empty())
+                .on_click(move |ctx| {
+                    if let Err(e) = crate::open_external::open_url(&manage.get()) {
+                        ctx.toast_err(e);
+                    }
+                }),
+        )
+        .child(again)
+}
+
+/// 已配置时的存储行：登录失效时的「重新登录」、已用空间与它的警示。
+/// 用量取账号口径（官方同步），满额与只读用警示色。
+fn storage_rows(ui: &SyncUi) -> Vec<CardItem> {
+    let (busy, cfg) = (ui.busy, ui.configured);
+    let (u_refresh, u_detail, u_relogin) = (ui.clone(), ui.clone(), ui.clone());
+    let (usage_busy, ready, syncing) = (ui.usage_busy, ui.usage_ready, ui.syncing);
+    let (relogin, warn) = (ui.needs_relogin, ui.usage_warn);
+    vec![
+        CardItem::RowWhen(
+            setting_row(
+                ROW_RELOGIN,
+                Some(RELOGIN_DESC),
+                btn(BTN_RELOGIN)
+                    .enabled_when(move || !busy.get())
+                    .on_click(move |_| u_relogin.open_relogin()),
+            ),
+            vis(move || cfg.get() && relogin.get()),
+        ),
+        CardItem::RowWhen(
+            setting_row_desc_signal(
+                ROW_USAGE,
+                ui.usage_desc,
+                Element::row()
+                    .cross(Align::Center)
+                    .spacing(12)
+                    .child(value(ui.usage_line))
+                    .child(
+                        btn2("刷新")
+                            .enabled_when(move || {
+                                !busy.get() && !usage_busy.get() && !syncing.get()
+                            })
+                            .on_click(move |_| u_refresh.refresh_usage()),
+                    )
+                    .child(
+                        btn2("明细…")
+                            .visible_when(move || ready.get())
+                            .on_click(move |_| u_detail.open_usage_dialog()),
+                    ),
+            ),
+            vis(move || cfg.get()),
+        ),
+        CardItem::RowWhen(
+            Element::label_signal(warn)
                 .font_size(12.5)
                 .fg_role(Role::Warning)
                 .width_match()
                 .max_lines(3)
                 .padding_xy(0, 10),
-                vis(move || !installed.get()),
-            ),
-            CardItem::RowWhen(
-                setting_row(
-                    WIZARD_INTRO,
-                    None,
-                    btn(wizard_button(false))
-                        .enabled_when(ready)
-                        .on_click(move |_| u_start.open_wizard()),
-                ),
-                vis(move || !cfg.get() && !residue.get()),
-            ),
-            CardItem::RowWhen(
-                setting_row_desc_signal(
-                    WIZARD_PARTIAL,
-                    ui.residue_line,
-                    btn(wizard_button(false))
-                        .enabled_when(ready)
-                        .on_click(move |_| u_resume.open_wizard()),
-                ),
-                vis(move || !cfg.get() && residue.get() && !unknown.get()),
-            ),
-            CardItem::RowWhen(
-                setting_row_desc_signal(
-                    WIZARD_UNKNOWN,
-                    ui.residue_line,
-                    btn(wizard_button(true))
-                        .enabled_when(ready)
-                        .on_click(move |_| u_redo.open_wizard()),
-                ),
-                vis(move || !cfg.get() && unknown.get()),
-            ),
-            CardItem::RowWhen(
-                setting_row_desc_signal(
-                    WIZARD_CONFIGURED,
-                    ui.storage_brief,
-                    btn2(wizard_button(true))
-                        .enabled_when(ready)
-                        .on_click(move |_| u_again.open_wizard()),
-                ),
-                vis(move || cfg.get()),
-            ),
-            CardItem::Row(actions),
-        ],
+            vis(move || cfg.get() && !warn.get().is_empty()),
+        ),
+    ]
+}
+
+fn key_row(ui: &SyncUi) -> Element {
+    let (busy, u_key) = (ui.busy, ui.clone());
+    setting_row(
+        ROW_KEY,
+        Some(KEY_DESC),
+        btn2("查看…")
+            .enabled_when(move || !busy.get())
+            .on_click(move |_| u_key.open_export()),
     )
 }
 
@@ -454,83 +555,12 @@ fn content_card(ui: &SyncUi) -> Element {
     )
 }
 
-/// 存储卡：位置摘要与已用空间；换存储走向导卡的「重新配置…」。
-/// 官方同步另有「账号中心」，登录失效时给「重新登录」，用量取账号口径，满额与只读用警示色。
-fn storage_card(ui: &SyncUi) -> Element {
-    let busy = ui.busy;
-    let (u_refresh, u_detail, u_relogin) = (ui.clone(), ui.clone(), ui.clone());
-    let (usage_busy, ready, syncing) = (ui.usage_busy, ui.usage_ready, ui.syncing);
-    let (manage, relogin, warn) = (ui.manage_url, ui.needs_relogin, ui.usage_warn);
+fn security_card(ui: &SyncUi) -> Element {
+    let (busy, writable) = (ui.busy, ui.remote_writable);
+    let u_reset = ui.clone();
     section_items(
         NAV[5],
         vec![
-            CardItem::Row(setting_row_desc_signal(
-                "存储位置",
-                ui.storage_summary,
-                btn2(BTN_ACCOUNT)
-                    .visible_when(move || !manage.get().is_empty())
-                    .on_click(move |ctx| {
-                        if let Err(e) = crate::open_external::open_url(&manage.get()) {
-                            ctx.toast_err(e);
-                        }
-                    }),
-            )),
-            CardItem::RowWhen(
-                setting_row(
-                    ROW_RELOGIN,
-                    Some(RELOGIN_DESC),
-                    btn(BTN_RELOGIN)
-                        .enabled_when(move || !busy.get())
-                        .on_click(move |_| u_relogin.open_relogin()),
-                ),
-                vis(move || relogin.get()),
-            ),
-            CardItem::Row(setting_row_desc_signal(
-                ROW_USAGE,
-                ui.usage_desc,
-                Element::row()
-                    .cross(Align::Center)
-                    .spacing(12)
-                    .child(value(ui.usage_line))
-                    .child(
-                        btn2("刷新")
-                            .enabled_when(move || {
-                                !busy.get() && !usage_busy.get() && !syncing.get()
-                            })
-                            .on_click(move |_| u_refresh.refresh_usage()),
-                    )
-                    .child(
-                        btn2("明细…")
-                            .visible_when(move || ready.get())
-                            .on_click(move |_| u_detail.open_usage_dialog()),
-                    ),
-            )),
-            CardItem::RowWhen(
-                Element::label_signal(warn)
-                    .font_size(12.5)
-                    .fg_role(Role::Warning)
-                    .width_match()
-                    .max_lines(3)
-                    .padding_xy(0, 10),
-                vis(move || !warn.get().is_empty()),
-            ),
-        ],
-    )
-}
-
-fn security_card(ui: &SyncUi) -> Element {
-    let (busy, writable) = (ui.busy, ui.remote_writable);
-    let (u_key, u_reset) = (ui.clone(), ui.clone());
-    section_items(
-        NAV[6],
-        vec![
-            CardItem::Row(setting_row(
-                "同步密钥",
-                Some("其他设备加入时要粘贴它；请离线保存"),
-                btn2("查看…")
-                    .enabled_when(move || !busy.get())
-                    .on_click(move |_| u_key.open_export()),
-            )),
             CardItem::Row(setting_row(
                 "重置远端",
                 Some(RESET_DESC),

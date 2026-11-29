@@ -634,10 +634,10 @@ fn master_switch_off_keeps_backend_and_on_resumes() {
 }
 
 #[test]
-fn storage_summary_per_backend() {
+fn storage_detail_per_backend() {
     assert_eq!(
-        storage_summary(&webdav_form()),
-        "WebDAV · https://dav.example.com/dav/ · 用户 me"
+        storage_detail(&webdav_form()),
+        "https://dav.example.com/dav/ · 用户 me"
     );
     let s3 = Form {
         kind: StorageKind::S3,
@@ -646,11 +646,8 @@ fn storage_summary_per_backend() {
         s3_prefix: "a/".into(),
         ..Form::default()
     };
-    assert_eq!(
-        storage_summary(&s3),
-        "S3 · https://s3.example.com · wind/a/"
-    );
-    assert_eq!(storage_summary(&Form::default()), "未设置");
+    assert_eq!(storage_detail(&s3), "https://s3.example.com · wind/a/");
+    assert_eq!(storage_detail(&Form::default()), "");
 }
 
 #[test]
@@ -668,8 +665,8 @@ fn skip_cert_verify_round_trips_and_does_not_need_password() {
     assert_eq!(v["skip_cert_verify"], true);
     assert!(Form::from_settings(&json!({ "settings": v })).skip_cert_verify);
     assert_eq!(
-        storage_summary(&new),
-        "WebDAV · https://dav.example.com/dav/ · 用户 me · 跳过证书验证"
+        storage_detail(&new),
+        "https://dav.example.com/dav/ · 用户 me · 跳过证书验证"
     );
     assert!(
         !backend_location_changed(&old, &new),
@@ -1473,7 +1470,7 @@ fn unknown_storage_kind_is_kept_and_summarized() {
     assert_eq!(f.kind, StorageKind::Unknown);
     assert!(!f.backend_blank(), "未知类型算已配置，可清除");
     assert_eq!(storage_brief(&f), STORAGE_UNKNOWN);
-    assert_eq!(storage_summary(&f), STORAGE_UNKNOWN);
+    assert_eq!(storage_detail(&f), STORAGE_UNKNOWN);
     assert!(has_residue(false, &f));
     assert!(secret_commands(f.kind, "pw", "sk").is_empty());
     // 交回核心时类型仍是未知，由核心拒绝，不会被当成空 WebDAV 抹掉
@@ -1562,11 +1559,8 @@ fn official_form_roundtrip() {
 }
 
 #[test]
-fn storage_summary_official() {
-    assert_eq!(
-        storage_summary(&official_form()),
-        "官方同步 · a***@example.com"
-    );
+fn storage_detail_official() {
+    assert_eq!(storage_detail(&official_form()), "账号 a***@example.com");
     assert_eq!(
         storage_brief(&official_form()),
         "官方同步 · a***@example.com"
@@ -1575,12 +1569,12 @@ fn storage_summary_official() {
         kind: StorageKind::Official,
         ..Form::default()
     };
-    assert_eq!(storage_summary(&none), "未设置");
+    assert_eq!(storage_detail(&none), "");
     let no_account = Form {
         official_account: String::new(),
         ..official_form()
     };
-    assert_eq!(storage_summary(&no_account), "官方同步");
+    assert_eq!(storage_detail(&no_account), "");
     assert_eq!(storage_brief(&no_account), "官方同步");
 }
 
@@ -1707,7 +1701,7 @@ fn official_ignores_skip_cert_in_summary_and_preview() {
         "skip_cert_verify": true,
         "backend": { "type": "official", "account_id": "acc-1", "account": "a***" },
     }));
-    assert!(!storage_summary(&f).contains("跳过证书验证"));
+    assert!(!storage_detail(&f).contains("跳过证书验证"));
     let rows = link_preview_rows(&json!({
         "backend": { "type": "official", "account_id": "acc-1", "account": "a***" },
         "skip_cert_verify": true,

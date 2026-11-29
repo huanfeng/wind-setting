@@ -671,24 +671,14 @@ pub(crate) fn purge_commands(devs: &[String]) -> Vec<(&'static str, Value)> {
 /// 勾选「跳过证书验证」后的提示。
 pub(crate) const SKIP_CERT_WARN: &str = "跳过后无法确认连到的是不是你的服务器，存储密码可能被冒充者截获；同步内容仍在本机加密。只在自建服务用自签名证书时打开。";
 
-/// 存储卡的摘要：类型与地址；跳过证书验证时标出来。
-pub(crate) fn storage_summary(f: &Form) -> String {
-    let base = storage_location(f);
-    // 官方同步不用这个开关
-    if f.skip_cert_verify && !f.backend_blank() && f.kind != StorageKind::Official {
-        format!("{base} · 跳过证书验证")
-    } else {
-        base
-    }
-}
-
-fn storage_location(f: &Form) -> String {
+/// 服务器卡标题行的副标题：账号或服务器信息（不含类型，类型在标题里）；跳过证书验证时标出来。
+pub(crate) fn storage_detail(f: &Form) -> String {
     if f.backend_blank() {
-        return "未设置".to_string();
+        return String::new();
     }
-    match f.kind {
+    let base = match f.kind {
         StorageKind::S3 => format!(
-            "S3 · {} · {}{}",
+            "{} · {}{}",
             f.s3_endpoint.trim(),
             f.s3_bucket.trim(),
             match f.s3_prefix.trim() {
@@ -696,11 +686,18 @@ fn storage_location(f: &Form) -> String {
                 p => format!("/{p}"),
             }
         ),
-        StorageKind::Webdav => {
-            format!("WebDAV · {} · 用户 {}", f.wd_url.trim(), f.wd_user.trim())
-        }
-        StorageKind::Official => official_label(f),
-        StorageKind::Unknown => STORAGE_UNKNOWN.to_string(),
+        StorageKind::Webdav => format!("{} · 用户 {}", f.wd_url.trim(), f.wd_user.trim()),
+        StorageKind::Official => match f.official_account.trim() {
+            "" => String::new(),
+            a => format!("账号 {a}"),
+        },
+        StorageKind::Unknown => return STORAGE_UNKNOWN.to_string(),
+    };
+    // 官方同步不用这个开关
+    if f.skip_cert_verify && f.kind != StorageKind::Official {
+        format!("{base} · 跳过证书验证")
+    } else {
+        base
     }
 }
 
@@ -712,7 +709,7 @@ fn official_label(f: &Form) -> String {
     }
 }
 
-/// 向导卡的存储摘要：类型与主机（S3 另带桶名），不含路径与用户名。
+/// 存储的简短摘要：类型与主机（S3 另带桶名），不含路径与用户名；用于「未完成配置」的说明。
 pub(crate) fn storage_brief(f: &Form) -> String {
     if f.backend_blank() {
         return "未设置".to_string();

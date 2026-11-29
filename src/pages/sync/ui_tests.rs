@@ -34,10 +34,14 @@ fn status_drives_configured_identity_and_duplicate() {
 #[test]
 fn layout_texts_follow_the_spec() {
     use super::page::*;
+    assert_eq!(NAV, ["服务器", "状态", "本机", "设备", "内容", "安全"]);
     assert_eq!(
-        NAV,
-        ["向导", "状态", "本机", "设备", "内容", "存储", "安全"]
+        (ROW_KEY, KEY_DESC),
+        ("同步密钥", "其他设备加入时要粘贴它；请离线保存")
     );
+    assert_eq!(configured_title(StorageKind::Official), "已配置 · 官方同步");
+    assert_eq!(configured_title(StorageKind::Webdav), "已配置 · WebDAV");
+    assert_eq!(configured_title(StorageKind::S3), "已配置 · S3");
     assert_eq!((BTN_MODIFY, ROW_GROUP), ("修改…", "同步组"));
     assert_eq!(
         WIZARD_INTRO,
@@ -54,15 +58,17 @@ fn layout_texts_follow_the_spec() {
 }
 
 #[test]
-fn wizard_card_shows_brief_storage_once_loaded() {
+fn server_card_shows_kind_and_detail_once_loaded() {
     let ui = SyncUi::new();
-    assert_eq!(ui.storage_brief.get(), "未设置");
+    assert_eq!(ui.storage_detail.get(), "");
     ui.apply_form(&Form {
-        wd_url: "https://dav.example.com/dav/".into(),
-        wd_user: "me".into(),
+        kind: StorageKind::S3,
+        s3_endpoint: "https://s3.example.com".into(),
+        s3_bucket: "wind".into(),
         ..Form::default()
     });
-    assert_eq!(ui.storage_brief.get(), "WebDAV · dav.example.com");
+    assert_eq!(ui.storage_kind.get(), StorageKind::S3);
+    assert_eq!(ui.storage_detail.get(), "https://s3.example.com · wind");
 }
 
 #[test]
@@ -484,8 +490,8 @@ fn content_card_hidden_when_unconfigured() {
     assert!(!card_shown(i, false));
     assert!(card_shown(i, true));
     assert!(
-        i < NAV.iter().position(|n| *n == "存储").unwrap(),
-        "内容卡在存储卡之前"
+        i < NAV.iter().position(|n| *n == "安全").unwrap(),
+        "内容卡在安全卡之前"
     );
 }
 
@@ -958,7 +964,7 @@ fn unknown_storage_is_read_only_until_reconfigured() {
     ui.apply_form(&f);
     ui.apply_status(&json!({ "installed": true, "has_secret": true, "joined": false }));
     assert!(ui.storage_unknown.get() && ui.has_residue.get() && !ui.configured.get());
-    assert_eq!(ui.storage_brief.get(), "未知存储类型（需要更新版本）");
+    assert_eq!(ui.storage_detail.get(), "未知存储类型（需要更新版本）");
     assert_eq!(
         ui.residue_line.get(),
         "此版本不认识已保存的存储类型，可升级，或重新配置、清除"
@@ -1006,7 +1012,8 @@ fn storage_card_official_rows() {
     ui.apply_status(&json!({ "installed": true, "joined": true, "has_secret": true }));
     assert_eq!(ui.usage_line.get(), "暂无", "还没取到账号状态");
     assert_eq!(ui.manage_url.get(), "", "没有账号中心地址不显示按钮");
-    assert_eq!(ui.storage_summary.get(), "官方同步 · a***@example.com");
+    assert_eq!(ui.storage_kind.get(), StorageKind::Official);
+    assert_eq!(ui.storage_detail.get(), "账号 a***@example.com");
     ui.apply_status(&json!({
         "installed": true, "joined": true, "has_secret": true,
         "official": { "account": "a***@example.com", "used": 2048, "quota": 4096,

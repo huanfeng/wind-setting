@@ -81,9 +81,8 @@ pub fn nav_icon(tab: &str) -> &'static str {
 pub fn section_icon(title: &str) -> &'static str {
     match title {
         "状态" => SYNC,
-        "向导" => SLIDERS,
+        "服务器" => LAYERS,
         "本机" | "设备" => APPS,
-        "存储" => LAYERS,
         "安全" => GEAR,
         "主方案设置" | "输入方案" | "码表" | "混输" => GRID,
         "拼音" | "临时拼音" => LIST,

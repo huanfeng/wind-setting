@@ -141,9 +141,10 @@ pub struct SyncUi {
     group_line: Signal<String>,
     /// 最近一次从 core 读到 / 成功保存的表单：存储摘要、改间隔、停用都以它为准。
     saved: Rc<RefCell<Form>>,
-    storage_summary: Signal<String>,
-    /// 向导卡首行的存储摘要（类型与主机）。
-    storage_brief: Signal<String>,
+    /// 已保存的存储类型：服务器卡按它选标题行（「已配置 · 官方同步」等）。
+    storage_kind: Signal<StorageKind>,
+    /// 服务器卡标题行的副标题（账号或服务器信息，见 [`storage_detail`]）。
+    storage_detail: Signal<String>,
     /// 未加入但留有配置时向导卡首行的说明（见 [`residue_text`]）。
     residue_line: Signal<String>,
     /// 间隔改了但有写入在途，等它结束再发最新值。
@@ -375,8 +376,8 @@ impl SyncUi {
             group_name: s(),
             group_line: s(),
             saved: Rc::new(RefCell::new(Form::default())),
-            storage_summary: signal(storage_summary(&f)),
-            storage_brief: signal(storage_brief(&f)),
+            storage_kind: signal(f.kind),
+            storage_detail: signal(storage_detail(&f)),
             residue_line: signal(residue_text(&f)),
             interval_pending: Rc::new(Cell::new(false)),
             content_pending: Rc::new(Cell::new(false)),
@@ -795,8 +796,8 @@ impl SyncUi {
     /// 兜底刷新不能冲掉对话框里填了一半的内容。
     fn apply_form(&self, f: &Form) {
         *self.saved.borrow_mut() = f.clone();
-        self.storage_summary.set(storage_summary(f));
-        self.storage_brief.set(storage_brief(f));
+        self.storage_kind.set(f.kind);
+        self.storage_detail.set(storage_detail(f));
         self.residue_line.set(residue_text(f));
         self.storage_unknown.set(f.kind == StorageKind::Unknown);
         self.update_configured();
