@@ -11,6 +11,8 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use wind_config::win_arch;
+
 use super::{Artifact, Channel, ReleaseInfo, UpdateError};
 
 const METADATA_TIMEOUT: Duration = Duration::from_secs(10);
@@ -47,6 +49,10 @@ struct LatestJson {
     /// Linux：按架构给出的 `.rpm`，结构同 `debs`。老元数据没有这一项。
     #[serde(default)]
     rpms: std::collections::HashMap<String, DebJson>,
+    /// Windows：非 x64 架构的安装包（目前只有 `arm64`），结构同 `debs` 的一项。x64 包仍在顶层
+    /// （`exeUrl` / `sha256` / `size`）。老元数据没有这一项。
+    #[serde(default)]
+    exes: std::collections::HashMap<String, DebJson>,
 }
 
 /// `debs` / `rpms` 里的一项：一个架构的安装包。
@@ -68,6 +74,23 @@ pub fn parse_latest_json(
     text: &str,
     expected: Channel,
     artifact: Artifact,
+) -> Result<ReleaseInfo, UpdateError> {
+    parse_latest_json_for_arch(
+        text,
+        expected,
+        artifact,
+        win_arch::detect_native_arch(),
+        win_arch::running_pkg_arch(),
+    )
+}
+
+/// [`parse_latest_json`] 的纯函数形态：原生架构与包架构由调用方给，仅 `Artifact::Exe` 用到。
+pub fn parse_latest_json_for_arch(
+    text: &str,
+    expected: Channel,
+    artifact: Artifact,
+    native: win_arch::NativeArch,
+    pkg: win_arch::PkgArch,
 ) -> Result<ReleaseInfo, UpdateError> {
     let raw: LatestJson = serde_json::from_str(text)
         .map_err(|e| UpdateError::InvalidMetadata(format!("解析失败：{e}")))?;
@@ -100,7 +123,16 @@ pub fn parse_latest_json(
     // Linux 的地址、sha256、大小都在 `debs.<架构>` / `rpms.<架构>` 里，顶层那两个字段不看。
     let missing = DebJson::default();
     let (url, raw_sha256, size) = match artifact {
-        Artifact::Exe => (&raw.exe_url, &raw.sha256, raw.size),
+        Artifact::Exe => match win_arch::pick_asset(native, pkg, raw.exes.contains_key("arm64")) {
+            win_arch::AssetPick::X64 => (&raw.exe_url, &raw.sha256, raw.size),
+            win_arch::AssetPick::Arm64 => {
+                let d = raw.exes.get("arm64").unwrap_or(&missing);
+                (&d.url, &d.sha256, d.size)
+            }
+            win_arch::AssetPick::NoneForArch => {
+                return Err(UpdateError::NoPackageForArch("ARM64".to_string()));
+            }
+        },
         Artifact::Pkg => (&raw.pkg_url, &raw.sha256, raw.size),
         Artifact::Deb(arch) => {
             let d = raw.debs.get(arch).unwrap_or(&missing);
@@ -304,6 +336,80 @@ mod tests {
         assert_eq!(info.size, 48234496);
         assert_eq!(info.sha256.len(), 64);
         assert!(info.download_url.starts_with("https://"));
+    }
+
+    fn json_with_arm64() -> String {
+        valid_json("stable").replace(
+            r#""releaseNotesUrl""#,
+            &format!(
+                r#""exes": {{ "arm64": {{ "url": "https://dl.windinput.com/WindInput-Setup-0.107.0-arm64.exe", "sha256": "{}", "size": 777 }} }},
+              "releaseNotesUrl""#,
+                "c".repeat(64)
+            ),
+        )
+    }
+
+    fn parse_arch(
+        json: &str,
+        native: win_arch::NativeArch,
+        pkg: win_arch::PkgArch,
+    ) -> Result<ReleaseInfo, UpdateError> {
+        parse_latest_json_for_arch(json, Channel::Stable, Artifact::Exe, native, pkg)
+    }
+
+    /// ARM64 机器上的 ARM64 包：取 exes.arm64 的地址 / 校验值 / 大小，而不是顶层 x64 字段。
+    #[test]
+    fn arm64_package_takes_arm64_asset() {
+        let info = parse_arch(
+            &json_with_arm64(),
+            win_arch::NativeArch::Arm64,
+            win_arch::PkgArch::Arm64,
+        )
+        .unwrap();
+        assert!(info.download_url.ends_with("-arm64.exe"));
+        assert_eq!(info.size, 777);
+        assert_eq!(info.sha256, "c".repeat(64));
+    }
+
+    /// ARM64 包遇到没有 ARM64 资产的版本：报「无适用包」，绝不退到 x64 包。
+    #[test]
+    fn arm64_package_without_arm64_asset_is_not_a_failure() {
+        let err = parse_arch(
+            &valid_json("stable"),
+            win_arch::NativeArch::Arm64,
+            win_arch::PkgArch::Arm64,
+        )
+        .unwrap_err();
+        assert!(matches!(err, UpdateError::NoPackageForArch(_)));
+        assert!(!err.is_failure());
+    }
+
+    /// ARM64 机器上装着 x64 包（仿真进程）：有 ARM64 资产就迁到原生包，没有则 x64 行为不变。
+    #[test]
+    fn emulated_x64_on_arm64_machine_prefers_arm64_asset() {
+        use win_arch::{NativeArch::Arm64, PkgArch::X64};
+        let with = parse_arch(&json_with_arm64(), Arm64, X64).unwrap();
+        assert!(with.download_url.ends_with("-arm64.exe"));
+        let without = parse_arch(&valid_json("stable"), Arm64, X64).unwrap();
+        assert!(without.download_url.ends_with("-Setup.exe"));
+    }
+
+    /// x64 机器上新旧清单都取顶层 x64 字段，exes 不影响（旧清单兼容）。
+    #[test]
+    fn x64_machine_ignores_exes() {
+        use win_arch::{NativeArch::X64, PkgArch::X64 as PkgX64};
+        for json in [valid_json("stable"), json_with_arm64()] {
+            let info = parse_arch(&json, X64, PkgX64).unwrap();
+            assert_eq!(info.size, 48234496);
+            assert!(info.download_url.ends_with("-Setup.exe"));
+        }
+    }
+
+    /// exes.arm64 缺 sha256 时照常拒绝：ARM64 资产与 x64 一样从严校验。
+    #[test]
+    fn arm64_asset_is_validated_like_any_other() {
+        let bad = json_with_arm64().replace(&"c".repeat(64), "zz");
+        assert!(parse_arch(&bad, win_arch::NativeArch::Arm64, win_arch::PkgArch::Arm64).is_err());
     }
 
     #[test]

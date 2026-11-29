@@ -392,6 +392,9 @@ pub enum UpdateError {
         expected: String,
         got: String,
     },
+    /// 元数据本身合法，但没有适用于本机架构的安装包（ARM64 包遇到只有 x64 包的版本）。
+    /// 不是故障：等于「这一版对本机没有更新」，不能退到别的架构的包。
+    NoPackageForArch(String),
     Download(String),
     Verify(String),
     Install(String),
@@ -407,6 +410,9 @@ impl UpdateError {
             Self::ChannelMismatch { expected, got } => {
                 format!("更新来源不匹配（期望 {expected}，实际 {got}），已取消升级")
             }
+            Self::NoPackageForArch(arch) => {
+                format!("最新版本暂未提供 {arch} 安装包，请稍后再试")
+            }
             Self::Download(s) => format!("下载失败：{s}"),
             Self::Verify(s) => format!("校验失败：{s}"),
             Self::Install(s) => format!("启动安装程序失败：{s}"),
@@ -416,7 +422,7 @@ impl UpdateError {
 
     /// 是否为故障。取消是用户意图，不该弹错误提示。
     pub fn is_failure(&self) -> bool {
-        !matches!(self, Self::Cancelled)
+        !matches!(self, Self::Cancelled | Self::NoPackageForArch(_))
     }
 }
 
