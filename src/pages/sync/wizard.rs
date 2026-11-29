@@ -895,7 +895,7 @@ impl SyncUi {
             }
             WizOp::CreateKey => match rs.first().and_then(key_from_reply) {
                 Some(k) => self.show_new_key(k),
-                // 库已建好但没拿到密钥：直接完成，可在「安全」里查看。
+                // 库已建好但没拿到密钥：直接完成，可在「服务器」里查看。
                 None => self.go(WizStep::Done, WizStep::Key, "init"),
             },
             WizOp::Recover => {
@@ -1510,7 +1510,7 @@ fn link_paste(ui: &SyncUi) -> Element {
     body_col()
         .child(head(
             "粘贴配置文本",
-            "在已配置的设备上点「向导」→「导出配置文本…」复制，粘贴到这里，存储与同步密钥一次设好。",
+            "在已配置的设备上点「服务器」→「导出配置文本…」复制，粘贴到这里，存储与同步密钥一次设好。",
         ))
         .child(field(
             "配置文本",
@@ -1791,7 +1791,7 @@ fn key_body(ui: &SyncUi) -> Element {
         .spacing(12)
         .child(head(
             "加入同步库",
-            "存储里已有同步库。粘贴在其他设备上看到的同步密钥（「安全」→「同步密钥」→「查看…」）。",
+            "存储里已有同步库。粘贴在其他设备上看到的同步密钥（「服务器」→「同步密钥」→「查看…」）。",
         ))
         .child(field("同步密钥", key_input(ui.import_key)))
         .visible_when(move || remote.get());

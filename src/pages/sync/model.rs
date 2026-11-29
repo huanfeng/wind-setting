@@ -151,11 +151,10 @@ impl UsageView {
 }
 
 /// 等待回收量无法确定时的显示。
-pub(crate) const UNREFERENCED_UNKNOWN: &str = "无法确定（有设备清单解不开）";
+pub(crate) const UNREFERENCED_UNKNOWN: &str = "暂时无法统计";
 
 /// 明细对话框底部的说明。
-pub(crate) const USAGE_NOTE: &str =
-    "按加密后的大小统计。等待回收的旧版本放满 7 天、且仍没有设备用到时，会在同步时自动删除。";
+pub(crate) const USAGE_NOTE: &str = "按加密后的大小统计。旧版本保留 7 天后自动清理。";
 
 /// 空间大小：1024 进制，B 取整，KB 起一位小数。
 pub(crate) fn usage_size(n: u64) -> String {
@@ -215,10 +214,7 @@ pub(crate) fn device_usage_label(id: &str, roster: &[DeviceView]) -> String {
 pub(crate) fn usage_rows(u: &UsageView, roster: &[DeviceView]) -> Vec<(String, String)> {
     let mut rows = vec![
         ("合计".to_string(), usage_size(u.total)),
-        (
-            "文件数据（全组共享、已去重）".to_string(),
-            usage_size(u.blobs),
-        ),
+        ("文件数据".to_string(), usage_size(u.blobs)),
         (
             "其中等待回收的旧版本".to_string(),
             u.blobs_unreferenced
@@ -235,7 +231,7 @@ pub(crate) fn usage_rows(u: &UsageView, roster: &[DeviceView]) -> Vec<(String, S
             ),
         ));
     }
-    rows.push(("设备清单等".to_string(), usage_size(u.other)));
+    rows.push(("其他".to_string(), usage_size(u.other)));
     if let Some(p) = u.provider {
         rows.push(("此目录已用".to_string(), usage_size(p.used)));
         if let Some(free) = u.provider_free() {
@@ -990,8 +986,7 @@ pub(crate) const LINK_REPLACE_HINT: &str =
 pub(crate) const LINK_IMPORTING: &str = "正在导入，可能需要几分钟，请勿关闭…";
 
 /// 配置文本的风险提示（导出处与导入处共用）。
-pub(crate) const LINK_WARN: &str =
-    "配置文本含存储密码和同步密钥，拿到的人能读写你的同步数据；不设口令时别发到公开场合。";
+pub(crate) const LINK_WARN: &str = "配置文本含同步密钥（WebDAV、S3 另含存储密码），只在自己的设备间使用；不设口令时不要发给他人或发到公开场合。";
 /// 已配置的设备导入时的确认项。
 pub(crate) const LINK_REPLACE_ACK: &str = "将替换当前存储与同步密钥，并重新确认本机身份";
 

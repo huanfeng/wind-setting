@@ -685,7 +685,7 @@ fn key_view_dialog(ui: &SyncUi) -> Element {
                 ),
         )
         .child(tone(
-            "请离线保存（如密码管理器），不要发到聊天或网盘。任何拿到它的人都能读取你的同步数据。",
+            "同步数据只有用这串密钥才能解开。请离线保存（如密码管理器），不要发给他人或存到网盘；丢失后已同步的数据将无法解开。",
             Role::Warning,
         ));
     let (u, u2) = (ui.clone(), ui.clone());

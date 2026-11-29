@@ -1130,11 +1130,11 @@ fn usage_rows_list_categories_devices_and_provider() {
         labels,
         [
             "合计",
-            "文件数据（全组共享、已去重）",
+            "文件数据",
             "其中等待回收的旧版本",
             "书房台式机",
             "已移除的设备（old-pc）",
-            "设备清单等",
+            "其他",
             "此目录已用",
             "网盘剩余",
         ],
@@ -1152,7 +1152,7 @@ fn usage_rows_list_categories_devices_and_provider() {
     });
     u.blobs_unreferenced = None;
     let rows = usage_rows(&u, &roster);
-    assert_eq!(rows[2].1, "无法确定（有设备清单解不开）");
+    assert_eq!(rows[2].1, "暂时无法统计");
     assert_eq!(rows.last().unwrap().0, "总容量");
 }
 
