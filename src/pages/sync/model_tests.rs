@@ -1834,6 +1834,11 @@ fn cloud_content_line_covers_waiting_empty_and_known() {
 }
 
 #[test]
+fn resource_off_hint_says_cloud_space_needs_other_devices() {
+    assert!(RESOURCE_OFF_HINT.contains("其他设备"));
+}
+
+#[test]
 fn mask_keeps_the_shape_but_hides_names() {
     assert_eq!(mask_word("me"), "m***");
     assert_eq!(mask_word("alice@example.com"), "a***@example.com");

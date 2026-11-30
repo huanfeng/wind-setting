@@ -326,6 +326,9 @@ pub(crate) const SCHEMAS_DESC: &str = "输入方案";
 pub(crate) const THEMES_DESC: &str = "主题文件";
 pub(crate) const EXTENSIONS_DESC: &str = "扩展程序及其选项";
 
+/// 关掉资源类开关后的提醒：本机不再引用，但云端空间要所有设备都关了才会释放。
+pub(crate) const RESOURCE_OFF_HINT: &str = "已关闭的类别不再同步。云端空间要等其他设备也关闭、并过一段时间后才会释放，各类占用见存储卡的「明细」。";
+
 /// 本机体量达到它就在说明里标「较大」。
 pub(crate) const LARGE_LOCAL_BYTES: u64 = 50 << 20;
 

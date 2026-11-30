@@ -532,6 +532,7 @@ fn device_row(ui: &SyncUi, d: &DeviceView, today: chrono::NaiveDate) -> Element 
 fn content_card(ui: &SyncUi) -> Element {
     let (u1, u2, u3) = (ui.clone(), ui.clone(), ui.clone());
     let (u4, u5, u6) = (ui.clone(), ui.clone(), ui.clone());
+    let (on_s, on_t, on_e) = (ui.content_schemas, ui.content_themes, ui.content_extensions);
     section_items(
         CONTENT_TITLE,
         vec![
@@ -573,6 +574,15 @@ fn content_card(ui: &SyncUi) -> Element {
                 Element::switch(ui.content_extensions)
                     .on_switch_change(move |_ctx, on| u5.set_content(|c| c.extensions = on)),
             )),
+            CardItem::RowWhen(
+                Element::label(RESOURCE_OFF_HINT)
+                    .font_size(12.5)
+                    .fg_role(Role::TextMuted)
+                    .width_match()
+                    .max_lines(3)
+                    .padding_xy(0, 10),
+                vis(move || !(on_s.get() && on_t.get() && on_e.get())),
+            ),
         ],
     )
 }
