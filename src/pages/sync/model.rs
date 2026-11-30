@@ -84,8 +84,17 @@ pub(crate) struct UsageView {
     pub devices: Vec<DeviceUsageView>,
     /// 设备清单等小项。
     pub other: u64,
+    /// 文件数据里仅由某资源类别引用的部分；远端清单解不开时没有。
+    pub resources: Option<ResourceUsageView>,
     /// 存储服务给出的用量。
     pub provider: Option<ProviderView>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ResourceUsageView {
+    pub themes: u64,
+    pub extensions: u64,
+    pub schemas: u64,
 }
 
 /// 存储服务口径：WebDAV 只有此目录已用与剩余，总容量只有官方服务给。
@@ -131,6 +140,14 @@ impl UsageView {
                 })
                 .unwrap_or_default(),
             other: n(v, "other"),
+            resources: o
+                .get("resources")
+                .filter(|r| r.is_object())
+                .map(|r| ResourceUsageView {
+                    themes: n(r, "themes"),
+                    extensions: n(r, "extensions"),
+                    schemas: n(r, "schemas"),
+                }),
             provider: o
                 .get("provider")
                 .filter(|p| p.is_object())
@@ -221,6 +238,15 @@ pub(crate) fn usage_rows(u: &UsageView, roster: &[DeviceView]) -> Vec<(String, S
                 .map_or_else(|| UNREFERENCED_UNKNOWN.to_string(), usage_size),
         ),
     ];
+    if let Some(r) = u.resources {
+        for (name, n) in [
+            ("主题", r.themes),
+            ("扩展", r.extensions),
+            ("方案", r.schemas),
+        ] {
+            rows.push((format!("其中{name}"), usage_size(n)));
+        }
+    }
     for d in &u.devices {
         rows.push((
             device_usage_label(&d.id, roster),
@@ -242,6 +268,51 @@ pub(crate) fn usage_rows(u: &UsageView, roster: &[DeviceView]) -> Vec<(String, S
         }
     }
     rows
+}
+
+/// 本机用户目录里三类资源的体量（字节），只读元数据，不读文件内容。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct LocalSizes {
+    pub themes: u64,
+    pub extensions: u64,
+    pub schemas: u64,
+}
+
+fn dir_size(dir: &std::path::Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    rd.flatten()
+        .map(|e| match e.file_type() {
+            Ok(t) if t.is_dir() => dir_size(&e.path()),
+            Ok(t) if t.is_file() => e.metadata().map_or(0, |m| m.len()),
+            _ => 0,
+        })
+        .sum()
+}
+
+pub(crate) fn local_sizes(user_dir: &std::path::Path) -> LocalSizes {
+    LocalSizes {
+        themes: dir_size(&user_dir.join("themes")),
+        extensions: dir_size(&user_dir.join("extensions")),
+        schemas: dir_size(&user_dir.join("schemas")),
+    }
+}
+
+pub(crate) const THEMES_DESC: &str = "主题文件，下载得多时体积可观";
+pub(crate) const EXTENSIONS_DESC: &str = "扩展程序本体与其选项文件";
+pub(crate) const SCHEMAS_DESC: &str = "输入方案与方案自带文件";
+
+/// 本机体量超过它就在说明里加一句提醒：网盘空间有限时建议关闭。
+pub(crate) const LARGE_LOCAL_BYTES: u64 = 50 << 20;
+
+/// 资源类开关的说明：基础说明加本机现有体量，较大时提醒。
+pub(crate) fn resource_desc(base: &str, bytes: u64) -> String {
+    let mut s = format!("{base}（本机 {}）", usage_size(bytes));
+    if bytes >= LARGE_LOCAL_BYTES {
+        s.push_str("，体积较大，网盘空间有限时建议关闭");
+    }
+    s
 }
 
 /// 取对象里的字符串字段，缺省为空串。
@@ -1192,6 +1263,10 @@ pub(crate) struct Content {
     pub learned: bool,
     pub completion: bool,
     pub stats: bool,
+    /// 体量大的资源类：关闭即整类退出同步。
+    pub themes: bool,
+    pub extensions: bool,
+    pub schemas: bool,
 }
 
 impl Default for Content {
@@ -1200,6 +1275,9 @@ impl Default for Content {
             learned: true,
             completion: true,
             stats: true,
+            themes: true,
+            extensions: true,
+            schemas: true,
         }
     }
 }
@@ -1216,6 +1294,9 @@ impl Content {
             learned: b("learned"),
             completion: b("completion"),
             stats: b("stats"),
+            themes: b("themes"),
+            extensions: b("extensions"),
+            schemas: b("schemas"),
         }
     }
 }
@@ -1329,6 +1410,9 @@ impl Form {
                 "learned": self.content.learned,
                 "completion": self.content.completion,
                 "stats": self.content.stats,
+                "themes": self.content.themes,
+                "extensions": self.content.extensions,
+                "schemas": self.content.schemas,
             });
         }
         if self.enabled || !self.backend_blank() {

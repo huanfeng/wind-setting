@@ -1717,3 +1717,76 @@ fn login_view_parses_id_and_deadline() {
     let l = st.login.unwrap();
     assert_eq!((l.id, l.expires_at), (7, 1_900_000_000));
 }
+
+#[test]
+fn resource_switches_round_trip_and_default_on() {
+    let off = Form {
+        content: Content {
+            themes: false,
+            schemas: false,
+            ..Content::default()
+        },
+        ..Form::default()
+    };
+    let v = off.to_settings();
+    assert_eq!(v["content"]["themes"], false);
+    assert_eq!(v["content"]["extensions"], true);
+    assert_eq!(v["content"]["schemas"], false);
+    assert_eq!(Form::from_settings(&json!({ "settings": v })), off);
+    let old = Form::from_settings(&json!({ "settings": { "content": { "stats": false } } }));
+    assert!(old.content.themes && old.content.extensions && old.content.schemas);
+}
+
+#[test]
+fn local_sizes_sum_each_resource_dir_recursively() {
+    let root = std::env::temp_dir().join(format!("wind-setting-sizes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let w = |p: &str, n: usize| {
+        let f = root.join(p);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(f, vec![b'x'; n]).unwrap();
+    };
+    w("themes/a/theme.toml", 100);
+    w("themes/a/img/bg.png", 400);
+    w("extensions/k/ext.exe", 1000);
+    w("data/wubi/user.dict.yaml", 9999);
+    assert_eq!(
+        local_sizes(&root),
+        LocalSizes {
+            themes: 500,
+            extensions: 1000,
+            schemas: 0
+        }
+    );
+    assert_eq!(local_sizes(&root.join("missing")), LocalSizes::default());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn resource_desc_warns_only_when_large() {
+    assert_eq!(resource_desc("说明", 2048), "说明（本机 2.0 KB）");
+    assert!(resource_desc("说明", LARGE_LOCAL_BYTES).contains("建议关闭"));
+}
+
+#[test]
+fn usage_rows_list_resource_breakdown_when_known() {
+    let mut u = UsageView {
+        total: 10,
+        blobs: 8,
+        ..Default::default()
+    };
+    let labels = |u: &UsageView| {
+        usage_rows(u, &[])
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect::<Vec<_>>()
+    };
+    assert!(!labels(&u).iter().any(|k| k == "其中主题"));
+    u.resources = Some(ResourceUsageView {
+        themes: 5,
+        extensions: 0,
+        schemas: 1,
+    });
+    let l = labels(&u);
+    assert!(l.contains(&"其中主题".to_string()) && l.contains(&"其中方案".to_string()));
+}

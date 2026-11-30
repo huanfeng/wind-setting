@@ -615,7 +615,8 @@ fn content_toggle_in_flight_then_second_toggle_both_written() {
         Some(Content {
             learned: false,
             completion: true,
-            stats: false
+            stats: false,
+            ..Content::default()
         }),
         "按当前开关值重发，两项都在里面"
     );

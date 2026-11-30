@@ -176,6 +176,13 @@ pub struct SyncUi {
     content_learned: Signal<bool>,
     content_completion: Signal<bool>,
     content_stats: Signal<bool>,
+    content_themes: Signal<bool>,
+    content_extensions: Signal<bool>,
+    content_schemas: Signal<bool>,
+    /// 三个资源类开关的说明（含本机现有体量）。
+    themes_desc: Signal<String>,
+    extensions_desc: Signal<String>,
+    schemas_desc: Signal<String>,
 
     /// 粘贴的同步密钥（向导第 3 步）。
     import_key: Signal<String>,
@@ -400,6 +407,12 @@ impl SyncUi {
             content_learned: signal(true),
             content_completion: signal(true),
             content_stats: signal(true),
+            content_themes: signal(true),
+            content_extensions: signal(true),
+            content_schemas: signal(true),
+            themes_desc: signal(String::new()),
+            extensions_desc: signal(String::new()),
+            schemas_desc: signal(String::new()),
             import_key: s(),
             new_key: s(),
             key_ack: signal(false),
@@ -811,6 +824,8 @@ impl SyncUi {
         self.content_learned.set(f.content.learned);
         self.content_completion.set(f.content.completion);
         self.content_stats.set(f.content.stats);
+        self.show_resources(f.content);
+        self.refresh_local_sizes();
         self.update_secret_hint();
         self.update_residue();
         self.check_link_landed();
@@ -1073,6 +1088,9 @@ impl SyncUi {
             learned: self.content_learned.get(),
             completion: self.content_completion.get(),
             stats: self.content_stats.get(),
+            themes: self.content_themes.get(),
+            extensions: self.content_extensions.get(),
+            schemas: self.content_schemas.get(),
         }
     }
 
@@ -1090,6 +1108,26 @@ impl SyncUi {
         self.content_learned.set(c.learned);
         self.content_completion.set(c.completion);
         self.content_stats.set(c.stats);
+        self.show_resources(c);
+    }
+
+    fn show_resources(&self, c: Content) {
+        self.content_themes.set(c.themes);
+        self.content_extensions.set(c.extensions);
+        self.content_schemas.set(c.schemas);
+    }
+
+    /// 刷新三个资源类说明里的本机体量（只读目录元数据）。
+    fn refresh_local_sizes(&self) {
+        let sizes = crate::user_dir::user_config_dir_for_mode(crate::mode::get())
+            .map(|d| local_sizes(&d))
+            .unwrap_or_default();
+        self.themes_desc
+            .set(resource_desc(THEMES_DESC, sizes.themes));
+        self.extensions_desc
+            .set(resource_desc(EXTENSIONS_DESC, sizes.extensions));
+        self.schemas_desc
+            .set(resource_desc(SCHEMAS_DESC, sizes.schemas));
     }
 
     /// 点「清除…」：先弹确认框并上闸，真正发命令要在框里再点一次。

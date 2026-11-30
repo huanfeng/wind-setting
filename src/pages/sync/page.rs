@@ -527,12 +527,15 @@ fn device_row(ui: &SyncUi, d: &DeviceView, today: chrono::NaiveDate) -> Element 
     row
 }
 
-/// 同步内容卡：三类内容各一个开关，改了即存。
+/// 同步内容卡：学习类三项与资源类三项各一个开关，改了即存。
+/// 资源类体量大，关闭即整类退出同步（本机文件保留，其他设备不受影响）。
 fn content_card(ui: &SyncUi) -> Element {
     let (u1, u2, u3) = (ui.clone(), ui.clone(), ui.clone());
+    let (u4, u5, u6) = (ui.clone(), ui.clone(), ui.clone());
     section_items(
         CONTENT_TITLE,
         vec![
+            CardItem::Heading("学习与统计".into()),
             CardItem::Row(setting_row(
                 "学习数据",
                 Some("临时词、选词计数、联想历史"),
@@ -550,6 +553,25 @@ fn content_card(ui: &SyncUi) -> Element {
                 Some("本机统计上传、其他设备统计下载"),
                 Element::switch(ui.content_stats)
                     .on_switch_change(move |_ctx, on| u3.set_content(|c| c.stats = on)),
+            )),
+            CardItem::Heading("体量较大的文件".into()),
+            CardItem::Row(setting_row_desc_signal(
+                "主题",
+                ui.themes_desc,
+                Element::switch(ui.content_themes)
+                    .on_switch_change(move |_ctx, on| u4.set_content(|c| c.themes = on)),
+            )),
+            CardItem::Row(setting_row_desc_signal(
+                "扩展",
+                ui.extensions_desc,
+                Element::switch(ui.content_extensions)
+                    .on_switch_change(move |_ctx, on| u5.set_content(|c| c.extensions = on)),
+            )),
+            CardItem::Row(setting_row_desc_signal(
+                "方案",
+                ui.schemas_desc,
+                Element::switch(ui.content_schemas)
+                    .on_switch_change(move |_ctx, on| u6.set_content(|c| c.schemas = on)),
             )),
         ],
     )
