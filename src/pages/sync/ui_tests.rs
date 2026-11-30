@@ -68,7 +68,7 @@ fn server_card_shows_kind_and_detail_once_loaded() {
         ..Form::default()
     });
     assert_eq!(ui.storage_kind.get(), StorageKind::S3);
-    assert_eq!(ui.storage_detail.get(), "https://s***.e***.com · w***");
+    assert_eq!(ui.storage_detail.get(), "https://s3.example.com · w***");
 }
 
 #[test]
@@ -880,7 +880,7 @@ fn residue_without_joining_still_offers_clear() {
         ..Form::default()
     });
     assert!(ui.has_residue.get());
-    assert_eq!(ui.residue_line.get(), "WebDAV · a*** · 未加入同步");
+    assert_eq!(ui.residue_line.get(), "WebDAV · a · 未加入同步");
     let ui = SyncUi::new();
     ui.apply_status(&json!({ "installed": true, "has_secret": true }));
     assert!(ui.has_residue.get());

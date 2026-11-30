@@ -637,7 +637,7 @@ fn master_switch_off_keeps_backend_and_on_resumes() {
 fn storage_detail_per_backend() {
     assert_eq!(
         storage_detail(&webdav_form()),
-        "https://d***.e***.com/d***/ · 用户 m***"
+        "https://dav.example.com/d***/ · 用户 m***"
     );
     let s3 = Form {
         kind: StorageKind::S3,
@@ -646,7 +646,7 @@ fn storage_detail_per_backend() {
         s3_prefix: "a/".into(),
         ..Form::default()
     };
-    assert_eq!(storage_detail(&s3), "https://s***.e***.com · w***/a***");
+    assert_eq!(storage_detail(&s3), "https://s3.example.com · w***/a***");
     assert_eq!(storage_detail(&Form::default()), "");
 }
 
@@ -666,7 +666,7 @@ fn skip_cert_verify_round_trips_and_does_not_need_password() {
     assert!(Form::from_settings(&json!({ "settings": v })).skip_cert_verify);
     assert_eq!(
         storage_detail(&new),
-        "https://d***.e***.com/d***/ · 用户 m*** · 跳过证书验证"
+        "https://dav.example.com/d***/ · 用户 m*** · 跳过证书验证"
     );
     assert!(
         !backend_location_changed(&old, &new),
@@ -676,7 +676,7 @@ fn skip_cert_verify_round_trips_and_does_not_need_password() {
 
 #[test]
 fn storage_brief_shows_type_and_host() {
-    assert_eq!(storage_brief(&webdav_form()), "WebDAV · d***.e***.com");
+    assert_eq!(storage_brief(&webdav_form()), "WebDAV · dav.example.com");
     let s3 = Form {
         kind: StorageKind::S3,
         s3_endpoint: "https://s3.example.com:9000/".into(),
@@ -684,7 +684,7 @@ fn storage_brief_shows_type_and_host() {
         s3_prefix: "a/".into(),
         ..Form::default()
     };
-    assert_eq!(storage_brief(&s3), "S3 · s***.e***.com:9000 · w***");
+    assert_eq!(storage_brief(&s3), "S3 · s3.example.com:9000 · w***");
     let odd = Form {
         wd_url: "nas.local".into(),
         wd_user: "u".into(),
@@ -692,8 +692,8 @@ fn storage_brief_shows_type_and_host() {
     };
     assert_eq!(
         storage_brief(&odd),
-        "WebDAV · n***.local",
-        "不像地址的照样遮蔽"
+        "WebDAV · nas.local",
+        "不像地址的原样显示"
     );
     assert_eq!(storage_brief(&Form::default()), "未设置");
 }
@@ -1840,17 +1840,20 @@ fn mask_keeps_the_shape_but_hides_names() {
     assert_eq!(mask_word(""), "");
     assert_eq!(
         mask_url("https://dav.jianguoyun.com/dav/WindInput"),
-        "https://d***.j***.com/d***/W***"
+        "https://dav.jianguoyun.com/d***/W***"
     );
     assert_eq!(
         mask_url("https://nas.local:5006/dav/"),
-        "https://n***.local:5006/d***/"
+        "https://nas.local:5006/d***/"
     );
-    assert_eq!(mask_url("http://192.168.5.51:8080"), "http://*.*.5.51:8080");
+    assert_eq!(
+        mask_url("http://192.168.5.51:8080"),
+        "http://192.168.5.51:8080"
+    );
     assert_eq!(
         mask_url("https://u:pw@host.example.com/x?token=1"),
-        "https://h***.e***.com/x***".replace("x***", "x***")
+        "https://host.example.com/x***".replace("x***", "x***")
     );
-    assert_eq!(mask_url("s3.example.com"), "s***.e***.com");
+    assert_eq!(mask_url("s3.example.com"), "s3.example.com");
     assert!(!mask_url("https://u:pw@host.example.com/x?token=1").contains("pw"));
 }

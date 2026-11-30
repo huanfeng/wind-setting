@@ -801,31 +801,7 @@ pub(crate) fn mask_word(s: &str) -> String {
     }
 }
 
-/// 遮蔽主机（可带端口）：域名除顶级域外每段只留首字符，IPv4 遮掉前两段。
-fn mask_host(host: &str) -> String {
-    let (name, port) = match host.rsplit_once(':') {
-        Some((n, p)) if !n.contains(':') && p.chars().all(|c| c.is_ascii_digit()) => (n, p),
-        _ => (host, ""),
-    };
-    let labels: Vec<&str> = name.split('.').collect();
-    let masked = if labels.len() == 4 && labels.iter().all(|l| l.parse::<u8>().is_ok()) {
-        format!("*.*.{}.{}", labels[2], labels[3])
-    } else if labels.len() <= 1 {
-        mask_word(name)
-    } else {
-        let (last, head) = labels.split_last().expect("非空");
-        let mut v: Vec<String> = head.iter().map(|l| mask_word(l)).collect();
-        v.push((*last).to_string());
-        v.join(".")
-    };
-    if port.is_empty() {
-        masked
-    } else {
-        format!("{masked}:{port}")
-    }
-}
-
-/// 遮蔽地址：协议保留，主机与路径各段只留首字符，去掉账号密码与查询串。
+/// 遮蔽地址：协议与主机原样显示（认得出是哪家服务），路径各段只留首字符，去掉账号密码与查询串。
 pub(crate) fn mask_url(url: &str) -> String {
     let u = url.trim();
     let (scheme, rest) = u.split_once("://").map_or(("", u), |(s, r)| (s, r));
@@ -837,7 +813,7 @@ pub(crate) fn mask_url(url: &str) -> String {
         out.push_str(scheme);
         out.push_str("://");
     }
-    out.push_str(&mask_host(host));
+    out.push_str(host);
     if !path.is_empty() {
         for seg in path.split('/') {
             out.push('/');
@@ -893,10 +869,10 @@ pub(crate) fn storage_brief(f: &Form) -> String {
     match f.kind {
         StorageKind::S3 => format!(
             "S3 · {} · {}",
-            mask_host(&url_host(&f.s3_endpoint)),
+            url_host(&f.s3_endpoint),
             mask_word(&f.s3_bucket)
         ),
-        StorageKind::Webdav => format!("WebDAV · {}", mask_host(&url_host(&f.wd_url))),
+        StorageKind::Webdav => format!("WebDAV · {}", url_host(&f.wd_url)),
         StorageKind::Official => official_label(f),
         StorageKind::Unknown => STORAGE_UNKNOWN.to_string(),
     }
