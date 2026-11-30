@@ -32,12 +32,19 @@ fn local_ts(d: u32, h: u32) -> i64 {
 
 #[test]
 fn steps_are_numbered_one_to_five() {
-    assert_eq!(WizStep::Storage.number(), Some(1));
-    assert_eq!(WizStep::Content.number(), Some(2));
-    assert_eq!(WizStep::Test.number(), Some(3));
-    assert_eq!(WizStep::Key.number(), Some(4));
-    assert_eq!(WizStep::Identity.number(), Some(5));
-    assert_eq!(WizStep::Done.number(), None);
+    // 加入已有库：先粘贴密钥、看到云端有什么，再选内容、确认身份
+    let n = |s: WizStep| s.number(false);
+    assert_eq!(n(WizStep::Storage), Some(1));
+    assert_eq!(n(WizStep::Test), Some(2));
+    assert_eq!(n(WizStep::Key), Some(3));
+    assert_eq!(n(WizStep::Content), Some(4));
+    assert_eq!(n(WizStep::Identity), Some(5));
+    assert_eq!(n(WizStep::Done), None);
+    // 远端为空或本机已加入：内容步在同步密钥、确认身份之前
+    let f = |s: WizStep| s.number(true);
+    assert_eq!(f(WizStep::Content), Some(3));
+    assert_eq!(f(WizStep::Key), Some(4));
+    assert_eq!(f(WizStep::Identity), Some(4));
 }
 
 #[test]
@@ -45,20 +52,30 @@ fn created_key_skips_identity_and_import_asks_it() {
     assert_eq!(next_step(WizStep::Key, false, "init", false), WizStep::Done);
     assert_eq!(
         next_step(WizStep::Key, false, "import", false),
-        WizStep::Identity
+        WizStep::Content,
+        "加入已有库：看过云端内容再选，然后才确认身份"
     );
 }
 
 #[test]
 fn test_step_goes_to_key_unless_already_joined() {
+    assert_eq!(next_step(WizStep::Storage, false, "", false), WizStep::Test);
+    assert_eq!(next_step(WizStep::Test, false, "", false), WizStep::Key);
+    // 已加入、或远端还没有库：先选内容；选完去哪由内容步自己记着
+    assert_eq!(next_step(WizStep::Test, true, "", false), WizStep::Content);
     assert_eq!(
-        next_step(WizStep::Storage, false, "", false),
+        next_step(WizStep::Test, false, "empty", false),
         WizStep::Content
     );
-    assert_eq!(next_step(WizStep::Content, false, "", false), WizStep::Test);
-    assert_eq!(next_step(WizStep::Test, false, "", false), WizStep::Key);
-    assert_eq!(next_step(WizStep::Test, true, "", false), WizStep::Done);
-    assert_eq!(next_step(WizStep::Test, true, "", true), WizStep::Identity);
+    assert_eq!(
+        next_step(WizStep::Key, false, "import", false),
+        WizStep::Content
+    );
+    assert_eq!(next_step(WizStep::Content, true, "", false), WizStep::Done);
+    assert_eq!(
+        next_step(WizStep::Content, true, "", true),
+        WizStep::Identity
+    );
     assert_eq!(
         next_step(WizStep::Identity, false, "", false),
         WizStep::Done
@@ -68,8 +85,8 @@ fn test_step_goes_to_key_unless_already_joined() {
 #[test]
 fn back_only_returns_to_storage_before_unlocking() {
     assert_eq!(back_step(WizStep::Storage), None);
-    assert_eq!(back_step(WizStep::Content), Some(WizStep::Storage));
-    assert_eq!(back_step(WizStep::Test), Some(WizStep::Content));
+    assert_eq!(back_step(WizStep::Content), None, "连接已通过，不回头");
+    assert_eq!(back_step(WizStep::Test), Some(WizStep::Storage));
     assert_eq!(back_step(WizStep::Key), Some(WizStep::Storage));
     assert_eq!(back_step(WizStep::Identity), None, "同步密钥已生效，回不去");
     assert_eq!(back_step(WizStep::Done), None);
@@ -268,8 +285,6 @@ fn storage_step_advances_and_clears_secret_on_dispatch() {
     ui.wd_user.set("u".into());
     ui.wd_password.set("hunter2".into());
     ui.wizard_next();
-    assert_eq!(ui.wiz_step.get(), WizStep::Content);
-    ui.wizard_next();
     assert_eq!(ui.wiz_step.get(), WizStep::Test);
     assert_eq!(ui.wd_password.get(), "");
 }
@@ -326,6 +341,8 @@ fn test_result_decides_key_form() {
     ui.on_wizard(WizOp::Test, test_reply(false, false));
     assert!(ui.wiz_test_ok.get() && !ui.wiz_remote_init.get());
     ui.wizard_next();
+    assert_eq!(ui.wiz_step.get(), WizStep::Content, "远端为空：先选内容");
+    ui.on_wizard(WizOp::Content, Ok(vec![json!({ "ok": true })]));
     assert_eq!(ui.wiz_step.get(), WizStep::Key);
 }
 
@@ -457,6 +474,8 @@ fn imported_key_goes_to_identity_and_is_cleared() {
             json!({ "installed": true, "needs_identity": true }),
         ]),
     );
+    assert_eq!(ui.wiz_step.get(), WizStep::Content, "先选内容再确认身份");
+    ui.on_wizard(WizOp::Content, Ok(vec![json!({ "ok": true })]));
     assert_eq!(ui.wiz_step.get(), WizStep::Identity);
     assert_eq!(ui.import_key.get(), "", "用过即清");
 }
@@ -501,7 +520,6 @@ fn test_retry_follows_failed_step() {
     ui.wd_url.set("https://dav/".into());
     ui.wd_user.set("u".into());
     ui.wd_password.set("pw".into());
-    ui.wizard_next();
     ui.wizard_next();
     ui.on_wizard(WizOp::Test, Err((1, "写入凭据失败".into())));
     assert!(!ui.wiz_can_retry.get());
@@ -1024,10 +1042,10 @@ fn storage_check_from_unknown_needs_secret() {
 #[test]
 fn official_goes_through_login_step() {
     assert_eq!(
-        next_step(WizStep::Content, false, "official", false),
+        next_step(WizStep::Storage, false, "official", false),
         WizStep::Login
     );
-    assert_eq!(next_step(WizStep::Content, false, "", false), WizStep::Test);
+    assert_eq!(next_step(WizStep::Storage, false, "", false), WizStep::Test);
     for (joined, needs) in [(false, false), (true, false), (true, true)] {
         assert_eq!(
             next_step(WizStep::Login, joined, "", needs),
@@ -1035,8 +1053,8 @@ fn official_goes_through_login_step() {
             "登录通过与测试通过去向一致"
         );
     }
-    assert_eq!(WizStep::Login.number(), Some(3));
-    assert_eq!(back_step(WizStep::Login), Some(WizStep::Content));
+    assert_eq!(WizStep::Login.number(false), Some(2));
+    assert_eq!(back_step(WizStep::Login), Some(WizStep::Storage));
     assert_eq!(done_text(WizStep::Login, ""), done_text(WizStep::Test, ""));
 }
 
@@ -1169,7 +1187,6 @@ fn official_wizard() -> SyncUi {
     ui.open_wizard();
     ui.backend.set(StorageKind::Official.choice_index());
     ui.wizard_next();
-    ui.wizard_next();
     ui
 }
 
@@ -1198,7 +1215,7 @@ fn login_ok_binds_then_follows_test_route() {
         "login": { "state": "ok", "account_id": "acc-1", "account": "a***@example.com" }
     }));
     assert_eq!(ui.login_phase.get(), LoginPhase::Binding);
-    // 远端为空：去生成同步密钥
+    // 远端为空：先选内容，再去生成同步密钥
     ui.on_wizard(
         WizOp::Bind,
         Ok(vec![
@@ -1207,6 +1224,8 @@ fn login_ok_binds_then_follows_test_route() {
             json!({ "installed": true }),
         ]),
     );
+    assert_eq!(ui.wiz_step.get(), WizStep::Content);
+    ui.on_wizard(WizOp::Content, Ok(vec![json!({ "ok": true })]));
     assert_eq!(ui.wiz_step.get(), WizStep::Key);
     assert!(!ui.wiz_remote_init.get());
     // 之后再来的 ok 状态不再重复绑定
@@ -1284,7 +1303,6 @@ fn inline_official_wizard() -> SyncUi {
     ui.open_wizard();
     ui.backend.set(StorageKind::Official.choice_index());
     ui.wizard_next();
-    ui.wizard_next();
     assert_eq!(ui.login_phase.get(), LoginPhase::Waiting);
     ui
 }
@@ -1294,7 +1312,7 @@ fn back_or_close_from_login_cancels() {
     let _m = MockRun::start();
     let ui = inline_official_wizard();
     ui.wizard_back();
-    assert_eq!(ui.wiz_step.get(), WizStep::Content);
+    assert_eq!(ui.wiz_step.get(), WizStep::Storage);
     assert_eq!(ui.login_phase.get(), LoginPhase::Idle);
     assert_eq!(sent_ops(), ["login_start", "login_cancel"]);
 
@@ -1417,7 +1435,6 @@ fn other_account_hint_only_when_reconfiguring_official() {
     ui.apply_form(&saved);
     ui.open_wizard();
     ui.wizard_next();
-    ui.wizard_next();
     ui.on_wizard(WizOp::LoginStart, Ok(vec![json!({ "url": "https://a/" })]));
     ui.apply_status(&json!({
         "installed": true,
@@ -1436,8 +1453,6 @@ fn unknown_saved_storage_does_not_save_as_official_before_login() {
     ));
     ui.open_wizard();
     assert_eq!(ui.storage_form().kind, StorageKind::Official);
-    ui.wizard_next();
-    assert_eq!(ui.wiz_step.get(), WizStep::Content);
     ui.wizard_next();
     assert_eq!(ui.wiz_step.get(), WizStep::Login);
     assert_eq!(ui.saved.borrow().kind, StorageKind::Unknown);
@@ -1647,22 +1662,88 @@ fn limited() -> Content {
     }
 }
 
-fn webdav_wizard() -> SyncUi {
+/// 测试连接通过、停在第 2 步。
+fn connected(remote_initialized: bool, joined: bool) -> SyncUi {
     let ui = SyncUi::new();
     ui.open_wizard();
     ui.backend.set(StorageKind::Webdav.choice_index());
     ui.wd_url.set("https://dav/".into());
     ui.wd_user.set("u".into());
     ui.wd_password.set("pw".into());
+    ui.wizard_next();
+    ui.on_wizard(
+        WizOp::Test,
+        Ok(vec![
+            json!({ "ok": true }),
+            json!({ "ok": true }),
+            json!({ "ok": true, "remote_initialized": remote_initialized, "joined": joined }),
+            json!({ "installed": true, "joined": joined, "needs_identity": joined }),
+        ]),
+    );
     ui
 }
 
 #[test]
-fn first_time_content_defaults_to_all_on() {
-    let ui = webdav_wizard();
+fn storage_goes_to_the_connection_test_not_to_content() {
+    let ui = SyncUi::new();
+    ui.open_wizard();
+    ui.backend.set(StorageKind::Webdav.choice_index());
+    ui.wd_url.set("https://dav/".into());
+    ui.wd_user.set("u".into());
+    ui.wd_password.set("pw".into());
+    ui.wizard_next();
+    assert_eq!(ui.wiz_step.get(), WizStep::Test);
+}
+
+#[test]
+fn empty_remote_asks_content_before_creating_the_key() {
+    let ui = connected(false, false);
     ui.wizard_next();
     assert_eq!(ui.wiz_step.get(), WizStep::Content);
-    assert_eq!(ui.wiz_content_now(), Content::default());
+    assert_eq!(ui.wiz_no.get(), "3 / 5");
+    assert!(ui.wiz_content_hint.get().contains("还没有数据"));
+    ui.on_wizard(WizOp::Content, Ok(vec![json!({ "ok": true })]));
+    assert_eq!(ui.wiz_step.get(), WizStep::Key, "选完内容再生成密钥");
+    assert_eq!(ui.wiz_no.get(), "4 / 5");
+}
+
+#[test]
+fn existing_remote_shows_cloud_content_after_the_key_is_pasted() {
+    let ui = connected(true, false);
+    ui.wizard_next();
+    assert_eq!(ui.wiz_step.get(), WizStep::Key);
+    ui.on_wizard(
+        WizOp::ImportKey,
+        Ok(vec![
+            json!({ "ok": true }),
+            json!({ "installed": true, "joined": true, "needs_identity": true }),
+        ]),
+    );
+    assert_eq!(ui.wiz_step.get(), WizStep::Content);
+    assert_eq!(ui.wiz_no.get(), "4 / 5");
+    assert!(
+        ui.wiz_content_hint.get().contains("正在统计"),
+        "云端内容统计出来前先提示"
+    );
+    ui.apply_status(&json!({
+        "installed": true,
+        "usage": { "computed_at": 1, "total": 3000, "blobs": 2000,
+                   "resources": { "themes": 2000, "extensions": 0, "schemas": 10 } }
+    }));
+    let h = ui.wiz_content_hint.get();
+    assert!(h.contains("云端已有") && h.contains("主题"), "{h}");
+    ui.on_wizard(WizOp::Content, Ok(vec![json!({ "ok": true })]));
+    assert_eq!(ui.wiz_step.get(), WizStep::Identity);
+    assert_eq!(ui.wiz_no.get(), "5 / 5");
+}
+
+#[test]
+fn already_joined_device_asks_content_then_identity() {
+    let ui = connected(true, true);
+    ui.wizard_next();
+    assert_eq!(ui.wiz_step.get(), WizStep::Content);
+    ui.on_wizard(WizOp::Content, Ok(vec![json!({ "ok": true })]));
+    assert_eq!(ui.wiz_step.get(), WizStep::Identity);
 }
 
 #[test]
@@ -1673,42 +1754,21 @@ fn reconfigure_content_step_starts_from_current_settings_not_all_on() {
         ..webdav()
     });
     ui.open_wizard();
-    ui.wizard_next();
-    assert_eq!(ui.wiz_step.get(), WizStep::Content);
     assert_eq!(ui.wiz_content_now(), limited(), "重新配置读取当前配置");
 }
 
 #[test]
-fn chosen_content_is_saved_with_the_connection_settings() {
-    let ui = webdav_wizard();
+fn content_step_has_no_back_and_failure_stays() {
+    let ui = connected(false, false);
     ui.wizard_next();
-    ui.wc_themes.set(false);
-    ui.wc_schemas.set(false);
-    ui.wizard_next();
-    assert_eq!(ui.wiz_step.get(), WizStep::Test);
-    let sent = ui.wiz_sent.borrow().clone().unwrap().0;
-    assert_eq!(
-        sent.content,
-        Content {
-            themes: false,
-            schemas: false,
-            ..Content::default()
-        }
-    );
-    assert_eq!(sent.to_settings()["content"]["themes"], false);
+    assert_eq!(back_step(ui.wiz_step.get()), None);
+    ui.on_wizard(WizOp::Content, Err((0, "写入失败".into())));
+    assert_eq!(ui.wiz_step.get(), WizStep::Content);
+    assert!(ui.wiz_err.get().contains("保存同步内容"));
 }
 
 #[test]
-fn content_step_goes_back_to_storage_and_keeps_the_form() {
-    let ui = webdav_wizard();
-    ui.wizard_next();
-    ui.wizard_back();
-    assert_eq!(ui.wiz_step.get(), WizStep::Storage);
-    assert_eq!(ui.wd_url.get(), "https://dav/");
-}
-
-#[test]
-fn content_step_after_link_import_only_saves_content_and_cannot_go_back() {
+fn link_import_asks_content_before_identity() {
     let ui = at_confirm(false);
     ui.on_wizard(
         WizOp::ImportLink,
@@ -1718,11 +1778,5 @@ fn content_step_after_link_import_only_saves_content_and_cannot_go_back() {
         ]),
     );
     assert_eq!(ui.wiz_step.get(), WizStep::Content);
-    ui.wizard_back();
-    assert_eq!(ui.wiz_step.get(), WizStep::Content, "设置已存，不回头");
-    ui.on_wizard(WizOp::Content, Err((0, "写入失败".into())));
-    assert_eq!(ui.wiz_step.get(), WizStep::Content);
-    assert!(ui.wiz_err.get().contains("保存同步内容"));
-    ui.on_wizard(WizOp::Content, Ok(vec![json!({ "ok": true })]));
-    assert_eq!(ui.wiz_step.get(), WizStep::Identity);
+    assert_eq!(ui.wiz_no.get(), "4 / 5");
 }

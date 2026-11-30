@@ -22,7 +22,6 @@ use windui::prelude::*;
 
 use super::dialogs::{btn, btn2, field, key_input, muted, new_key_block, storage_fields, tone};
 use super::*;
-use crate::widgets::{setting_row, setting_row_desc_signal};
 
 const DIALOG_W: i32 = 600;
 const DIALOG_H: i32 = 560;
@@ -38,7 +37,7 @@ pub(crate) const LOGIN_DEVICE_HINT: &str = "在任意设备的浏览器打开下
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WizStep {
     Storage,
-    /// 选要同步的内容：在第一次同步之前定下来。
+    /// 选要同步的内容：连上存储、看清云端有什么之后，第一次同步之前定下来。
     Content,
     Test,
     /// 官方同步代替测试连接：登录清风账号，成功后存设置、测连接。
@@ -49,15 +48,18 @@ pub(crate) enum WizStep {
 }
 
 impl WizStep {
-    /// 标题行的「n / 5」；完成页不编号。
-    pub fn number(self) -> Option<usize> {
-        match self {
-            WizStep::Storage => Some(1),
-            WizStep::Content => Some(2),
-            WizStep::Test | WizStep::Login => Some(3),
-            WizStep::Key => Some(4),
-            WizStep::Identity => Some(5),
-            WizStep::Done => None,
+    /// 标题行的「n / 5」；完成页不编号。`content_first`：内容步排在同步密钥之前（远端还没有库、
+    /// 或本机已加入的情形）；否则先粘贴密钥、看到云端已有什么，再选内容、确认身份。
+    pub fn number(self, content_first: bool) -> Option<usize> {
+        match (self, content_first) {
+            (WizStep::Storage, _) => Some(1),
+            (WizStep::Test | WizStep::Login, _) => Some(2),
+            (WizStep::Content, true) => Some(3),
+            (WizStep::Key | WizStep::Identity, true) => Some(4),
+            (WizStep::Key, false) => Some(3),
+            (WizStep::Content, false) => Some(4),
+            (WizStep::Identity, false) => Some(5),
+            (WizStep::Done, _) => None,
         }
     }
 }
@@ -103,32 +105,35 @@ impl WizOp {
 
 /// 当前步骤成功后去哪一步。`joined` 是测试连接时本机已加入（重新开启同步）；`mode` 是第 3 步的
 /// 做法：生成同步密钥为 `"init"`，粘贴加入为 `"import"`；第 1 步选了官方同步为 `"official"`；
-/// `needs_identity` 取自随后的状态。
+/// 测试通过时远端还没有同步库为 `"empty"`；`needs_identity` 取自随后的状态。
+///
+/// 内容步在第一次同步之前：远端没有库时先选内容再生成密钥（此时还没有密钥，同步不会开跑）；
+/// 加入已有库时先粘贴密钥、看到云端有什么，再选内容；内容步选完去哪由 `wiz_content_then` 记着。
 pub(crate) fn next_step(step: WizStep, joined: bool, mode: &str, needs_identity: bool) -> WizStep {
-    let identity_or_done = |needs: bool| {
-        if needs {
-            WizStep::Identity
-        } else {
-            WizStep::Done
-        }
-    };
     match step {
-        WizStep::Storage => WizStep::Content,
-        WizStep::Content if mode == "official" => WizStep::Login,
-        WizStep::Content => WizStep::Test,
-        WizStep::Test | WizStep::Login if joined => identity_or_done(needs_identity),
+        WizStep::Storage if mode == "official" => WizStep::Login,
+        WizStep::Storage => WizStep::Test,
+        WizStep::Test | WizStep::Login if joined || mode == "empty" => WizStep::Content,
         WizStep::Test | WizStep::Login => WizStep::Key,
         WizStep::Key if mode == "init" => WizStep::Done,
-        WizStep::Key => WizStep::Identity,
+        WizStep::Key => WizStep::Content,
+        WizStep::Content => identity_or_done(needs_identity),
         WizStep::Identity | WizStep::Done => WizStep::Done,
+    }
+}
+
+fn identity_or_done(needs: bool) -> WizStep {
+    if needs {
+        WizStep::Identity
+    } else {
+        WizStep::Done
     }
 }
 
 /// 「上一步」的去处：同步密钥生效之后就回不去了。
 pub(crate) fn back_step(step: WizStep) -> Option<WizStep> {
     match step {
-        WizStep::Content | WizStep::Key => Some(WizStep::Storage),
-        WizStep::Test | WizStep::Login => Some(WizStep::Content),
+        WizStep::Test | WizStep::Login | WizStep::Key => Some(WizStep::Storage),
         _ => None,
     }
 }
@@ -141,7 +146,9 @@ pub(crate) fn done_text(from: WizStep, mode: &str) -> &'static str {
         }
         (WizStep::Login, "relogin_off") => "已重新登录。同步仍处于关闭状态，需要时在状态卡打开。",
         (WizStep::Login, "relogin") => "已重新登录，同步会继续。",
-        (WizStep::Test | WizStep::Login, _) => "本机此前已加入，同步已重新开启。",
+        (WizStep::Test | WizStep::Login | WizStep::Content, _) => {
+            "本机此前已加入，同步已重新开启。"
+        }
         (WizStep::Identity, _) => "已确认本机身份，同步会在后台开始。",
         _ => "已加入同步库，同步会在后台开始。",
     }
@@ -458,6 +465,9 @@ impl SyncUi {
         self.wiz_remote_init.set(false);
         self.wiz_joined.set(false);
         self.wiz_content_then.set(None);
+        self.wiz_content_first.set(false);
+        self.wiz_content_hint.set(String::new());
+        self.wiz_no.set("1 / 5".into());
         self.show_wiz_content(self.saved.borrow().content);
         self.wiz_needs_identity.set(false);
         self.wiz_err.set(String::new());
@@ -641,30 +651,32 @@ impl SyncUi {
                     self.wiz_err.set(e.to_string());
                     return;
                 }
-                // 内容开关此刻取当前配置（重新配置时不是全选）；存储设置随下一步一并保存。
-                self.show_wiz_content(saved.content);
-                self.wiz_content_then.set(None);
-                self.go(WizStep::Content, WizStep::Storage, "");
-            }
-            // 导入配置文本之后：设置已存，只补存内容开关。
-            WizStep::Content if self.wiz_content_then.get().is_some() => {
-                let steps = content_switch_steps(&self.saved.borrow(), self.wiz_content_now());
-                self.spawn_wizard(WizOp::Content, steps);
-            }
-            WizStep::Content => {
-                let mut new = self.storage_form();
-                new.content = self.wiz_content_now();
                 self.start_connect(new);
             }
-            WizStep::Test if self.wiz_test_ok.get() => {
-                let next = next_step(
-                    WizStep::Test,
-                    self.wiz_joined.get(),
-                    "",
-                    self.wiz_needs_identity.get(),
-                );
-                self.go(next, WizStep::Test, "");
+            // 选好内容：存进设置，再去内容步之后的地方（存储设置已在连接测试那步存下）。
+            WizStep::Content => {
+                let base = self
+                    .wiz_sent
+                    .borrow()
+                    .as_ref()
+                    .map_or_else(|| self.saved.borrow().clone(), |(f, _)| f.clone());
+                let form = Form {
+                    enabled: true,
+                    content: self.wiz_content_now(),
+                    ..base
+                };
+                let steps = vec![(
+                    "sync.setSettings",
+                    json!({ "settings": form.to_settings() }),
+                )];
+                self.spawn_wizard(WizOp::Content, steps);
             }
+            WizStep::Test if self.wiz_test_ok.get() => self.after_connected(
+                WizStep::Test,
+                self.wiz_joined.get(),
+                self.wiz_needs_identity.get(),
+                "",
+            ),
             // 登录成功后自动往下走，没有手动的下一步。
             WizStep::Test | WizStep::Login => {}
             // 已生成同步密钥：勾了「我已保存」才完成。
@@ -693,15 +705,15 @@ impl SyncUi {
         }
     }
 
-    /// 存储步校验通过、内容选好之后：官方同步去登录，其余存设置并测试连接。
+    /// 存储步校验通过之后：官方同步去登录，其余存设置并测试连接。
     fn start_connect(&self, new: Form) {
         let (wd, s3) = (self.wd_password.get(), self.s3_secret.get());
         // 官方同步：先登录，成功后才存设置（等待期间发设置会让 core 放掉登录保活）。
         if new.kind == StorageKind::Official {
             *self.wiz_sent.borrow_mut() = Some((new, None));
             self.clear_secrets();
-            let next = next_step(WizStep::Content, false, "official", false);
-            self.go(next, WizStep::Content, "");
+            let next = next_step(WizStep::Storage, false, "official", false);
+            self.go(next, WizStep::Storage, "");
             self.start_login("browser");
             return;
         }
@@ -713,7 +725,7 @@ impl SyncUi {
         self.clear_secrets();
         self.wiz_test_ok.set(false);
         self.wiz_test_text.set(String::new());
-        self.go(WizStep::Test, WizStep::Content, "");
+        self.go(WizStep::Test, WizStep::Storage, "");
         self.spawn_wizard(WizOp::Test, steps);
     }
 
@@ -740,12 +752,59 @@ impl SyncUi {
     /// 导入配置文本之后的去处：待确认身份时先补一步内容选择，再去确认身份。
     fn go_after_import(&self, step: WizStep) {
         if step == WizStep::Identity {
-            self.show_wiz_content(self.saved.borrow().content);
-            self.wiz_content_then.set(Some(WizStep::Identity));
-            self.go(WizStep::Content, WizStep::Key, "import");
+            self.enter_content(WizStep::Identity, WizStep::Key, "import", false);
         } else {
             self.go(step, WizStep::Key, "import");
         }
+    }
+
+    /// 连接测试（或官方登录）通过之后：已加入或远端为空去内容步，否则去同步密钥步。
+    /// 重新登录不问内容，沿用原来的去向。
+    fn after_connected(&self, from: WizStep, joined: bool, needs: bool, mode: &str) {
+        let remote = if self.wiz_remote_init.get() {
+            ""
+        } else {
+            "empty"
+        };
+        let next = next_step(from, joined, remote, needs);
+        match next {
+            WizStep::Content if mode == "relogin" => self.go(identity_or_done(needs), from, mode),
+            WizStep::Content => {
+                let then = if joined {
+                    identity_or_done(needs)
+                } else {
+                    WizStep::Key
+                };
+                self.enter_content(then, from, mode, true);
+            }
+            _ => self.go(next, from, mode),
+        }
+    }
+
+    /// 进内容步：开关取当前配置；`then` 是选完后去的步骤；`first` 表示内容步排在同步密钥之前。
+    fn enter_content(&self, then: WizStep, from: WizStep, mode: &str, first: bool) {
+        self.wiz_content_first.set(first);
+        self.wiz_content_then.set(Some(then));
+        self.show_wiz_content(self.saved.borrow().content);
+        self.go(WizStep::Content, from, mode);
+        // 已加入同步库、还没选内容时看看云端有什么，选择才有依据。
+        if !first {
+            self.refresh_usage();
+        }
+        self.update_wiz_content_hint();
+    }
+
+    /// 内容步顶上的一行：云端已有什么。
+    pub(super) fn update_wiz_content_hint(&self) {
+        if self.wiz_step.get() != WizStep::Content {
+            return;
+        }
+        let text = if !self.wiz_remote_init.get() && self.wiz_content_first.get() {
+            "云端还没有数据，下面的选择决定本机首次上传什么。".to_string()
+        } else {
+            cloud_content_line(self.usage.borrow().as_ref(), self.usage_busy.get())
+        };
+        self.wiz_content_hint.set(text);
     }
 
     /// 第 3 步「重试」：密码已存上，只重发设置与测试，不再要密码。
@@ -783,8 +842,7 @@ impl SyncUi {
 
     /// 「上一步」：同步密钥已生成就回不去了。
     pub(super) fn wizard_back(&self) {
-        // 导入配置文本之后的内容步：设置已存，不再回头。
-        if !self.new_key.get().is_empty() || self.wiz_content_then.get().is_some() {
+        if !self.new_key.get().is_empty() {
             return;
         }
         if let Some(b) = back_step(self.wiz_step.get()) {
@@ -803,6 +861,10 @@ impl SyncUi {
             self.wiz_done.set(done_text(from, mode).to_string());
         }
         self.wiz_step.set(step);
+        self.wiz_no.set(
+            step.number(self.wiz_content_first.get())
+                .map_or_else(String::new, |n| format!("{n} / 5")),
+        );
         if step == WizStep::Identity {
             self.reset_identity();
             self.load_identity();
@@ -1024,9 +1086,7 @@ impl SyncUi {
             WizOp::ImportKey => {
                 self.apply_status(&status);
                 self.clear_secrets();
-                let needs = StatusView::parse(&status).needs_identity;
-                let next = next_step(WizStep::Key, false, "import", needs);
-                self.go(next, WizStep::Key, "import");
+                self.enter_content(WizStep::Identity, WizStep::Key, "import", false);
             }
             // 解析失败走正常回执：要口令（或口令不对）就露出口令框，其余就地报错。
             WizOp::InspectLink => match parse_inspect(rs.first().unwrap_or(&Value::Null)) {
@@ -1127,13 +1187,12 @@ impl SyncUi {
                 self.settle_login(LoginPhase::Idle);
                 self.wiz_remote_init.set(flag("remote_initialized"));
                 let needs = StatusView::parse(&status).needs_identity;
-                let next = next_step(WizStep::Login, flag("joined"), "", needs);
                 let mode = if self.login_expect.borrow().is_some() && !self.link_mode.get() {
                     "relogin"
                 } else {
                     ""
                 };
-                self.go(next, WizStep::Login, mode);
+                self.after_connected(WizStep::Login, flag("joined"), needs, mode);
             }
         }
     }
@@ -1439,18 +1498,30 @@ impl SyncUi {
         if to != "storage" {
             self.wizard_next();
         }
-        if !matches!(to, "storage" | "content") {
+        if matches!(to, "storage" | "test") {
+            return;
+        }
+        // 远端为空先到内容步，已有库先到同步密钥步。
+        self.wizard_next();
+        if to == "content" {
+            if self.wiz_step.get() == WizStep::Key {
+                self.import_key.set(MOCK_KEY.into());
+                self.wizard_next();
+            }
+            return;
+        }
+        if self.wiz_step.get() == WizStep::Content {
             self.wizard_next();
         }
-        if !matches!(to, "storage" | "content" | "test") {
-            self.wizard_next();
-        }
-        if matches!(to, "key" | "storage" | "content" | "test") {
+        if to == "key" {
             return;
         }
         // 远端已有时贴一串密钥加入，为空时生成。
         self.import_key.set(MOCK_KEY.into());
         self.wizard_next();
+        if self.wiz_step.get() == WizStep::Content {
+            self.wizard_next();
+        }
         match to {
             "done" => {
                 self.key_ack.set(true);
@@ -1502,7 +1573,7 @@ pub(super) fn wizard_dialog(ui: &SyncUi) -> Element {
         .border_role(Role::Border, 1)
         .corner(12.0)
         .shadow(Shadow::new(0.0, 16.0, 40.0, Color::rgba(0, 0, 0, 130)))
-        .child(title_row(step, ui.link_mode))
+        .child(title_row(ui.wiz_no, ui.link_mode))
         .child(Element::divider())
         .child(pages)
         .child(error_bar(&[ui.wiz_err, ui.id_err]))
@@ -1513,8 +1584,7 @@ pub(super) fn wizard_dialog(ui: &SyncUi) -> Element {
 }
 
 /// 标题：手动向导带「n / 4」；导入流程只有标题，步数对不上。
-fn title_row(step: Signal<WizStep>, link: Signal<bool>) -> Element {
-    let n = step.map(|s| s.number().map_or(String::new(), |n| format!("{n} / 5")));
+fn title_row(n: Signal<String>, link: Signal<bool>) -> Element {
     let title = link.map(|l| {
         if *l {
             "从配置文本导入"
@@ -1740,37 +1810,66 @@ fn link_confirm(ui: &SyncUi) -> Element {
         )
 }
 
-/// 第 2 步：选要同步的内容。默认值取自当前配置，重新配置时不会重置成全选。
+/// 最后一步（确认身份之前）：选要同步的内容，此时已连上存储，云端有什么看得见。默认值取自当前配置，
+/// 重新配置时不会重置成全选。
 fn content_body(ui: &SyncUi) -> Element {
-    let row = |label: &str, sub: &str, sig: Signal<bool>| {
-        setting_row(label, Some(sub), Element::switch(sig))
+    let hint = ui.wiz_content_hint;
+    // 一行一项：名称、说明、开关，紧凑排列。
+    let row = |label: &str, desc: Element, sig: Signal<bool>| {
+        Element::row()
+            .width_match()
+            .cross(Align::Center)
+            .spacing(12)
+            .padding_xy(0, 5)
+            .child(Element::label(label).font_size(13.5).width(64))
+            .child(desc.weight(1.0))
+            .child(Element::switch(sig))
     };
-    let row_sig = |label: &str, desc: Signal<String>, sig: Signal<bool>| {
-        setting_row_desc_signal(label, desc, Element::switch(sig))
+    let note = |text: &str| {
+        Element::label(text)
+            .font_size(12.0)
+            .fg_role(Role::TextMuted)
+            .max_lines(2)
     };
-    body().spacing(0)
+    let note_sig = |sig: Signal<String>| {
+        Element::label_signal(sig)
+            .font_size(12.0)
+            .fg_role(Role::TextMuted)
+            .max_lines(2)
+    };
+    body()
+        .spacing(2)
         .child(head(
             "选择要同步的内容",
-            "词库、短语和设置始终同步。主题、扩展、方案体积可能很大，网盘空间有限时可以关掉。以后可在同步页的「同步内容」里修改。",
+            "词库、短语和设置始终同步，其余可按需关闭。之后在同步页的「同步内容」里也能改。",
         ))
         .child(
-            Element::label("学习与统计")
-                .font_size(13.0)
-                .fg_role(Role::TextMuted)
-                .padding_xy(0, 8),
+            Element::label_signal(hint)
+                .font_size(12.5)
+                .fg_role(Role::Accent)
+                .width_match()
+                .max_lines(2)
+                .padding_xy(0, 6)
+                .visible_when(move || !hint.get().is_empty()),
         )
-        .child(row("学习数据", "临时词、选词计数、联想历史", ui.wc_learned))
-        .child(row("补全历史", "邮箱后缀、网址、快捷输入历史", ui.wc_completion))
-        .child(row("打字统计", "本机统计上传、其他设备统计下载", ui.wc_stats))
-        .child(
-            Element::label("体量较大的文件")
-                .font_size(13.0)
-                .fg_role(Role::TextMuted)
-                .padding_xy(0, 8),
-        )
-        .child(row_sig("主题", ui.themes_desc, ui.wc_themes))
-        .child(row_sig("扩展", ui.extensions_desc, ui.wc_extensions))
-        .child(row_sig("方案", ui.schemas_desc, ui.wc_schemas))
+        .child(row(
+            "学习数据",
+            note("临时词、选词计数、联想历史"),
+            ui.wc_learned,
+        ))
+        .child(row(
+            "补全历史",
+            note("邮箱后缀、网址、快捷输入历史"),
+            ui.wc_completion,
+        ))
+        .child(row(
+            "打字统计",
+            note("本机统计上传、其他设备统计下载"),
+            ui.wc_stats,
+        ))
+        .child(row("主题", note_sig(ui.themes_desc), ui.wc_themes))
+        .child(row("扩展", note_sig(ui.extensions_desc), ui.wc_extensions))
+        .child(row("方案", note_sig(ui.schemas_desc), ui.wc_schemas))
 }
 
 fn test_body(ui: &SyncUi) -> Element {

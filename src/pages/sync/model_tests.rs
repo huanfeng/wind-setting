@@ -1815,3 +1815,20 @@ fn base_create_prompt_with_and_without_address() {
     );
     assert!(!base_create_prompt("").contains('「'));
 }
+
+#[test]
+fn cloud_content_line_covers_waiting_empty_and_known() {
+    assert!(cloud_content_line(None, false).contains("正在统计"));
+    let mut u = UsageView::default();
+    assert!(cloud_content_line(Some(&u), true).contains("正在统计"));
+    assert!(cloud_content_line(Some(&u), false).contains("还没有数据"));
+    u.total = 4096;
+    assert!(cloud_content_line(Some(&u), false).contains("4.0 KB"));
+    u.resources = Some(ResourceUsageView {
+        themes: 2048,
+        extensions: 0,
+        schemas: 1,
+    });
+    let l = cloud_content_line(Some(&u), false);
+    assert!(l.contains("主题 2.0 KB") && l.contains("扩展 0 B"), "{l}");
+}

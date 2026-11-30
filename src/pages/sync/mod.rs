@@ -295,6 +295,10 @@ pub struct SyncUi {
     wiz_remote_init: Signal<bool>,
     /// 测试连接时本机已加入、尚待确认身份（重新开启同步的情形）。
     wiz_joined: Signal<bool>,
+    /// 内容步排在同步密钥之前（影响标题里的步骤号）与顶上一行云端内容提示、标题行的「n / 5」。
+    wiz_content_first: Signal<bool>,
+    wiz_content_hint: Signal<String>,
+    wiz_no: Signal<String>,
     /// 向导「同步内容」步的六个开关（与同步页的内容卡各自独立，向导打开时取当前配置）。
     wc_learned: Signal<bool>,
     wc_completion: Signal<bool>,
@@ -490,6 +494,9 @@ impl SyncUi {
             wiz_sent: Rc::new(RefCell::new(None)),
             wiz_remote_init: signal(false),
             wiz_joined: signal(false),
+            wiz_content_first: signal(false),
+            wiz_content_hint: s(),
+            wiz_no: signal("1 / 5".to_string()),
             wc_learned: signal(true),
             wc_completion: signal(true),
             wc_stats: signal(true),
@@ -692,6 +699,7 @@ impl SyncUi {
         self.syncing.set(s.phase == "syncing");
         self.usage_ready.set(s.usage.is_some());
         *self.usage.borrow_mut() = s.usage.clone();
+        self.update_wiz_content_hint();
         self.update_usage_rows();
         if s.installed && s.joined && !self.devices_loaded.replace(true) {
             self.refresh_devices();

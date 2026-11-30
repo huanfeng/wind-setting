@@ -270,6 +270,29 @@ pub(crate) fn usage_rows(u: &UsageView, roster: &[DeviceView]) -> Vec<(String, S
     rows
 }
 
+/// 内容步顶上一行：云端已有什么。统计中或还没统计过时提示等待。
+pub(crate) fn cloud_content_line(u: Option<&UsageView>, busy: bool) -> String {
+    let Some(u) = u else {
+        return "正在统计云端已有的内容…".to_string();
+    };
+    if busy {
+        return "正在统计云端已有的内容…".to_string();
+    }
+    if u.total == 0 {
+        return "云端还没有数据。".to_string();
+    }
+    match u.resources {
+        Some(r) => format!(
+            "云端已有：主题 {} · 扩展 {} · 方案 {}（共 {}）",
+            usage_size(r.themes),
+            usage_size(r.extensions),
+            usage_size(r.schemas),
+            usage_size(u.total)
+        ),
+        None => format!("云端已占用 {}。", usage_size(u.total)),
+    }
+}
+
 /// 本机用户目录里三类资源的体量（字节），只读元数据，不读文件内容。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct LocalSizes {
