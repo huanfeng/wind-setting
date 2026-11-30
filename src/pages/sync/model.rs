@@ -1501,7 +1501,6 @@ pub(crate) struct Form {
 }
 
 /// 剪贴板同步设置，同 core 的 `ClipSettings`，默认全关。
-/// `images` 本期没有界面入口（图片同步随后到），只原样往返，免得整份覆盖时把它冲掉。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ClipForm {
     pub enabled: bool,

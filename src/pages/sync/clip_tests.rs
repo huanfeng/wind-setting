@@ -424,8 +424,24 @@ fn clip_options_are_loaded_from_saved_settings() {
         ..Form::default()
     });
     assert!(ui.clip.enabled.get() && ui.clip.auto_write.get());
+    assert!(!ui.clip.images.get(), "图片默认关");
+    ui.apply_form(&Form {
+        clip: ClipForm {
+            enabled: true,
+            auto_write: false,
+            images: true,
+        },
+        ..Form::default()
+    });
+    assert!(ui.clip.images.get());
     ui.apply_form(&Form::default());
-    assert!(!ui.clip.enabled.get() && !ui.clip.auto_write.get());
+    assert!(!ui.clip.enabled.get() && !ui.clip.auto_write.get() && !ui.clip.images.get());
+}
+
+#[test]
+fn images_hint_names_lan_only_and_size_limit() {
+    assert_eq!(IMAGES_DESC, "仅同一局域网内，单张不超过 10 MB");
+    assert!(!ROW_IMAGES.is_empty());
 }
 
 // ───────────────────────────── 已有密钥的判断 ─────────────────────────────

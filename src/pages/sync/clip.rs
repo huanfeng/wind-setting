@@ -27,6 +27,8 @@ pub(super) const CLIP_DESC: &str = "在同一局域网的设备之间同步复�
 pub(super) const ROW_AUTO_WRITE: &str = "自动写入剪贴板";
 pub(super) const AUTO_WRITE_DESC: &str =
     "收到后直接写入本机剪贴板；关闭时输入 cojt 取用，不改动剪贴板";
+pub(super) const ROW_IMAGES: &str = "同步图片";
+pub(super) const IMAGES_DESC: &str = "仅同一局域网内，单张不超过 10 MB";
 pub(super) const ROW_PAIR: &str = "设备配对";
 pub(super) const PAIR_DESC: &str = "给新设备配对，或让本机加入另一台设备的同步圈";
 pub(super) const BTN_PAIR_ADD: &str = "添加设备…";
@@ -264,6 +266,7 @@ struct Poll {
 pub(super) struct ClipUi {
     pub enabled: Signal<bool>,
     pub auto_write: Signal<bool>,
+    pub images: Signal<bool>,
     pub status: Signal<String>,
     /// `(设备号, 显示名)`。
     pub peers: Signal<Vec<(String, String)>>,
@@ -297,6 +300,7 @@ impl ClipUi {
         ClipUi {
             enabled: signal(false),
             auto_write: signal(false),
+            images: signal(false),
             status: signal(status_line(false, 0, "")),
             peers: signal(Vec::new()),
             pairing: signal(Vec::new()),
@@ -340,6 +344,7 @@ impl SyncUi {
     pub(super) fn apply_clip_form(&self, f: &Form) {
         self.clip.enabled.set(f.clip.enabled);
         self.clip.auto_write.set(f.clip.auto_write);
+        self.clip.images.set(f.clip.images);
         self.clip
             .poll
             .enabled
@@ -445,6 +450,20 @@ impl SyncUi {
             ..saved.clip
         }));
         self.run_steps("clip", clip_option_steps(&saved, |c| c.auto_write = on));
+    }
+
+    /// 图片开关（即点即存）。
+    pub(super) fn set_clip_images(&self, on: bool) {
+        let saved = self.saved.borrow().clone();
+        if !self.can_send_now() || saved.clip.images == on {
+            self.clip.images.set(saved.clip.images);
+            return;
+        }
+        self.clip.sent.set(Some(ClipForm {
+            images: on,
+            ..saved.clip
+        }));
+        self.run_steps("clip", clip_option_steps(&saved, |c| c.images = on));
     }
 
     /// 剪贴板设置命令（开、关、选项）的回执。
@@ -831,7 +850,8 @@ pub(super) fn clip_card(ui: &SyncUi, tab: Signal<usize>) -> Element {
         move || u_tab.on_clip_tab(Some(tab.get()) == sync_tab),
     );
     let (enabled, installed, busy) = (c.enabled, ui.installed, ui.busy);
-    let (u_sw, u_aw, u_add, u_join) = (ui.clone(), ui.clone(), ui.clone(), ui.clone());
+    let (u_sw, u_aw, u_img, u_add, u_join) =
+        (ui.clone(), ui.clone(), ui.clone(), ui.clone(), ui.clone());
     let peers = c.peers;
     let list = Element::switcher(peers, move |ps: Vec<(String, String)>| {
         let mut col = Element::col().width_match();
@@ -888,6 +908,15 @@ pub(super) fn clip_card(ui: &SyncUi, tab: Signal<usize>) -> Element {
                     Some(AUTO_WRITE_DESC),
                     Element::switch(c.auto_write)
                         .on_switch_change(move |_ctx, on| u_aw.set_clip_auto_write(on)),
+                ),
+                vis(on),
+            ),
+            CardItem::RowWhen(
+                setting_row(
+                    ROW_IMAGES,
+                    Some(IMAGES_DESC),
+                    Element::switch(c.images)
+                        .on_switch_change(move |_ctx, on| u_img.set_clip_images(on)),
                 ),
                 vis(on),
             ),

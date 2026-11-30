@@ -2153,3 +2153,20 @@ fn status_parses_has_key_separately_from_joined() {
     assert!(s.has_key && !s.joined);
     assert!(!StatusView::parse(&json!({})).has_key);
 }
+
+#[test]
+fn clip_images_option_write_keeps_other_clip_flags() {
+    let saved = Form {
+        clip: ClipForm {
+            enabled: true,
+            auto_write: true,
+            images: false,
+        },
+        ..Form::default()
+    };
+    let steps = clip_option_steps(&saved, |c| c.images = true);
+    let s = &steps[0].1["settings"];
+    assert_eq!(s["clip"]["images"], true);
+    assert_eq!(s["clip"]["auto_write"], true);
+    assert_eq!(s["clip"]["enabled"], true);
+}
