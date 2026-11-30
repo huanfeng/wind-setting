@@ -39,8 +39,15 @@ pub(super) const CLIP_INTRO: &str = "复制的文字会端到端加密后，只�
 被密码管理器标记的内容不会发送。\n\
 其他设备收到的内容默认不会写进剪贴板：弹出「收到来自…」的提示后，在输入框里输入 cojt 即可取用；也可以在设置里改成自动写入。";
 
-pub(super) const REPLACE_WARN: &str = "本机已经有同步密钥。加入后，本机会改用对方设备的密钥，也就离开现在所在的同步圈：\
-仍用旧密钥的设备将不再收到本机的剪贴板，本机也不再收到它们的。确定要加入吗？";
+pub(super) const REPLACE_WARN: &str = "此设备已有同步密钥。加入后将改用对方的密钥；若这台设备此前和别的设备配对或同步过，那些设备将不再与它互通。确定要加入吗？";
+
+/// 同一个码最多输错几次（与发码端一致）。
+const MAX_TRIES: u32 = 3;
+pub(crate) const ROLLBACK_OP: &str = "clip_rollback";
+const EXHAUSTED_TEXT: &str =
+    "这个配对码已作废（输错次数过多）。请在原设备上重新打开「添加设备」，再输入新的码。";
+const CLOSED_TEXT: &str =
+    "对方的配对窗口已关闭（超时、已作废或被取消）。请在原设备上重新打开「添加设备」。";
 
 const FILES_ON_ADVICE: &str = "本机已开启文件同步，正在使用的同步密钥不能被配对码换掉。请改为在本机点「添加设备」，再到另一台设备上选择本机并输入配对码；或先重置同步后再加入。";
 
@@ -145,6 +152,20 @@ fn end_toast(s: WinState) -> Option<(bool, String)> {
     }
 }
 
+/// 该不该轮询：剪贴板同步开着、且设置端停在同步页。
+pub(crate) fn poll_wanted(enabled: bool, on_sync_page: bool) -> bool {
+    enabled && on_sync_page
+}
+
+/// 两轮之间等多久（毫秒）：只有配对框开着才 1 秒一轮；出错一律退避到 8 秒。
+pub(crate) fn poll_every_ms(pairing_dialog_open: bool, failed: bool) -> u64 {
+    if pairing_dialog_open && !failed {
+        1000
+    } else {
+        8000
+    }
+}
+
 /// 「加入设备」点下后的去向。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum JoinPlan {
@@ -186,7 +207,6 @@ pub(crate) fn join_step(peer: &str, code: &str) -> Step {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum JoinFail {
     WrongCode,
-    Exhausted,
     Closed,
     NotFound,
     FilesOn,
@@ -195,24 +215,15 @@ pub(crate) enum JoinFail {
 
 /// 把同步进程的失败原因（见 `apps/sync` 的 `runner/lan.rs`、`clip/pairing.rs`）翻成可操作的话。
 pub(crate) fn join_error(e: &str) -> (JoinFail, String) {
-    // 次序有讲究：「配对码不对，或对方的配对窗口已关闭」里也含「窗口已关闭」
-    if e.contains("已作废") {
-        (
-            JoinFail::Exhausted,
-            "这个配对码已作废（输错次数过多）。请在原设备上重新打开「添加设备」，再输入新的码。"
-                .into(),
-        )
-    } else if e.contains("配对码不对") {
+    // 次序有讲究：「配对码不对，或对方的配对窗口已关闭」里也含「窗口已关闭」。
+    // 加入端永远收不到「已作废」：宿主作废后撤下公告，再连就是连接失败；作废靠连续错码次数推断。
+    if e.contains("配对码不对") {
         (
             JoinFail::WrongCode,
-            "配对码不对，请核对对方设备上显示的 6 位数字后重输。同一个码最多输错 3 次，超过会作废。"
-                .into(),
+            "配对码不对，请核对对方设备上显示的 6 位数字后重输。".into(),
         )
-    } else if e.contains("窗口已关闭") {
-        (
-            JoinFail::Closed,
-            "对方的配对窗口已关闭（超时或被取消）。请在原设备上重新打开「添加设备」。".into(),
-        )
+    } else if e.contains("窗口已关闭") || e.contains("连接配对设备失败") {
+        (JoinFail::Closed, CLOSED_TEXT.into())
     } else if e.contains("没找到该设备") {
         (
             JoinFail::NotFound,
@@ -237,8 +248,12 @@ pub(crate) fn join_error(e: &str) -> (JoinFail, String) {
 struct Poll {
     /// 线程在跑。
     alive: AtomicBool,
-    /// 该轮询：剪贴板同步开着。
+    /// 该轮询：剪贴板同步开着、且设置端正停在同步页。
     want: AtomicBool,
+    /// 剪贴板同步开着。
+    enabled: AtomicBool,
+    /// 设置端停在同步页。
+    page: AtomicBool,
     /// 配对框开着：1 秒一轮。
     fast: AtomicBool,
     /// 立刻再取一次。
@@ -259,7 +274,11 @@ pub(super) struct ClipUi {
     pub host_left: Signal<String>,
     pub host_note: Signal<String>,
     pub join_dialog: Signal<bool>,
+    /// 选中设备在 `pairing` 里的下标（给单选组用）；以 `join_dev` 为准，列表重排时跟着走。
     pub join_pick: Signal<usize>,
+    join_dev: Rc<RefCell<String>>,
+    /// 连续错码：`(设备号, 次数)`。
+    bad: Rc<RefCell<(String, u32)>>,
     pub join_code: Signal<String>,
     pub join_err: Signal<String>,
     pub replace_dialog: Signal<bool>,
@@ -288,6 +307,8 @@ impl ClipUi {
             host_note: signal(String::new()),
             join_dialog: signal(false),
             join_pick: signal(0),
+            join_dev: Rc::new(RefCell::new(String::new())),
+            bad: Rc::new(RefCell::new((String::new(), 0))),
             join_code: signal(String::new()),
             join_err: signal(String::new()),
             replace_dialog: signal(false),
@@ -319,7 +340,11 @@ impl SyncUi {
     pub(super) fn apply_clip_form(&self, f: &Form) {
         self.clip.enabled.set(f.clip.enabled);
         self.clip.auto_write.set(f.clip.auto_write);
-        self.clip.poll.want.store(f.clip.enabled, Ordering::SeqCst);
+        self.clip
+            .poll
+            .enabled
+            .store(f.clip.enabled, Ordering::SeqCst);
+        self.refresh_poll_want();
         if !f.clip.enabled {
             self.clip.peers.set(Vec::new());
             self.clip.pairing.set(Vec::new());
@@ -327,6 +352,27 @@ impl SyncUi {
         }
         self.update_clip_status();
         self.ensure_clip_poll();
+    }
+
+    fn refresh_poll_want(&self) {
+        let p = &self.clip.poll;
+        p.want.store(
+            poll_wanted(
+                p.enabled.load(Ordering::SeqCst),
+                p.page.load(Ordering::SeqCst),
+            ),
+            Ordering::SeqCst,
+        );
+    }
+
+    /// 设置端切页：只在同步页上轮询；离开后停，附近设备的浏览也随之 5 分钟无人问津而被后端回收。
+    pub(super) fn on_clip_tab(&self, on_sync_page: bool) {
+        self.clip.poll.page.store(on_sync_page, Ordering::SeqCst);
+        self.refresh_poll_want();
+        if on_sync_page {
+            self.clip.poll.kick.store(true, Ordering::SeqCst);
+            self.ensure_clip_poll();
+        }
     }
 
     fn update_clip_status(&self) {
@@ -378,7 +424,7 @@ impl SyncUi {
             return;
         }
         let saved = self.saved.borrow().clone();
-        let has_key = self.last_status.borrow().joined;
+        let has_key = self.last_status.borrow().has_key;
         self.clip.sent.set(Some(ClipForm {
             enabled: true,
             ..saved.clip
@@ -415,13 +461,13 @@ impl SyncUi {
         let saved = self.saved.borrow().clone();
         self.apply_clip_form(&saved);
         if op == "clip_enable" {
-            // 设置可能已写下而密钥没生成：收回，免得留下「开着却没有密钥」的状态
+            // 设置可能已写下而密钥没生成：静默收回（只留「开启剪贴板同步失败」一条提示）
             self.clip.sent.set(Some(ClipForm {
                 enabled: false,
                 ..saved.clip
             }));
             self.run_steps(
-                "clip_disable",
+                ROLLBACK_OP,
                 clip_option_steps(&saved, |c| c.enabled = false),
             );
         }
@@ -437,6 +483,7 @@ impl SyncUi {
                 *self.clip.err.borrow_mut() = String::new();
                 *self.clip.raw.borrow_mut() = parse_peers(&v);
                 self.render_clip_peers();
+                self.track_join_device();
                 if epoch == self.clip.epoch_now() {
                     let w = self.clip.raw.borrow().window;
                     if let Some(w) = w {
@@ -496,11 +543,7 @@ impl SyncUi {
                     p.alive.store(false, Ordering::SeqCst);
                     return;
                 }
-                let every = if p.fast.load(Ordering::SeqCst) || failed {
-                    1000
-                } else {
-                    8000
-                };
+                let every = poll_every_ms(p.fast.load(Ordering::SeqCst), failed);
                 let mut waited = 0;
                 while waited < every
                     && p.want.load(Ordering::SeqCst)
@@ -615,9 +658,12 @@ impl SyncUi {
     // ── 加入设备（输码端） ──
 
     pub(super) fn open_pair_join(&self) {
-        self.clip.join_pick.set(0);
         self.clip.join_code.set(String::new());
         self.clip.join_err.set(String::new());
+        *self.clip.bad.borrow_mut() = (String::new(), 0);
+        self.clip.join_dev.borrow_mut().clear();
+        self.clip.join_pick.set(0);
+        self.track_join_device();
         self.clip.join_dialog.set(true);
         self.set_clip_fast();
     }
@@ -627,22 +673,63 @@ impl SyncUi {
         self.clip.replace_dialog.set(false);
         self.clip.join_code.set(String::new());
         self.clip.join_err.set(String::new());
+        *self.clip.bad.borrow_mut() = (String::new(), 0);
         self.set_clip_fast();
     }
 
-    fn join_peer(&self) -> Option<String> {
+    /// 用户点了列表第 `idx` 项：记下设备号（之后列表怎么重排都认它）。
+    pub(super) fn pick_join_device(&self, idx: usize) {
+        if let Some((dev, _)) = self.clip.pairing.get().get(idx) {
+            *self.clip.join_dev.borrow_mut() = dev.clone();
+            self.clip.join_pick.set(idx);
+        }
+    }
+
+    /// 每轮列表更新后：没选过就默认第一项；选中的设备还在就让下标跟过去；
+    /// 错过码的设备从列表消失 = 宿主已作废并撤下公告。
+    fn track_join_device(&self) {
+        let list = self.clip.pairing.get();
+        let cur = self.clip.join_dev.borrow().clone();
+        if cur.is_empty() {
+            if let Some((dev, _)) = list.first() {
+                *self.clip.join_dev.borrow_mut() = dev.clone();
+                self.clip.join_pick.set(0);
+            }
+        } else if let Some(i) = list.iter().position(|(d, _)| *d == cur)
+            && self.clip.join_pick.get() != i
+        {
+            self.clip.join_pick.set(i);
+        }
+        let (bad_dev, n) = self.clip.bad.borrow().clone();
+        if n > 0 && !bad_dev.is_empty() && !list.iter().any(|(d, _)| *d == bad_dev) {
+            *self.clip.bad.borrow_mut() = (String::new(), 0);
+            if self.clip.join_dialog.get() {
+                self.clip.join_err.set(EXHAUSTED_TEXT.into());
+            }
+        }
+    }
+
+    /// 选中且仍在列表里的设备；已消失返回 `None`（码不能发给别的设备）。
+    pub(super) fn join_peer(&self) -> Option<String> {
+        let cur = self.clip.join_dev.borrow().clone();
         self.clip
             .pairing
             .get()
-            .get(self.clip.join_pick.get())
-            .map(|p| p.0.clone())
+            .iter()
+            .any(|(d, _)| *d == cur)
+            .then_some(cur)
     }
 
     pub(super) fn request_join(&self) {
+        let peer = self.join_peer();
+        if peer.is_none() && !self.clip.join_dev.borrow().is_empty() {
+            self.clip.join_err.set(CLOSED_TEXT.into());
+            return;
+        }
         let plan = join_plan(
             &self.saved.borrow(),
-            self.last_status.borrow().joined,
-            self.join_peer().as_deref(),
+            self.last_status.borrow().has_key,
+            peer.as_deref(),
             &self.clip.join_code.get(),
         );
         match plan {
@@ -686,7 +773,22 @@ impl SyncUi {
             }
             Err(e) => {
                 self.clip.join_code.set(String::new());
-                self.clip.join_err.set(join_error(&e).1);
+                let (kind, mut text) = join_error(&e);
+                if kind == JoinFail::WrongCode {
+                    let dev = self.clip.join_dev.borrow().clone();
+                    let mut bad = self.clip.bad.borrow_mut();
+                    if bad.0 != dev {
+                        *bad = (dev, 0);
+                    }
+                    bad.1 += 1;
+                    if bad.1 >= MAX_TRIES {
+                        *bad = (String::new(), 0);
+                        text = EXHAUSTED_TEXT.into();
+                    } else {
+                        text = format!("{text}还可再试 {} 次，之后码会作废。", MAX_TRIES - bad.1);
+                    }
+                }
+                self.clip.join_err.set(text);
             }
         }
     }
@@ -710,8 +812,16 @@ fn vis(f: impl Fn() -> bool + 'static) -> crate::widgets::Vis {
     Rc::new(f)
 }
 
-pub(super) fn clip_card(ui: &SyncUi) -> Element {
+pub(super) fn clip_card(ui: &SyncUi, tab: Signal<usize>) -> Element {
     let c = ui.clip.clone();
+    // 切页即告诉轮询线程：只在同步页上轮询
+    let sync_tab = crate::cli::page_to_index("sync");
+    ui.on_clip_tab(Some(tab.get()) == sync_tab);
+    let u_tab = ui.clone();
+    let tab_watch = crate::pages::dict::reactive::reactive_effect(
+        move || tab.version(),
+        move || u_tab.on_clip_tab(Some(tab.get()) == sync_tab),
+    );
     let (enabled, installed, busy) = (c.enabled, ui.installed, ui.busy);
     let (u_sw, u_aw, u_add, u_join) = (ui.clone(), ui.clone(), ui.clone(), ui.clone());
     let peers = c.peers;
@@ -744,9 +854,14 @@ pub(super) fn clip_card(ui: &SyncUi) -> Element {
             CardItem::Row(setting_row(
                 CLIP_TITLE,
                 Some(CLIP_DESC),
-                Element::switch(enabled)
-                    .enabled_when(move || installed.get() && !busy.get())
-                    .on_switch_change(move |_ctx, on| u_sw.set_clip_switch(on)),
+                Element::row()
+                    .cross(Align::Center)
+                    .child(
+                        Element::switch(enabled)
+                            .enabled_when(move || installed.get() && !busy.get())
+                            .on_switch_change(move |_ctx, on| u_sw.set_clip_switch(on)),
+                    )
+                    .child(tab_watch),
             )),
             CardItem::RowWhen(
                 setting_row(
@@ -907,6 +1022,11 @@ fn join_dialog(ui: &SyncUi) -> Element {
         ui.clip.join_err,
     );
     let (u_x, u_c, u_j, busy) = (ui.clone(), ui.clone(), ui.clone(), ui.busy);
+    let u_pick = ui.clone();
+    let pick_watch = crate::pages::dict::reactive::reactive_effect(
+        move || pick.version(),
+        move || u_pick.pick_join_device(pick.get()),
+    );
     let list = Element::switcher(pairing, move |ps: Vec<(String, String)>| {
         if ps.is_empty() {
             return muted(
@@ -931,6 +1051,7 @@ fn join_dialog(ui: &SyncUi) -> Element {
                 .fg_role(Role::Text),
         )
         .child(list)
+        .child(pick_watch)
         .child(Element::label("配对码").font_size(12.5).fg_role(Role::Text))
         .child(
             Element::text_input(code, "对方设备上显示的 6 位数字")

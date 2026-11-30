@@ -1046,7 +1046,7 @@ impl SyncUi {
                     o.toast.clear();
                 }
                 // 配对的结果在各自的对话框里（失败原因要翻译，成功提示由对话框逻辑给）
-                if matches!(op.as_str(), "pair_open" | "pair_join") {
+                if matches!(op.as_str(), "pair_open" | "pair_join" | "clip_rollback") {
                     o.toast.clear();
                 }
                 match (o.toast.is_empty(), o.ok, o.notice) {
@@ -1108,7 +1108,9 @@ impl SyncUi {
                 match op.as_str() {
                     "pair_open" => self.on_pair_opened(result.clone()),
                     "pair_join" => self.on_pair_joined(result.clone()),
-                    "clip_enable" | "clip_disable" | "clip" => self.on_clip_command(&op, o.ok),
+                    "clip_enable" | "clip_disable" | "clip" | "clip_rollback" => {
+                        self.on_clip_command(&op, o.ok)
+                    }
                     _ => {}
                 }
                 self.flush_clip_toast(ctx);

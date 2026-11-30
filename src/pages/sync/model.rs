@@ -54,6 +54,8 @@ pub(crate) struct StatusView {
     pub login: Option<LoginView>,
     /// 本机已加入同步库（持有同步密钥）。
     pub joined: bool,
+    /// 本机持有同步密钥（无存储时 `joined` 恒假，要看这个）。
+    pub has_key: bool,
     /// 本机设备号。
     pub device: String,
     /// 本机在名册里的显示名（设置里没填时是同步进程取的默认名；从没跑过同步时为空）。
@@ -563,6 +565,7 @@ impl StatusView {
             official: v.get("official").and_then(OfficialView::parse),
             login: v.get("login").and_then(LoginView::parse),
             joined: b("joined"),
+            has_key: b("has_key"),
             device: s("device"),
             device_name: s("device_name"),
             group: s("group"),
@@ -2191,6 +2194,7 @@ pub(crate) fn outcome(op: &str, r: &Result<Value, String>) -> Outcome {
         "clip_enable" => "开启剪贴板同步",
         "clip_disable" => "关闭剪贴板同步",
         "clip" => "保存剪贴板设置",
+        "clip_rollback" => "收回剪贴板设置",
         "pair_open" => "打开配对窗口",
         "pair_close" => "关闭配对窗口",
         "pair_join" => "加入设备",
@@ -2241,7 +2245,9 @@ pub(crate) fn outcome(op: &str, r: &Result<Value, String>) -> Outcome {
                 "clip_enable" => "已开启剪贴板同步".to_string(),
                 "clip_disable" => "已关闭剪贴板同步".to_string(),
                 // 选项即点即存；配对的结果在各自的对话框里
-                "clip" | "pair_open" | "pair_close" | "pair_join" => String::new(),
+                "clip" | "clip_rollback" | "pair_open" | "pair_close" | "pair_join" => {
+                    String::new()
+                }
                 "confirm_mass_delete" => "已确认，将把这些删除同步到所有设备".to_string(),
                 _ => format!("{label}成功"),
             };

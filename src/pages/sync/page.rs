@@ -79,7 +79,7 @@ pub fn build_page(_app: &Rc<RefCell<AppState>>, state: &AppState) -> Vec<Card> {
     // 定长数组：卡数与 NAV 不一致时编译不过，zip 不会悄悄截断。
     let cards: [Element; NAV.len()] = [
         anchor::wrap(server_card(&ui), ANCHOR, state.jump),
-        super::clip::clip_card(&ui),
+        super::clip::clip_card(&ui, state.tab),
         status_card(&ui),
         self_card(&ui),
         devices_card(&ui),

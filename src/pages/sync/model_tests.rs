@@ -2146,3 +2146,10 @@ fn clip_option_write_keeps_enabled_and_other_settings() {
     assert_eq!(s["clip"]["auto_write"], true);
     assert_eq!(s["backend"]["url"], "https://a/dav", "存储设置原样带回");
 }
+
+#[test]
+fn status_parses_has_key_separately_from_joined() {
+    let s = StatusView::parse(&json!({ "installed": true, "joined": false, "has_key": true }));
+    assert!(s.has_key && !s.joined);
+    assert!(!StatusView::parse(&json!({})).has_key);
+}

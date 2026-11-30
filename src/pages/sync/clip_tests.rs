@@ -163,7 +163,8 @@ fn failed_open_closes_the_dialog_without_showing_a_code() {
 fn joining(has_key: bool) -> SyncUi {
     let ui = SyncUi::new();
     ui.clip.enabled.set(true);
-    ui.apply_status(&json!({ "installed": true, "joined": has_key }));
+    // 后端真实会产生的状态：没配存储时 joined 恒假，有没有本地密钥看 has_key
+    ui.apply_status(&json!({ "installed": true, "joined": false, "has_key": has_key }));
     ui.on_clip_peers(0, Ok(reply(Value::Null)));
     ui.open_pair_join();
     ui
@@ -200,7 +201,11 @@ fn join_with_an_existing_key_asks_before_replacing_it() {
     ui.request_join();
     assert!(ui.clip.replace_dialog.get(), "已有密钥：先确认");
     assert!(!ui.busy.get(), "确认前不发命令");
-    assert!(REPLACE_WARN.contains("不再") && REPLACE_WARN.contains("离开"));
+    assert!(REPLACE_WARN.contains("此设备已有同步密钥") && REPLACE_WARN.contains("不再与它互通"));
+    assert!(
+        !REPLACE_WARN.contains("离开现在所在的同步圈"),
+        "软化文案：不断言一定有圈"
+    );
 }
 
 #[test]
@@ -233,9 +238,14 @@ fn join_errors_map_to_actionable_text() {
     let (k, t) = join_error("配对码不对，或对方的配对窗口已关闭");
     assert_eq!(k, JoinFail::WrongCode);
     assert!(t.contains("核对"), "{t}");
-    let (k, t) = join_error("配对失败: 配对码已作废");
-    assert_eq!(k, JoinFail::Exhausted);
-    assert!(t.contains("已作废") && t.contains("重新打开"), "{t}");
+    // 连不上：宿主作废后已撤下公告，再点一次拿到的是连接失败
+    let (k, t) = join_error("连接配对设备失败: Connection refused (os error 111)");
+    assert_eq!(k, JoinFail::Closed);
+    assert!(t.contains("窗口已关闭") && t.contains("重新打开"), "{t}");
+    assert!(
+        !t.contains("Connection refused"),
+        "不把系统错误原样露给用户"
+    );
     let (k, t) = join_error("配对失败: 配对窗口已关闭");
     assert_eq!(k, JoinFail::Closed);
     assert!(t.contains("重新打开"), "{t}");
@@ -244,9 +254,9 @@ fn join_errors_map_to_actionable_text() {
     let (k, t) = join_error("本机已开启文件同步，请用同步密钥或配置文本加入");
     assert_eq!(k, JoinFail::FilesOn);
     assert!(t.contains("添加设备") && !t.contains("配置文本"), "{t}");
-    let (k, t) = join_error("连接配对设备失败: timed out");
+    let (k, t) = join_error("配对失败: 配对消息格式错误");
     assert_eq!(k, JoinFail::Other);
-    assert!(t.contains("timed out"));
+    assert!(t.contains("格式错误"));
 }
 
 #[test]
@@ -259,14 +269,87 @@ fn wrong_code_keeps_the_dialog_and_clears_the_input() {
     assert!(ui.clip.join_err.get().contains("核对"));
 }
 
-#[test]
-fn exhausted_code_says_discarded_and_asks_to_reopen_on_the_host() {
-    let ui = joining(false);
+const BAD: &str = "配对码不对，或对方的配对窗口已关闭";
+
+fn bad_try(ui: &SyncUi) {
     ui.clip.join_code.set("000000".into());
-    ui.on_pair_joined(Err("配对失败: 配对码已作废".into()));
-    assert!(ui.clip.join_err.get().contains("已作废"));
-    assert!(ui.clip.join_err.get().contains("原设备"));
+    ui.on_pair_joined(Err(BAD.into()));
+}
+
+#[test]
+fn third_wrong_code_says_discarded_and_asks_to_reopen_on_the_host() {
+    // 后端加入端只会收到 BadCode，作废要靠连续错码次数推断
+    let ui = joining(false);
+    bad_try(&ui);
+    assert!(!ui.clip.join_err.get().contains("已作废"));
+    bad_try(&ui);
+    assert!(!ui.clip.join_err.get().contains("已作废"));
+    bad_try(&ui);
+    let e = ui.clip.join_err.get();
+    assert!(e.contains("已作废") && e.contains("原设备"), "{e}");
     assert_eq!(ui.clip.join_code.get(), "");
+}
+
+#[test]
+fn wrong_code_reports_remaining_tries() {
+    let ui = joining(false);
+    bad_try(&ui);
+    assert!(
+        ui.clip.join_err.get().contains("2 次"),
+        "{}",
+        ui.clip.join_err.get()
+    );
+}
+
+#[test]
+fn device_vanishing_after_a_wrong_code_means_discarded() {
+    let ui = joining(false);
+    bad_try(&ui);
+    // 宿主作废后撤下公告：列表里不再有它
+    ui.on_clip_peers(0, Ok(json!({ "peers": [], "pairing": [], "window": null })));
+    let e = ui.clip.join_err.get();
+    assert!(e.contains("已作废") && e.contains("原设备"), "{e}");
+}
+
+#[test]
+fn retry_after_the_window_is_gone_shows_closed_not_a_raw_error() {
+    let ui = joining(false);
+    ui.clip.join_code.set("123456".into());
+    ui.on_pair_joined(Err("连接配对设备失败: Connection refused".into()));
+    let e = ui.clip.join_err.get();
+    assert!(e.contains("窗口已关闭") && !e.contains("加入失败"), "{e}");
+}
+
+#[test]
+fn successful_join_forgets_the_wrong_code_count() {
+    let ui = joining(false);
+    bad_try(&ui);
+    bad_try(&ui);
+    ui.on_pair_joined(Ok(json!({ "ok": true, "host_device": "d" })));
+    ui.open_pair_join();
+    bad_try(&ui);
+    assert!(ui.clip.join_err.get().contains("2 次"), "重新开始计数");
+}
+
+#[test]
+fn pick_follows_the_device_not_the_list_position() {
+    let ui = SyncUi::new();
+    ui.clip.enabled.set(true);
+    let two = |a: &str, b: &str| json!({ "peers": [], "pairing": [{ "dev": a }, { "dev": b }], "window": null });
+    ui.on_clip_peers(0, Ok(two("aaa", "bbb")));
+    ui.open_pair_join();
+    ui.pick_join_device(1);
+    assert_eq!(ui.join_peer().as_deref(), Some("bbb"));
+    // 轮询把顺序换了：仍是 bbb，下标跟着走
+    ui.on_clip_peers(0, Ok(two("bbb", "aaa")));
+    assert_eq!(ui.join_peer().as_deref(), Some("bbb"));
+    assert_eq!(ui.clip.join_pick.get(), 0);
+    // 选中的设备消失：不能把码发给别的设备
+    ui.on_clip_peers(0, Ok(two("aaa", "ccc")));
+    assert_eq!(ui.join_peer(), None);
+    ui.clip.join_code.set("123456".into());
+    ui.request_join();
+    assert!(!ui.clip.replace_dialog.get() && !ui.clip.join_err.get().is_empty());
 }
 
 #[test]
@@ -342,4 +425,81 @@ fn clip_options_are_loaded_from_saved_settings() {
     assert!(ui.clip.enabled.get() && ui.clip.auto_write.get());
     ui.apply_form(&Form::default());
     assert!(!ui.clip.enabled.get() && !ui.clip.auto_write.get());
+}
+
+// ───────────────────────────── 已有密钥的判断 ─────────────────────────────
+
+#[test]
+fn pure_clip_device_with_local_key_still_asks_before_replacing() {
+    // 无存储：joined 恒假，has_key 为真 —— 这才是后端会产生的状态
+    let ui = joining(true);
+    assert!(!ui.last_status.borrow().joined && ui.last_status.borrow().has_key);
+    ui.clip.join_code.set("123456".into());
+    ui.request_join();
+    assert!(ui.clip.replace_dialog.get());
+}
+
+#[test]
+fn device_without_any_key_joins_without_asking() {
+    let ui = joining(false);
+    ui.clip.join_code.set("123456".into());
+    ui.request_join();
+    assert!(!ui.clip.replace_dialog.get());
+}
+
+// ───────────────────────────── 轮询与回收 ─────────────────────────────
+
+#[test]
+fn polls_only_while_enabled_and_on_the_sync_page() {
+    assert!(poll_wanted(true, true));
+    assert!(!poll_wanted(true, false), "离开同步页就停");
+    assert!(!poll_wanted(false, true));
+    let ui = SyncUi::new();
+    ui.apply_clip_form(&Form {
+        clip: ClipForm {
+            enabled: true,
+            ..ClipForm::default()
+        },
+        ..Form::default()
+    });
+    ui.on_clip_tab(true);
+    assert!(ui.clip.poll.want.load(std::sync::atomic::Ordering::SeqCst));
+    ui.on_clip_tab(false);
+    assert!(!ui.clip.poll.want.load(std::sync::atomic::Ordering::SeqCst));
+    ui.on_clip_tab(true);
+    assert!(
+        ui.clip.poll.want.load(std::sync::atomic::Ordering::SeqCst),
+        "回到同步页恢复"
+    );
+}
+
+#[test]
+fn poll_interval_is_fast_only_with_a_pairing_dialog_and_never_on_errors() {
+    assert_eq!(poll_every_ms(true, false), 1000);
+    assert_eq!(poll_every_ms(false, false), 8000);
+    assert!(poll_every_ms(false, true) >= 8000);
+    assert!(
+        poll_every_ms(true, true) >= 8000,
+        "出错退避，配对框开着也一样"
+    );
+}
+
+// ───────────────────────────── 开启失败的回收 ─────────────────────────────
+
+#[test]
+fn failed_enable_rolls_back_through_a_silent_op() {
+    let ui = SyncUi::new();
+    ui.clip.sent.set(Some(ClipForm {
+        enabled: true,
+        ..ClipForm::default()
+    }));
+    ui.on_clip_command("clip_enable", false);
+    // 回收用的 op 成功不提示（只留「开启剪贴板同步失败」一条）
+    let o = outcome(ROLLBACK_OP, &Ok(Value::Null));
+    assert!(o.ok && o.toast.is_empty());
+    assert_eq!(
+        ui.clip.sent.take(),
+        Some(ClipForm::default()),
+        "回收写的是关"
+    );
 }
