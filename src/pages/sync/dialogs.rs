@@ -21,6 +21,7 @@ pub(super) fn mount(ui: &SyncUi, state: &AppState) {
         usage_dialog(ui),
         rename_dialog(ui),
         group_dialog(ui),
+        base_dialog(ui),
     ];
     state.fields.dialogs.borrow_mut().extend(all);
 }
@@ -740,6 +741,36 @@ fn link_export_dialog(ui: &SyncUi) -> Element {
         ui.link_export_dialog,
         dialog_frame("导出配置文本", body, footer),
         move |_| u_close2.close_link_export(),
+    )
+}
+
+/// 测试连接发现存储目录不存在：问是否创建；「创建」带 `create_base` 重测。
+fn base_dialog(ui: &SyncUi) -> Element {
+    let body = Element::col().width_match().padding_xy(18, 14).child(
+        Element::label_signal(ui.base_addr.map(|a| base_create_prompt(a)))
+            .font_size(13.0)
+            .fg_role(Role::Text)
+            .width_match()
+            .max_lines(4),
+    );
+    let (u_ok, u_cancel, u_x, busy) = (ui.clone(), ui.clone(), ui.clone(), ui.busy);
+    let footer = Element::row()
+        .spacing(8)
+        .child(
+            btn2("取消")
+                .enabled_when(move || !busy.get())
+                .on_click(move |_| u_cancel.decline_create_base()),
+        )
+        .child(
+            Element::button("创建")
+                .small()
+                .enabled_when(move || !busy.get())
+                .on_click(move |_| u_ok.confirm_create_base()),
+        );
+    Element::dialog_closable(
+        ui.base_dialog,
+        dialog_frame("创建存储目录？", body, footer),
+        move |_| u_x.decline_create_base(),
     )
 }
 

@@ -1790,3 +1790,28 @@ fn usage_rows_list_resource_breakdown_when_known() {
     let l = labels(&u);
     assert!(l.contains(&"其中主题".to_string()) && l.contains(&"其中方案".to_string()));
 }
+
+#[test]
+fn base_missing_extracts_address() {
+    assert_eq!(
+        base_missing("存储目录不存在：https://dav.jianguoyun.com/dav/WindInput"),
+        Some("https://dav.jianguoyun.com/dav/WindInput".to_string())
+    );
+    assert_eq!(
+        base_missing("测试连接失败：存储目录不存在：https://a/b\n其它"),
+        Some("https://a/b".to_string()),
+        "只取地址所在行"
+    );
+    assert_eq!(base_missing("存储目录不存在"), Some(String::new()));
+    assert_eq!(base_missing("401"), None);
+    assert_eq!(base_missing("连接超时"), None);
+}
+
+#[test]
+fn base_create_prompt_with_and_without_address() {
+    assert_eq!(
+        base_create_prompt("https://a/b"),
+        "「https://a/b」在存储里还不存在。要现在创建吗？"
+    );
+    assert!(!base_create_prompt("").contains('「'));
+}

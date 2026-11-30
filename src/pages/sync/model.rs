@@ -660,6 +660,33 @@ pub(crate) fn relocated_without_secret(saved: &Form, new: &Form, secret: &str) -
     secret.is_empty() && backend_location_changed(saved, new)
 }
 
+/// 存储目录不存在的错误文本前缀；与核心 `wind_sync::backend::BASE_MISSING` 对齐。
+pub(crate) const BASE_MISSING: &str = "存储目录不存在";
+
+/// `test_connection` 的错误是「存储目录不存在」时返回 `Some(地址)`（取不到地址为空串），否则 `None`。
+/// 文本形如 `存储目录不存在：https://…`，地址取「：」之后的第一行。
+pub(crate) fn base_missing(err: &str) -> Option<String> {
+    let rest = &err[err.find(BASE_MISSING)? + BASE_MISSING.len()..];
+    let addr = rest
+        .strip_prefix('：')
+        .or_else(|| rest.strip_prefix(':'))
+        .and_then(|a| a.lines().next())
+        .unwrap_or("");
+    Some(addr.trim().to_string())
+}
+
+/// 询问创建存储目录的确认框文案。
+pub(crate) fn base_create_prompt(addr: &str) -> String {
+    if addr.is_empty() {
+        "该目录在存储里还不存在。要现在创建吗？".to_string()
+    } else {
+        format!("「{addr}」在存储里还不存在。要现在创建吗？")
+    }
+}
+
+/// 用户没创建存储目录时的提示。
+pub(crate) const BASE_DECLINED: &str = "未创建存储目录，同步暂不可用";
+
 /// 一步 RPC：方法名 + 参数。
 pub(crate) type Step = (&'static str, Value);
 

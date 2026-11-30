@@ -153,6 +153,8 @@ pub struct SyncUi {
     content_pending: Rc<Cell<bool>>,
     /// 在途的内容开关值，成功后成为已保存值。
     content_sent: Rc<Cell<Option<Content>>>,
+    /// 向导「同步内容」步选好后要去的步骤；有值表示这步开在导入配置文本之后（设置已存，只存内容开关）。
+    wiz_content_then: Rc<Cell<Option<WizStep>>>,
     /// 有命令在途：按钮置灰，避免重复点。
     busy: Signal<bool>,
 
@@ -227,6 +229,11 @@ pub struct SyncUi {
     /// 「清除同步配置…」确认框与它的二次确认闸。
     clear_dialog: Signal<bool>,
     clear_guard: MassDeleteGuard,
+    /// 向导测试连接发现存储目录不存在：询问是否创建的确认框与里面显示的地址（空 = 不显示）。
+    base_dialog: Signal<bool>,
+    base_addr: Signal<String>,
+    /// 已发出带 `create_base` 的测试：再遇到同样的失败不再追问，免得循环。
+    base_creating: Rc<Cell<bool>>,
     /// 清除超时、结果未知：确认框改显示提示与「刷新状态」，状态显示已清除时自动关框。
     clear_unknown: Signal<bool>,
     /// 结果未知后刷新过、仍留有配置：放开「清除」重试。
@@ -288,6 +295,13 @@ pub struct SyncUi {
     wiz_remote_init: Signal<bool>,
     /// 测试连接时本机已加入、尚待确认身份（重新开启同步的情形）。
     wiz_joined: Signal<bool>,
+    /// 向导「同步内容」步的六个开关（与同步页的内容卡各自独立，向导打开时取当前配置）。
+    wc_learned: Signal<bool>,
+    wc_completion: Signal<bool>,
+    wc_stats: Signal<bool>,
+    wc_themes: Signal<bool>,
+    wc_extensions: Signal<bool>,
+    wc_schemas: Signal<bool>,
     wiz_needs_identity: Signal<bool>,
     wiz_err: Signal<String>,
     wiz_done: Signal<String>,
@@ -389,6 +403,7 @@ impl SyncUi {
             interval_pending: Rc::new(Cell::new(false)),
             content_pending: Rc::new(Cell::new(false)),
             content_sent: Rc::new(Cell::new(None)),
+            wiz_content_then: Rc::new(Cell::new(None)),
             busy: signal(false),
             backend: signal(0),
             wd_url: s(),
@@ -437,6 +452,9 @@ impl SyncUi {
             reset_guard: ResetGuard::default(),
             clear_dialog: signal(false),
             clear_guard: MassDeleteGuard::default(),
+            base_dialog: signal(false),
+            base_addr: signal(String::new()),
+            base_creating: Rc::new(Cell::new(false)),
             clear_unknown: signal(false),
             clear_refreshed: signal(false),
             devices: signal(Vec::new()),
@@ -472,6 +490,12 @@ impl SyncUi {
             wiz_sent: Rc::new(RefCell::new(None)),
             wiz_remote_init: signal(false),
             wiz_joined: signal(false),
+            wc_learned: signal(true),
+            wc_completion: signal(true),
+            wc_stats: signal(true),
+            wc_themes: signal(true),
+            wc_extensions: signal(true),
+            wc_schemas: signal(true),
             wiz_needs_identity: signal(false),
             wiz_err: s(),
             wiz_done: s(),
