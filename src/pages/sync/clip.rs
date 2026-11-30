@@ -662,7 +662,7 @@ impl SyncUi {
         self.clip.join_err.set(String::new());
         *self.clip.bad.borrow_mut() = (String::new(), 0);
         self.clip.join_dev.borrow_mut().clear();
-        self.clip.join_pick.set(0);
+        self.set_join_pick(0);
         self.track_join_device();
         self.clip.join_dialog.set(true);
         self.set_clip_fast();
@@ -677,34 +677,42 @@ impl SyncUi {
         self.set_clip_fast();
     }
 
+    fn set_join_pick(&self, idx: usize) {
+        if self.clip.join_pick.get() != idx {
+            self.clip.join_pick.set(idx);
+        }
+    }
+
     /// 用户点了列表第 `idx` 项：记下设备号（之后列表怎么重排都认它）。
     pub(super) fn pick_join_device(&self, idx: usize) {
         if let Some((dev, _)) = self.clip.pairing.get().get(idx) {
             *self.clip.join_dev.borrow_mut() = dev.clone();
-            self.clip.join_pick.set(idx);
+            // Signal::set 不判等，写同值也会让 pick_watch 再触发：必须守卫，否则永远重绘
+            self.set_join_pick(idx);
         }
     }
 
     /// 每轮列表更新后：没选过就默认第一项；选中的设备还在就让下标跟过去；
     /// 错过码的设备从列表消失 = 宿主已作废并撤下公告。
-    fn track_join_device(&self) {
+    pub(super) fn track_join_device(&self) {
         let list = self.clip.pairing.get();
         let cur = self.clip.join_dev.borrow().clone();
         if cur.is_empty() {
             if let Some((dev, _)) = list.first() {
                 *self.clip.join_dev.borrow_mut() = dev.clone();
-                self.clip.join_pick.set(0);
+                self.set_join_pick(0);
             }
         } else if let Some(i) = list.iter().position(|(d, _)| *d == cur)
             && self.clip.join_pick.get() != i
         {
-            self.clip.join_pick.set(i);
+            self.set_join_pick(i);
         }
         let (bad_dev, n) = self.clip.bad.borrow().clone();
         if n > 0 && !bad_dev.is_empty() && !list.iter().any(|(d, _)| *d == bad_dev) {
             *self.clip.bad.borrow_mut() = (String::new(), 0);
             if self.clip.join_dialog.get() {
-                self.clip.join_err.set(EXHAUSTED_TEXT.into());
+                // 没到 3 次就消失：对方取消、超时或被别人配走都有可能，不能说输错过多
+                self.clip.join_err.set(CLOSED_TEXT.into());
             }
         }
     }

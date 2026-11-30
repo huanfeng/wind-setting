@@ -302,13 +302,14 @@ fn wrong_code_reports_remaining_tries() {
 }
 
 #[test]
-fn device_vanishing_after_a_wrong_code_means_discarded() {
+fn device_vanishing_after_a_wrong_code_says_window_closed_not_too_many_tries() {
+    // 没到 3 次就消失：可能是对方取消、超时或被别人配走，不能说「输错次数过多」
     let ui = joining(false);
     bad_try(&ui);
-    // 宿主作废后撤下公告：列表里不再有它
     ui.on_clip_peers(0, Ok(json!({ "peers": [], "pairing": [], "window": null })));
     let e = ui.clip.join_err.get();
-    assert!(e.contains("已作废") && e.contains("原设备"), "{e}");
+    assert!(e.contains("窗口已关闭") && e.contains("原设备"), "{e}");
+    assert!(!e.contains("输错次数过多"), "{e}");
 }
 
 #[test]
@@ -501,5 +502,54 @@ fn failed_enable_rolls_back_through_a_silent_op() {
         ui.clip.sent.take(),
         Some(ClipForm::default()),
         "回收写的是关"
+    );
+}
+
+// ───────────────────────────── 选中设备不引发重绘循环 ─────────────────────────────
+
+/// 模拟 `pick_watch` 的帧驱动：版本变了就以当前值调一次 `pick_join_device`，返回 `n` 帧后还变了几次。
+fn frames_until_stable(ui: &SyncUi, last: &mut u64, n: usize) -> usize {
+    let mut fired = 0;
+    for _ in 0..n {
+        let v = ui.clip.join_pick.version();
+        if v != *last {
+            *last = v;
+            fired += 1;
+            ui.pick_join_device(ui.clip.join_pick.get());
+        }
+    }
+    fired
+}
+
+#[test]
+fn repicking_the_same_device_does_not_touch_the_signal() {
+    let ui = joining(false);
+    let v = ui.clip.join_pick.version();
+    ui.pick_join_device(0);
+    ui.pick_join_device(0);
+    assert_eq!(
+        ui.clip.join_pick.version(),
+        v,
+        "signal 的 set 不判等，重复写会让 effect 永远触发"
+    );
+    ui.track_join_device();
+    assert_eq!(ui.clip.join_pick.version(), v);
+}
+
+#[test]
+fn pick_effect_settles_after_opening_the_join_dialog() {
+    let ui = joining(false);
+    let mut last = 0;
+    // 打开框、列表轮询若干轮，期间 effect 随帧触发：必须很快静止
+    let mut total = frames_until_stable(&ui, &mut last, 3);
+    for _ in 0..3 {
+        ui.on_clip_peers(0, Ok(reply(Value::Null)));
+        total += frames_until_stable(&ui, &mut last, 3);
+    }
+    assert!(total <= 2, "effect 触发了 {total} 次，应在一两帧内静止");
+    assert_eq!(
+        frames_until_stable(&ui, &mut last, 10),
+        0,
+        "之后不再有版本变化"
     );
 }
