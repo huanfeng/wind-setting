@@ -44,6 +44,40 @@ fn status_line_distinguishes_off_alone_and_with_peers() {
     assert!(CLIP_SUBNET_HINT.contains("不同网段"), "跨网段不同步要写明");
 }
 
+/// 同圈里有同号设备：解析出撞号并给出能照做的提示；Windows 上附近没设备时提示防火墙。
+#[test]
+fn status_note_flags_id_conflict_and_windows_firewall() {
+    let mut v = reply(Value::Null);
+    assert!(!parse_peers(&v).id_conflict);
+    v["id_conflict"] = json!(true);
+    assert!(parse_peers(&v).id_conflict);
+    let c = status_note(true, 1, true, false).unwrap();
+    assert!(c.contains("设备号") && c.contains("加入设备"), "{c}");
+    assert_eq!(status_note(false, 0, true, true), None, "关着不提示");
+    let fw = status_note(true, 0, false, true).unwrap();
+    assert!(fw.contains("防火墙") && fw.contains("专用网络"), "{fw}");
+    assert_eq!(
+        status_note(true, 0, false, false),
+        None,
+        "非 Windows 不提防火墙"
+    );
+    assert_eq!(status_note(true, 2, false, true), None, "看得到设备就不提");
+}
+
+#[test]
+fn intro_mentions_windows_firewall() {
+    assert!(CLIP_INTRO.contains("防火墙") && CLIP_INTRO.contains("专用网络"));
+    assert!(CLIP_INTRO.contains("公用网络"));
+}
+
+/// 加入时与对方同号：本机已自动换号，提示里说清新号。
+#[test]
+fn joined_text_reports_renamed_device() {
+    assert!(joined_text(&json!({ "ok": true, "renamed": false })).starts_with("已加入"));
+    let t = joined_text(&json!({ "ok": true, "renamed": true, "device": "pixel-37" }));
+    assert!(t.contains("pixel-37"), "{t}");
+}
+
 #[test]
 fn peer_title_prefers_roster_name_and_falls_back_to_device_id() {
     let named = vec![DeviceView {

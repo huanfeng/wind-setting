@@ -39,7 +39,13 @@ pub(super) const CLIP_SUBNET_HINT: &str = "只在同一局域网内同步；不�
 /// 首次打开的说明（设计稿 §8，加上取用方式）。
 pub(super) const CLIP_INTRO: &str = "复制的文字会端到端加密后，只发给同一局域网内、持有同一把同步密钥的设备，不经过服务器。\n\
 被密码管理器标记的内容不会发送。\n\
-其他设备收到的内容默认不会写进剪贴板：弹出「收到来自…」的提示后，在输入框里输入 cojt 即可取用；也可以在设置里改成自动写入。";
+其他设备收到的内容默认不会写进剪贴板：弹出「收到来自…」的提示后，在输入框里输入 cojt 即可取用；也可以在设置里改成自动写入。\n\
+Windows 首次使用时可能弹出防火墙提示，请选择「专用网络」；当前网络为公用网络时其他设备连不进来，本机只能发送。";
+
+/// 同圈里另有一台设备号与本机相同的设备（同型号手机常见）。
+const ID_CONFLICT_HINT: &str = "局域网里另有一台设备与本机设备号相同，会互相收不全。请在其中一台上点「加入设备」加入另一台，加入时会自动换号";
+/// Windows 上附近一台设备都看不到时。
+const FIREWALL_HINT: &str = "若曾弹出 Windows 防火墙提示，请允许「专用网络」";
 
 pub(super) const REPLACE_WARN: &str = "此设备已有同步密钥。加入后将改用对方的密钥；若这台设备此前和别的设备配对或同步过，那些设备将不再与它互通。确定要加入吗？";
 
@@ -80,6 +86,8 @@ pub(crate) struct PeersView {
     /// 正开着配对窗口的设备号。
     pub pairing: Vec<String>,
     pub window: Option<WindowView>,
+    /// 同圈里有设备号与本机相同的设备。
+    pub id_conflict: bool,
 }
 
 pub(crate) fn parse_peers(v: &Value) -> PeersView {
@@ -113,6 +121,39 @@ pub(crate) fn parse_peers(v: &Value) -> PeersView {
         peers: devs("peers"),
         pairing: devs("pairing"),
         window,
+        id_conflict: v
+            .get("id_conflict")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    }
+}
+
+/// 状态行后面的补充提示：撞号优先；Windows 上附近一台都没有时提防火墙。
+pub(crate) fn status_note(
+    enabled: bool,
+    peers: usize,
+    id_conflict: bool,
+    windows: bool,
+) -> Option<&'static str> {
+    if !enabled {
+        None
+    } else if id_conflict {
+        Some(ID_CONFLICT_HINT)
+    } else if peers == 0 && windows {
+        Some(FIREWALL_HINT)
+    } else {
+        None
+    }
+}
+
+/// 加入成功的提示；与对方同号时本机已自动换号，说清新号。
+pub(crate) fn joined_text(v: &Value) -> String {
+    let base = "已加入对方的同步圈，本机现在与它同步剪贴板";
+    match v.get("device").and_then(Value::as_str) {
+        Some(dev) if v.get("renamed").and_then(Value::as_bool) == Some(true) => {
+            format!("{base}；本机设备号与对方相同，已改为 {dev}")
+        }
+        _ => base.to_string(),
     }
 }
 
@@ -381,11 +422,18 @@ impl SyncUi {
     }
 
     fn update_clip_status(&self) {
-        self.clip.status.set(status_line(
-            self.clip.enabled.get(),
-            self.clip.raw.borrow().peers.len(),
-            &self.clip.err.borrow(),
-        ));
+        let enabled = self.clip.enabled.get();
+        let (peers, conflict) = {
+            let raw = self.clip.raw.borrow();
+            (raw.peers.len(), raw.id_conflict)
+        };
+        let line = status_line(enabled, peers, &self.clip.err.borrow());
+        self.clip
+            .status
+            .set(match status_note(enabled, peers, conflict, cfg!(windows)) {
+                Some(note) => format!("{line}\n{note}"),
+                None => line,
+            });
     }
 
     fn can_send_now(&self) -> bool {
@@ -793,10 +841,9 @@ impl SyncUi {
     pub(super) fn on_pair_joined(&self, r: Result<Value, String>) {
         self.clip.replace_dialog.set(false);
         match r {
-            Ok(_) => {
+            Ok(v) => {
                 self.close_pair_join();
-                self.clip
-                    .say(true, "已加入对方的同步圈，本机现在与它同步剪贴板");
+                self.clip.say(true, joined_text(&v));
             }
             Err(e) => {
                 self.clip.join_code.set(String::new());
@@ -898,7 +945,7 @@ pub(super) fn clip_card(ui: &SyncUi, tab: Signal<usize>) -> Element {
                     Element::label_signal(c.status)
                         .font_size(13.0)
                         .fg_role(Role::TextMuted)
-                        .max_lines(2),
+                        .max_lines(4),
                 ),
                 vis(on),
             ),
