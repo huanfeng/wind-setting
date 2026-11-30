@@ -800,7 +800,7 @@ impl SyncUi {
             return;
         }
         let text = if !self.wiz_remote_init.get() && self.wiz_content_first.get() {
-            "云端还没有数据，下面的选择决定本机首次上传什么。".to_string()
+            "云端还没有数据。".to_string()
         } else {
             cloud_content_line(self.usage.borrow().as_ref(), self.usage_busy.get())
         };
@@ -1839,10 +1839,7 @@ fn content_body(ui: &SyncUi) -> Element {
     };
     body()
         .spacing(2)
-        .child(head(
-            "选择要同步的内容",
-            "词库、短语和设置始终同步，其余可按需关闭。之后在同步页的「同步内容」里也能改。",
-        ))
+        .child(head("选择要同步的内容", "词库、短语和设置始终同步。"))
         .child(
             Element::label_signal(hint)
                 .font_size(12.5)
@@ -1867,9 +1864,9 @@ fn content_body(ui: &SyncUi) -> Element {
             note("本机统计上传、其他设备统计下载"),
             ui.wc_stats,
         ))
+        .child(row("方案", note_sig(ui.schemas_desc), ui.wc_schemas))
         .child(row("主题", note_sig(ui.themes_desc), ui.wc_themes))
         .child(row("扩展", note_sig(ui.extensions_desc), ui.wc_extensions))
-        .child(row("方案", note_sig(ui.schemas_desc), ui.wc_schemas))
 }
 
 fn test_body(ui: &SyncUi) -> Element {

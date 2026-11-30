@@ -240,9 +240,9 @@ pub(crate) fn usage_rows(u: &UsageView, roster: &[DeviceView]) -> Vec<(String, S
     ];
     if let Some(r) = u.resources {
         for (name, n) in [
+            ("方案", r.schemas),
             ("主题", r.themes),
             ("扩展", r.extensions),
-            ("方案", r.schemas),
         ] {
             rows.push((format!("其中{name}"), usage_size(n)));
         }
@@ -273,20 +273,20 @@ pub(crate) fn usage_rows(u: &UsageView, roster: &[DeviceView]) -> Vec<(String, S
 /// 内容步顶上一行：云端已有什么。统计中或还没统计过时提示等待。
 pub(crate) fn cloud_content_line(u: Option<&UsageView>, busy: bool) -> String {
     let Some(u) = u else {
-        return "正在统计云端已有的内容…".to_string();
+        return "正在统计云端内容…".to_string();
     };
     if busy {
-        return "正在统计云端已有的内容…".to_string();
+        return "正在统计云端内容…".to_string();
     }
     if u.total == 0 {
         return "云端还没有数据。".to_string();
     }
     match u.resources {
         Some(r) => format!(
-            "云端已有：主题 {} · 扩展 {} · 方案 {}（共 {}）",
+            "云端已有：方案 {} · 主题 {} · 扩展 {}（共 {}）",
+            usage_size(r.schemas),
             usage_size(r.themes),
             usage_size(r.extensions),
-            usage_size(r.schemas),
             usage_size(u.total)
         ),
         None => format!("云端已占用 {}。", usage_size(u.total)),
@@ -322,18 +322,18 @@ pub(crate) fn local_sizes(user_dir: &std::path::Path) -> LocalSizes {
     }
 }
 
-pub(crate) const THEMES_DESC: &str = "主题文件，下载得多时体积可观";
-pub(crate) const EXTENSIONS_DESC: &str = "扩展程序本体与其选项文件";
-pub(crate) const SCHEMAS_DESC: &str = "输入方案与方案自带文件";
+pub(crate) const SCHEMAS_DESC: &str = "输入方案";
+pub(crate) const THEMES_DESC: &str = "主题文件";
+pub(crate) const EXTENSIONS_DESC: &str = "扩展程序及其选项";
 
-/// 本机体量超过它就在说明里加一句提醒：网盘空间有限时建议关闭。
+/// 本机体量达到它就在说明里标「较大」。
 pub(crate) const LARGE_LOCAL_BYTES: u64 = 50 << 20;
 
 /// 资源类开关的说明：基础说明加本机现有体量，较大时提醒。
 pub(crate) fn resource_desc(base: &str, bytes: u64) -> String {
-    let mut s = format!("{base}（本机 {}）", usage_size(bytes));
+    let mut s = format!("{base} · 本机 {}", usage_size(bytes));
     if bytes >= LARGE_LOCAL_BYTES {
-        s.push_str("，体积较大，网盘空间有限时建议关闭");
+        s.push_str("，较大");
     }
     s
 }
@@ -788,6 +788,65 @@ pub(crate) fn purge_commands(devs: &[String]) -> Vec<(&'static str, Value)> {
 /// 勾选「跳过证书验证」后的提示。
 pub(crate) const SKIP_CERT_WARN: &str = "跳过后无法确认连到的是不是你的服务器，存储密码可能被冒充者截获；同步内容仍在本机加密。只在自建服务用自签名证书时打开。";
 
+/// 遮蔽一段名字或账号：保留首字符，邮箱保留域名（与官方同步的 `a***@example.com` 一致）。
+pub(crate) fn mask_word(s: &str) -> String {
+    let s = s.trim();
+    let mask = |w: &str| match w.chars().next() {
+        Some(c) => format!("{c}***"),
+        None => String::new(),
+    };
+    match s.split_once('@') {
+        Some((local, domain)) if !local.is_empty() => format!("{}@{domain}", mask(local)),
+        _ => mask(s),
+    }
+}
+
+/// 遮蔽主机（可带端口）：域名除顶级域外每段只留首字符，IPv4 遮掉前两段。
+fn mask_host(host: &str) -> String {
+    let (name, port) = match host.rsplit_once(':') {
+        Some((n, p)) if !n.contains(':') && p.chars().all(|c| c.is_ascii_digit()) => (n, p),
+        _ => (host, ""),
+    };
+    let labels: Vec<&str> = name.split('.').collect();
+    let masked = if labels.len() == 4 && labels.iter().all(|l| l.parse::<u8>().is_ok()) {
+        format!("*.*.{}.{}", labels[2], labels[3])
+    } else if labels.len() <= 1 {
+        mask_word(name)
+    } else {
+        let (last, head) = labels.split_last().expect("非空");
+        let mut v: Vec<String> = head.iter().map(|l| mask_word(l)).collect();
+        v.push((*last).to_string());
+        v.join(".")
+    };
+    if port.is_empty() {
+        masked
+    } else {
+        format!("{masked}:{port}")
+    }
+}
+
+/// 遮蔽地址：协议保留，主机与路径各段只留首字符，去掉账号密码与查询串。
+pub(crate) fn mask_url(url: &str) -> String {
+    let u = url.trim();
+    let (scheme, rest) = u.split_once("://").map_or(("", u), |(s, r)| (s, r));
+    let rest = rest.split(['?', '#']).next().unwrap_or(rest);
+    let (authority, path) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let mut out = String::new();
+    if !scheme.is_empty() {
+        out.push_str(scheme);
+        out.push_str("://");
+    }
+    out.push_str(&mask_host(host));
+    if !path.is_empty() {
+        for seg in path.split('/') {
+            out.push('/');
+            out.push_str(&mask_word(seg));
+        }
+    }
+    out
+}
+
 /// 服务器卡标题行的副标题：账号或服务器信息（不含类型，类型在标题里）；跳过证书验证时标出来。
 pub(crate) fn storage_detail(f: &Form) -> String {
     if f.backend_blank() {
@@ -796,14 +855,14 @@ pub(crate) fn storage_detail(f: &Form) -> String {
     let base = match f.kind {
         StorageKind::S3 => format!(
             "{} · {}{}",
-            f.s3_endpoint.trim(),
-            f.s3_bucket.trim(),
-            match f.s3_prefix.trim() {
+            mask_url(&f.s3_endpoint),
+            mask_word(&f.s3_bucket),
+            match f.s3_prefix.trim().trim_matches('/') {
                 "" => String::new(),
-                p => format!("/{p}"),
+                p => mask_url(&format!("/{p}")),
             }
         ),
-        StorageKind::Webdav => format!("{} · 用户 {}", f.wd_url.trim(), f.wd_user.trim()),
+        StorageKind::Webdav => format!("{} · 用户 {}", mask_url(&f.wd_url), mask_word(&f.wd_user)),
         StorageKind::Official => match f.official_account.trim() {
             "" => String::new(),
             a => format!("账号 {a}"),
@@ -832,8 +891,12 @@ pub(crate) fn storage_brief(f: &Form) -> String {
         return "未设置".to_string();
     }
     match f.kind {
-        StorageKind::S3 => format!("S3 · {} · {}", url_host(&f.s3_endpoint), f.s3_bucket.trim()),
-        StorageKind::Webdav => format!("WebDAV · {}", url_host(&f.wd_url)),
+        StorageKind::S3 => format!(
+            "S3 · {} · {}",
+            mask_host(&url_host(&f.s3_endpoint)),
+            mask_word(&f.s3_bucket)
+        ),
+        StorageKind::Webdav => format!("WebDAV · {}", mask_host(&url_host(&f.wd_url))),
         StorageKind::Official => official_label(f),
         StorageKind::Unknown => STORAGE_UNKNOWN.to_string(),
     }

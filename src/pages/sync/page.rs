@@ -554,7 +554,13 @@ fn content_card(ui: &SyncUi) -> Element {
                 Element::switch(ui.content_stats)
                     .on_switch_change(move |_ctx, on| u3.set_content(|c| c.stats = on)),
             )),
-            CardItem::Heading("体量较大的文件".into()),
+            CardItem::Heading("文件".into()),
+            CardItem::Row(setting_row_desc_signal(
+                "方案",
+                ui.schemas_desc,
+                Element::switch(ui.content_schemas)
+                    .on_switch_change(move |_ctx, on| u6.set_content(|c| c.schemas = on)),
+            )),
             CardItem::Row(setting_row_desc_signal(
                 "主题",
                 ui.themes_desc,
@@ -566,12 +572,6 @@ fn content_card(ui: &SyncUi) -> Element {
                 ui.extensions_desc,
                 Element::switch(ui.content_extensions)
                     .on_switch_change(move |_ctx, on| u5.set_content(|c| c.extensions = on)),
-            )),
-            CardItem::Row(setting_row_desc_signal(
-                "方案",
-                ui.schemas_desc,
-                Element::switch(ui.content_schemas)
-                    .on_switch_change(move |_ctx, on| u6.set_content(|c| c.schemas = on)),
             )),
         ],
     )

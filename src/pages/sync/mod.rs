@@ -1154,12 +1154,12 @@ impl SyncUi {
         let sizes = crate::user_dir::user_config_dir_for_mode(crate::mode::get())
             .map(|d| local_sizes(&d))
             .unwrap_or_default();
+        self.schemas_desc
+            .set(resource_desc(SCHEMAS_DESC, sizes.schemas));
         self.themes_desc
             .set(resource_desc(THEMES_DESC, sizes.themes));
         self.extensions_desc
             .set(resource_desc(EXTENSIONS_DESC, sizes.extensions));
-        self.schemas_desc
-            .set(resource_desc(SCHEMAS_DESC, sizes.schemas));
     }
 
     /// 点「清除…」：先弹确认框并上闸，真正发命令要在框里再点一次。
