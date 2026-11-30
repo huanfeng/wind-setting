@@ -5,7 +5,7 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 
 [dependencies]
-windui = "0.38"
+windui = "0.39"
 wind-ipc = { path = "../WindInput/wind_input/crates/wind-ipc" }
 # 配置文本解析错误的原文常量：命令错误只有字符串，整串比对。
 wind-sync-ipc = { path = "../WindInput/wind_input/crates/wind-sync-ipc" }
