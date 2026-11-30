@@ -2514,7 +2514,8 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
                 "enabled": true,
                 "backend": { "type": "webdav", "url": "https://dav.example.com/dav/", "user": "me" },
                 "interval_min": 15,
-                "device_name": "书房台式机"
+                "device_name": "书房台式机",
+                "clip": { "enabled": true }
             },
             "installed": true, "has_secret": true
         }),
@@ -2561,6 +2562,18 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
             }
             // 远端为空时建库回新密钥；已有同步库时报错见 `mock_error`。
             Some("create_key") => json!({ "ok": true, "key": MOCK_SYNC_KEY }),
+            // 剪贴板同步：本地密钥、配对与附近设备（同 `apps/sync` 的回执形状）
+            Some("create_key_local") => json!({ "device": "desk-7f3k", "key_check": "mock" }),
+            Some("pair_open") => json!({ "code": "482916", "expires_in": 300 }),
+            Some("pair_close") => json!({ "ok": true }),
+            Some("pair_join") => {
+                json!({ "ok": true, "host_device": "laptop-2x9k", "key_check": "mock" })
+            }
+            Some("clip_peers") => json!({
+                "peers": [{ "dev": "laptop-2x9k" }],
+                "pairing": [{ "dev": "phone-81ab" }],
+                "window": null
+            }),
             Some("reset_remote") => json!({ "ok": true, "key": MOCK_SYNC_RESET_KEY }),
             // 设备名册：本组三台（本机、macOS、读不出的）、另一台电脑的组、手机自成一组
             // （配置与主题只在同类设备间同步，core 的组按设备类别分）；remove_device 无状态，只回 ok。

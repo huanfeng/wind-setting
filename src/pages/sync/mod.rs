@@ -38,6 +38,7 @@
 //! | `login_start` | `{method, expect_account?}`（官方同步登录：`browser` / `device`） | `{id, url}` 或 `{id, user_code, verification_uri}`（进度见状态里 `id` 相同的 `login`） |
 //! | `login_cancel` | | `{ok}` |
 
+mod clip;
 mod dialogs;
 pub(crate) mod model;
 mod page;
@@ -78,6 +79,11 @@ pub enum SyncMsg {
     Wizard {
         op: WizOp,
         result: Result<Vec<Value>, (usize, String)>,
+    },
+    /// 一轮 `clip_peers`（附近设备与配对窗口状态）；`epoch` 是发起时的配对码代次。
+    ClipPeers {
+        epoch: u64,
+        result: Result<Value, String>,
     },
 }
 
@@ -352,6 +358,8 @@ pub struct SyncUi {
     link_official: Signal<bool>,
     /// 仅 mock 截图跳步用：命令当场执行，不走后台线程。
     inline_rpc: Rc<Cell<bool>>,
+    /// 剪贴板同步卡与它的配对对话框（见 [`clip`]）。
+    clip: clip::ClipUi,
     /// 打开钩子：改号（Task 3）、更换组（Task 3）、确认身份（Task 4）的对话框挂在这些信号上。
     rename_dialog: Signal<bool>,
     group_dialog: Signal<bool>,
@@ -548,6 +556,7 @@ impl SyncUi {
             login_account: Rc::new(RefCell::new(None)),
             link_official: signal(false),
             inline_rpc: Rc::new(Cell::new(false)),
+            clip: clip::ClipUi::new(),
             rename_dialog: signal(false),
             group_dialog: signal(false),
             identity_dialog: signal(false),
@@ -596,6 +605,9 @@ impl SyncUi {
             self.devices.set(parse_devices(&v));
             self.update_group_line();
             self.update_usage_rows();
+        }
+        if let Ok(v) = rpc::call_core("sync.command", &json!({ "op": "clip_peers", "args": {} })) {
+            self.on_clip_peers(0, Ok(v));
         }
         if std::env::var("WIND_RPC_MOCK_SYNC_USAGE").as_deref() == Ok("dialog") {
             self.open_usage_dialog();
@@ -907,6 +919,7 @@ impl SyncUi {
         self.content_completion.set(f.content.completion);
         self.content_stats.set(f.content.stats);
         self.show_resources(f.content);
+        self.apply_clip_form(f);
         self.refresh_local_sizes();
         self.update_secret_hint();
         self.update_residue();
@@ -998,6 +1011,10 @@ impl SyncUi {
             }
             SyncMsg::Status(Ok(v)) => self.apply_status(&v),
             SyncMsg::Wizard { op, result } => self.on_wizard(op, result),
+            SyncMsg::ClipPeers { epoch, result } => {
+                self.on_clip_peers(epoch, result);
+                self.flush_clip_toast(ctx);
+            }
             SyncMsg::Devices(Ok(v)) => {
                 self.devices_loading.set(false);
                 self.devices_err.set(String::new());
@@ -1007,6 +1024,7 @@ impl SyncUi {
                 } else {
                     String::new()
                 });
+                self.render_clip_peers();
                 self.update_group_line();
                 self.update_usage_rows();
                 self.schedule_link_recheck();
@@ -1025,6 +1043,10 @@ impl SyncUi {
                 self.busy.set(false);
                 let mut o = outcome(&op, &result);
                 if op == "export_link" && !self.link_export_dialog.get() {
+                    o.toast.clear();
+                }
+                // 配对的结果在各自的对话框里（失败原因要翻译，成功提示由对话框逻辑给）
+                if matches!(op.as_str(), "pair_open" | "pair_join") {
                     o.toast.clear();
                 }
                 match (o.toast.is_empty(), o.ok, o.notice) {
@@ -1083,6 +1105,13 @@ impl SyncUi {
                         self.clear_guard.arm();
                     }
                 }
+                match op.as_str() {
+                    "pair_open" => self.on_pair_opened(result.clone()),
+                    "pair_join" => self.on_pair_joined(result.clone()),
+                    "clip_enable" | "clip_disable" | "clip" => self.on_clip_command(&op, o.ok),
+                    _ => {}
+                }
+                self.flush_clip_toast(ctx);
                 if op == OP_CONTENT && !o.ok {
                     // 失败：开关退回已保存的值，在途的后续改动一并作废
                     self.content_sent.set(None);

@@ -34,7 +34,10 @@ fn status_drives_configured_identity_and_duplicate() {
 #[test]
 fn layout_texts_follow_the_spec() {
     use super::page::*;
-    assert_eq!(NAV, ["服务器", "状态", "本机", "设备", "内容", "安全"]);
+    assert_eq!(
+        NAV,
+        ["服务器", "剪贴板", "状态", "本机", "设备", "内容", "安全"]
+    );
     assert_eq!(
         (ROW_KEY, KEY_DESC),
         ("同步密钥", "其他设备加入时要粘贴它；请离线保存")
@@ -72,10 +75,10 @@ fn server_card_shows_kind_and_detail_once_loaded() {
 }
 
 #[test]
-fn unconfigured_page_shows_only_the_wizard_card() {
+fn unconfigured_page_shows_only_server_and_clip_cards() {
     use super::page::{NAV, card_shown};
     let shown = |cfg| (0..NAV.len()).filter(|&i| card_shown(i, cfg)).count();
-    assert_eq!(shown(false), 1);
+    assert_eq!(shown(false), 2, "服务器卡与剪贴板卡（不需要存储）");
     assert!(card_shown(0, false));
     assert_eq!(shown(true), NAV.len());
 }

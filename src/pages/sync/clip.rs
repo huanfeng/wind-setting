@@ -1,0 +1,986 @@
+//! 同步页的「剪贴板」卡：局域网剪贴板同步的开关、附近设备与配对入口
+//! （设计见 `WindInput/docs/design/sync-clipboard.md` §3.1、§6、§8）。
+//!
+//! - 开关打开前先弹说明框；确认后先写设置、再按需生成本地密钥（见 [`clip_enable_steps`]）。
+//! - 附近设备与配对窗口状态都来自 `clip_peers`：开着时由一条后台线程轮询（平时 8 秒，配对框开着 1 秒），
+//!   结果经 [`SyncMsg::ClipPeers`] 回 UI 线程。
+//! - 配对码只出现在「添加设备」框里（发码端）与「加入设备」框的输入里；框关即清，不进日志、不进提示。
+//! - 加入端：已有同步密钥时先确认（配对会换掉它）；文件同步开着时直接拒绝，指路「在本机添加设备」。
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use windui::core::EventCtx;
+use windui::prelude::*;
+
+use super::dialogs::{btn, btn2, dialog_frame_w, muted, tone};
+use super::{SyncMsg, SyncUi, model::*, page::NAV};
+use crate::rpc;
+use crate::widgets::{CardItem, card_pad, list_row, section_items, setting_row};
+
+pub(super) const CLIP_TITLE: &str = "同步剪贴板";
+pub(super) const CLIP_DESC: &str = "在同一局域网的设备之间同步复制的文字";
+pub(super) const ROW_AUTO_WRITE: &str = "自动写入剪贴板";
+pub(super) const AUTO_WRITE_DESC: &str =
+    "收到后直接写入本机剪贴板；关闭时输入 cojt 取用，不改动剪贴板";
+pub(super) const ROW_PAIR: &str = "设备配对";
+pub(super) const PAIR_DESC: &str = "给新设备配对，或让本机加入另一台设备的同步圈";
+pub(super) const BTN_PAIR_ADD: &str = "添加设备…";
+pub(super) const BTN_PAIR_JOIN: &str = "加入设备…";
+/// 状态行下的固定提示。
+pub(super) const CLIP_SUBNET_HINT: &str = "只在同一局域网内同步；不同网段的设备本版本不会互相同步";
+
+/// 首次打开的说明（设计稿 §8，加上取用方式）。
+pub(super) const CLIP_INTRO: &str = "复制的文字会端到端加密后，只发给同一局域网内、持有同一把同步密钥的设备，不经过服务器。\n\
+被密码管理器标记的内容不会发送。\n\
+其他设备收到的内容默认不会写进剪贴板：弹出「收到来自…」的提示后，在输入框里输入 cojt 即可取用；也可以在设置里改成自动写入。";
+
+pub(super) const REPLACE_WARN: &str = "本机已经有同步密钥。加入后，本机会改用对方设备的密钥，也就离开现在所在的同步圈：\
+仍用旧密钥的设备将不再收到本机的剪贴板，本机也不再收到它们的。确定要加入吗？";
+
+const FILES_ON_ADVICE: &str = "本机已开启文件同步，正在使用的同步密钥不能被配对码换掉。请改为在本机点「添加设备」，再到另一台设备上选择本机并输入配对码；或先重置同步后再加入。";
+
+// ───────────────────────────── 纯逻辑 ─────────────────────────────
+
+/// 配对窗口状态（`clip_peers.window.state`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WinState {
+    Open,
+    Paired,
+    Exhausted,
+    Expired,
+    Closed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WindowView {
+    pub state: WinState,
+    pub attempts_left: u32,
+    pub expires_in: u64,
+}
+
+/// `clip_peers` 的回执。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct PeersView {
+    /// 同圈在线设备的设备号。
+    pub peers: Vec<String>,
+    /// 正开着配对窗口的设备号。
+    pub pairing: Vec<String>,
+    pub window: Option<WindowView>,
+}
+
+pub(crate) fn parse_peers(v: &Value) -> PeersView {
+    let devs = |k: &str| {
+        v.get(k)
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|p| p.get("dev").and_then(Value::as_str))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let window = v.get("window").filter(|w| w.is_object()).map(|w| {
+        let n = |k: &str| w.get(k).and_then(Value::as_u64).unwrap_or(0);
+        WindowView {
+            state: match w.get("state").and_then(Value::as_str) {
+                Some("open") => WinState::Open,
+                Some("paired") => WinState::Paired,
+                Some("exhausted") => WinState::Exhausted,
+                Some("expired") => WinState::Expired,
+                // 不认识的状态按已关处理：框跟着关，比一直开着一个失效的码稳妥
+                _ => WinState::Closed,
+            },
+            attempts_left: n("attempts_left").min(u32::MAX as u64) as u32,
+            expires_in: n("expires_in"),
+        }
+    });
+    PeersView {
+        peers: devs("peers"),
+        pairing: devs("pairing"),
+        window,
+    }
+}
+
+/// 设备显示名：名册里有就用名册的名字，没有（没开文件同步时没有名册）用设备号。
+pub(crate) fn peer_title(dev: &str, roster: &[DeviceView]) -> String {
+    roster
+        .iter()
+        .find(|d| d.id == dev && !d.name.trim().is_empty())
+        .map(|d| d.name.clone())
+        .unwrap_or_else(|| dev.to_string())
+}
+
+/// 卡里的状态行。`err` 是最近一次读附近设备失败的原因。
+pub(crate) fn status_line(enabled: bool, peers: usize, err: &str) -> String {
+    if !enabled {
+        return "未启用".to_string();
+    }
+    let head = "已启用（仅局域网）";
+    if !err.is_empty() {
+        format!("{head} · {err}")
+    } else if peers == 0 {
+        format!("{head} · 附近没有其他设备")
+    } else {
+        format!("{head} · 附近有 {peers} 台同圈设备")
+    }
+}
+
+pub(crate) fn countdown_text(secs: u64) -> String {
+    format!("{}:{:02}", secs / 60, secs % 60)
+}
+
+/// 配对窗口结束时的提示；`None` = 用户自己取消，不提示。
+fn end_toast(s: WinState) -> Option<(bool, String)> {
+    match s {
+        WinState::Paired => Some((true, "已添加设备".to_string())),
+        WinState::Exhausted => Some((false, "配对码输错次数过多，已作废".to_string())),
+        WinState::Expired => Some((false, "配对码已过期".to_string())),
+        WinState::Open | WinState::Closed => None,
+    }
+}
+
+/// 「加入设备」点下后的去向。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum JoinPlan {
+    Reject(String),
+    /// 本机已有同步密钥：先让用户确认会被换掉。
+    Confirm,
+    Send,
+}
+
+fn code_ok(code: &str) -> bool {
+    let c = code.trim();
+    c.len() == 6 && c.bytes().all(|b| b.is_ascii_digit())
+}
+
+pub(crate) fn join_plan(saved: &Form, has_key: bool, peer: Option<&str>, code: &str) -> JoinPlan {
+    if peer.is_none() {
+        return JoinPlan::Reject("请先在列表里选择要加入的设备".to_string());
+    }
+    if !code_ok(code) {
+        return JoinPlan::Reject("请输入对方设备上显示的 6 位数字".to_string());
+    }
+    if saved.enabled && !saved.backend_blank() {
+        return JoinPlan::Reject(FILES_ON_ADVICE.to_string());
+    }
+    if has_key {
+        JoinPlan::Confirm
+    } else {
+        JoinPlan::Send
+    }
+}
+
+pub(crate) fn join_step(peer: &str, code: &str) -> Step {
+    (
+        "sync.command",
+        json!({ "op": "pair_join", "args": { "code": code.trim(), "peer": peer } }),
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JoinFail {
+    WrongCode,
+    Exhausted,
+    Closed,
+    NotFound,
+    FilesOn,
+    Other,
+}
+
+/// 把同步进程的失败原因（见 `apps/sync` 的 `runner/lan.rs`、`clip/pairing.rs`）翻成可操作的话。
+pub(crate) fn join_error(e: &str) -> (JoinFail, String) {
+    // 次序有讲究：「配对码不对，或对方的配对窗口已关闭」里也含「窗口已关闭」
+    if e.contains("已作废") {
+        (
+            JoinFail::Exhausted,
+            "这个配对码已作废（输错次数过多）。请在原设备上重新打开「添加设备」，再输入新的码。"
+                .into(),
+        )
+    } else if e.contains("配对码不对") {
+        (
+            JoinFail::WrongCode,
+            "配对码不对，请核对对方设备上显示的 6 位数字后重输。同一个码最多输错 3 次，超过会作废。"
+                .into(),
+        )
+    } else if e.contains("窗口已关闭") {
+        (
+            JoinFail::Closed,
+            "对方的配对窗口已关闭（超时或被取消）。请在原设备上重新打开「添加设备」。".into(),
+        )
+    } else if e.contains("没找到该设备") {
+        (
+            JoinFail::NotFound,
+            "没找到该设备，请确认对方正开着「添加设备」窗口，且两台设备在同一局域网。".into(),
+        )
+    } else if e.contains("本机已开启文件同步") {
+        (JoinFail::FilesOn, FILES_ON_ADVICE.into())
+    } else if e.contains("同步进程未运行") {
+        (
+            JoinFail::Other,
+            "同步进程未运行，请先打开上方的「同步剪贴板」开关".into(),
+        )
+    } else {
+        (JoinFail::Other, format!("加入失败：{e}"))
+    }
+}
+
+// ───────────────────────────── 界面状态 ─────────────────────────────
+
+/// 轮询线程的开关（线程里不能碰 `Rc`/`Signal`，用原子量传话）。
+#[derive(Default)]
+struct Poll {
+    /// 线程在跑。
+    alive: AtomicBool,
+    /// 该轮询：剪贴板同步开着。
+    want: AtomicBool,
+    /// 配对框开着：1 秒一轮。
+    fast: AtomicBool,
+    /// 立刻再取一次。
+    kick: AtomicBool,
+}
+
+#[derive(Clone)]
+pub(super) struct ClipUi {
+    pub enabled: Signal<bool>,
+    pub auto_write: Signal<bool>,
+    pub status: Signal<String>,
+    /// `(设备号, 显示名)`。
+    pub peers: Signal<Vec<(String, String)>>,
+    pub pairing: Signal<Vec<(String, String)>>,
+    pub intro_dialog: Signal<bool>,
+    pub host_dialog: Signal<bool>,
+    pub host_code: Signal<String>,
+    pub host_left: Signal<String>,
+    pub host_note: Signal<String>,
+    pub join_dialog: Signal<bool>,
+    pub join_pick: Signal<usize>,
+    pub join_code: Signal<String>,
+    pub join_err: Signal<String>,
+    pub replace_dialog: Signal<bool>,
+    raw: Rc<RefCell<PeersView>>,
+    err: Rc<RefCell<String>>,
+    /// 在途的剪贴板设置写入，成功后成为已保存值。
+    sent: Rc<Cell<Option<ClipForm>>>,
+    toast: Rc<RefCell<Option<(bool, String)>>>,
+    /// 每次新码回来 +1；轮询带着发起时的值，旧轮询的窗口状态不算数。
+    epoch: Arc<AtomicU64>,
+    poll: Arc<Poll>,
+}
+
+impl ClipUi {
+    pub fn new() -> Self {
+        ClipUi {
+            enabled: signal(false),
+            auto_write: signal(false),
+            status: signal(status_line(false, 0, "")),
+            peers: signal(Vec::new()),
+            pairing: signal(Vec::new()),
+            intro_dialog: signal(false),
+            host_dialog: signal(false),
+            host_code: signal(String::new()),
+            host_left: signal(String::new()),
+            host_note: signal(String::new()),
+            join_dialog: signal(false),
+            join_pick: signal(0),
+            join_code: signal(String::new()),
+            join_err: signal(String::new()),
+            replace_dialog: signal(false),
+            raw: Rc::new(RefCell::new(PeersView::default())),
+            err: Rc::new(RefCell::new(String::new())),
+            sent: Rc::new(Cell::new(None)),
+            toast: Rc::new(RefCell::new(None)),
+            epoch: Arc::new(AtomicU64::new(0)),
+            poll: Arc::new(Poll::default()),
+        }
+    }
+
+    pub fn epoch_now(&self) -> u64 {
+        self.epoch.load(Ordering::SeqCst)
+    }
+
+    /// 取走待弹的提示 `(成功?, 文案)`；纯逻辑里没有 ctx，由 `on_msg` 取走弹出。
+    pub fn take_toast(&self) -> Option<(bool, String)> {
+        self.toast.borrow_mut().take()
+    }
+
+    fn say(&self, ok: bool, text: impl Into<String>) {
+        *self.toast.borrow_mut() = Some((ok, text.into()));
+    }
+}
+
+impl SyncUi {
+    /// 已保存的设置落到剪贴板卡；开着就保证轮询线程在跑。
+    pub(super) fn apply_clip_form(&self, f: &Form) {
+        self.clip.enabled.set(f.clip.enabled);
+        self.clip.auto_write.set(f.clip.auto_write);
+        self.clip.poll.want.store(f.clip.enabled, Ordering::SeqCst);
+        if !f.clip.enabled {
+            self.clip.peers.set(Vec::new());
+            self.clip.pairing.set(Vec::new());
+            *self.clip.err.borrow_mut() = String::new();
+        }
+        self.update_clip_status();
+        self.ensure_clip_poll();
+    }
+
+    fn update_clip_status(&self) {
+        self.clip.status.set(status_line(
+            self.clip.enabled.get(),
+            self.clip.raw.borrow().peers.len(),
+            &self.clip.err.borrow(),
+        ));
+    }
+
+    fn can_send_now(&self) -> bool {
+        !self.busy.get() && self.tx.borrow().is_some() && !self.login_waiting()
+    }
+
+    // ── 开关 ──
+
+    /// 开关被拨动。打开要先看说明，确认前开关保持关、什么都不发；关闭直接写。
+    pub(super) fn set_clip_switch(&self, on: bool) {
+        let saved = self.saved.borrow().clone();
+        match clip_switch_request(&saved, on) {
+            ClipSwitchAct::Confirm => {
+                self.clip.enabled.set(false);
+                self.clip.intro_dialog.set(true);
+            }
+            ClipSwitchAct::Send(steps) if self.can_send_now() => {
+                self.clip.sent.set(Some(ClipForm {
+                    enabled: false,
+                    ..saved.clip
+                }));
+                self.clip.enabled.set(false);
+                self.run_steps("clip_disable", steps);
+            }
+            // 忙或没接通道：开关退回已保存的状态
+            ClipSwitchAct::Send(_) | ClipSwitchAct::Nothing => {
+                self.clip.enabled.set(saved.clip.enabled)
+            }
+        }
+    }
+
+    pub(super) fn cancel_clip_intro(&self) {
+        self.clip.intro_dialog.set(false);
+        self.clip.enabled.set(self.saved.borrow().clip.enabled);
+    }
+
+    pub(super) fn confirm_clip_intro(&self) {
+        self.clip.intro_dialog.set(false);
+        if !self.can_send_now() {
+            self.clip.say(false, "有操作正在进行，请稍后再打开");
+            return;
+        }
+        let saved = self.saved.borrow().clone();
+        let has_key = self.last_status.borrow().joined;
+        self.clip.sent.set(Some(ClipForm {
+            enabled: true,
+            ..saved.clip
+        }));
+        self.clip.enabled.set(true);
+        self.run_steps("clip_enable", clip_enable_steps(&saved, has_key));
+    }
+
+    /// 自动写入开关（即点即存）。
+    pub(super) fn set_clip_auto_write(&self, on: bool) {
+        let saved = self.saved.borrow().clone();
+        if !self.can_send_now() || saved.clip.auto_write == on {
+            self.clip.auto_write.set(saved.clip.auto_write);
+            return;
+        }
+        self.clip.sent.set(Some(ClipForm {
+            auto_write: on,
+            ..saved.clip
+        }));
+        self.run_steps("clip", clip_option_steps(&saved, |c| c.auto_write = on));
+    }
+
+    /// 剪贴板设置命令（开、关、选项）的回执。
+    pub(super) fn on_clip_command(&self, op: &str, ok: bool) {
+        let sent = self.clip.sent.take();
+        if ok {
+            if let Some(c) = sent {
+                self.saved.borrow_mut().clip = c;
+                self.apply_clip_form(&self.saved.borrow().clone());
+                self.clip.poll.kick.store(true, Ordering::SeqCst);
+            }
+            return;
+        }
+        let saved = self.saved.borrow().clone();
+        self.apply_clip_form(&saved);
+        if op == "clip_enable" {
+            // 设置可能已写下而密钥没生成：收回，免得留下「开着却没有密钥」的状态
+            self.clip.sent.set(Some(ClipForm {
+                enabled: false,
+                ..saved.clip
+            }));
+            self.run_steps(
+                "clip_disable",
+                clip_option_steps(&saved, |c| c.enabled = false),
+            );
+        }
+    }
+
+    // ── 附近设备 ──
+
+    /// 一轮 `clip_peers` 的结果。`epoch` 是发起这一轮时的新码代次。
+    pub(super) fn on_clip_peers(&self, epoch: u64, r: Result<Value, String>) {
+        match r {
+            Err(e) => *self.clip.err.borrow_mut() = e,
+            Ok(v) => {
+                *self.clip.err.borrow_mut() = String::new();
+                *self.clip.raw.borrow_mut() = parse_peers(&v);
+                self.render_clip_peers();
+                if epoch == self.clip.epoch_now() {
+                    let w = self.clip.raw.borrow().window;
+                    if let Some(w) = w {
+                        self.apply_host_window(w);
+                    }
+                }
+            }
+        }
+        self.update_clip_status();
+    }
+
+    /// 设备号 → 显示名（名册到了会重排）。
+    pub(super) fn render_clip_peers(&self) {
+        let roster = self.devices.get();
+        let pair = |ids: &[String]| -> Vec<(String, String)> {
+            ids.iter()
+                .map(|d| (d.clone(), peer_title(d, &roster)))
+                .collect()
+        };
+        let raw = self.clip.raw.borrow();
+        self.clip.peers.set(pair(&raw.peers));
+        self.clip.pairing.set(pair(&raw.pairing));
+    }
+
+    fn ensure_clip_poll(&self) {
+        let p = &self.clip.poll;
+        if !p.want.load(Ordering::SeqCst) || rpc::is_mock() {
+            return;
+        }
+        let Some(tx) = self.tx.borrow().clone() else {
+            return;
+        };
+        if p.alive.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (p, epoch) = (p.clone(), self.clip.epoch.clone());
+        std::thread::spawn(move || {
+            loop {
+                if !p.want.load(Ordering::SeqCst) {
+                    p.alive.store(false, Ordering::SeqCst);
+                    // 退出的瞬间又被打开：接着跑，不另起线程
+                    if p.want.load(Ordering::SeqCst) && !p.alive.swap(true, Ordering::SeqCst) {
+                        continue;
+                    }
+                    return;
+                }
+                let e = epoch.load(Ordering::SeqCst);
+                let r = rpc::call_core("sync.command", &json!({ "op": "clip_peers", "args": {} }));
+                let failed = r.is_err();
+                if tx
+                    .send(SyncMsg::ClipPeers {
+                        epoch: e,
+                        result: r,
+                    })
+                    .is_err()
+                {
+                    p.alive.store(false, Ordering::SeqCst);
+                    return;
+                }
+                let every = if p.fast.load(Ordering::SeqCst) || failed {
+                    1000
+                } else {
+                    8000
+                };
+                let mut waited = 0;
+                while waited < every
+                    && p.want.load(Ordering::SeqCst)
+                    && !p.kick.swap(false, Ordering::SeqCst)
+                {
+                    std::thread::sleep(Duration::from_millis(250));
+                    waited += 250;
+                }
+            }
+        });
+    }
+
+    fn set_clip_fast(&self) {
+        let open = self.clip.host_dialog.get() || self.clip.join_dialog.get();
+        self.clip.poll.fast.store(open, Ordering::SeqCst);
+        if open {
+            self.clip.poll.kick.store(true, Ordering::SeqCst);
+        }
+    }
+
+    // ── 添加设备（发码端） ──
+
+    pub(super) fn open_pair_host(&self) {
+        if self.busy.get() {
+            self.clip.say(false, "有操作正在进行，请稍后再试");
+            return;
+        }
+        self.clip.host_code.set(String::new());
+        self.clip.host_left.set("正在生成配对码…".to_string());
+        self.clip.host_note.set(String::new());
+        self.clip.host_dialog.set(true);
+        self.set_clip_fast();
+        self.run_steps(
+            "pair_open",
+            vec![("sync.command", json!({ "op": "pair_open", "args": {} }))],
+        );
+    }
+
+    /// `pair_open` 的回执：码只放进框里。
+    pub(super) fn on_pair_opened(&self, r: Result<Value, String>) {
+        let code = r
+            .as_ref()
+            .ok()
+            .and_then(|v| v.get("code"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        match (r, code) {
+            (Ok(v), Some(code)) => {
+                if !self.clip.host_dialog.get() {
+                    // 等回执期间用户已取消：窗口还开着，收掉
+                    self.send_pair_close();
+                    return;
+                }
+                let secs = v.get("expires_in").and_then(Value::as_u64).unwrap_or(300);
+                self.clip.epoch.fetch_add(1, Ordering::SeqCst);
+                self.clip.host_code.set(code);
+                self.clip.host_left.set(countdown_text(secs));
+                self.clip.host_note.set(String::new());
+            }
+            (r, _) => {
+                self.clip.host_dialog.set(false);
+                self.set_clip_fast();
+                let e = r.err().unwrap_or_else(|| "同步进程没有返回配对码".into());
+                self.clip.say(false, failure_text("打开配对窗口", &e).0);
+            }
+        }
+    }
+
+    /// 窗口状态落到发码框：还开着就更新倒计时与剩余次数，结束了就自己关。
+    fn apply_host_window(&self, w: WindowView) {
+        if !self.clip.host_dialog.get() || self.clip.host_code.get().is_empty() {
+            return;
+        }
+        if w.state == WinState::Open {
+            self.clip.host_left.set(countdown_text(w.expires_in));
+            self.clip.host_note.set(if w.attempts_left < 3 {
+                format!("刚才有人输错了配对码，还剩 {} 次机会", w.attempts_left)
+            } else {
+                String::new()
+            });
+            return;
+        }
+        self.clip.host_dialog.set(false);
+        self.clip.host_code.set(String::new());
+        self.set_clip_fast();
+        if let Some((ok, t)) = end_toast(w.state) {
+            self.clip.say(ok, t);
+        }
+    }
+
+    /// 「取消」：关窗口，码不留。
+    pub(super) fn close_pair_host(&self) {
+        let was_open = !self.clip.host_code.get().is_empty();
+        self.clip.host_dialog.set(false);
+        self.clip.host_code.set(String::new());
+        self.set_clip_fast();
+        if was_open {
+            self.send_pair_close();
+        }
+    }
+
+    /// 关配对窗口：不占 busy（取消不该被别的命令挡住），不等回执。
+    fn send_pair_close(&self) {
+        if self.tx.borrow().is_none() {
+            return;
+        }
+        std::thread::spawn(|| {
+            let _ = rpc::call_core("sync.command", &json!({ "op": "pair_close", "args": {} }));
+        });
+    }
+
+    // ── 加入设备（输码端） ──
+
+    pub(super) fn open_pair_join(&self) {
+        self.clip.join_pick.set(0);
+        self.clip.join_code.set(String::new());
+        self.clip.join_err.set(String::new());
+        self.clip.join_dialog.set(true);
+        self.set_clip_fast();
+    }
+
+    pub(super) fn close_pair_join(&self) {
+        self.clip.join_dialog.set(false);
+        self.clip.replace_dialog.set(false);
+        self.clip.join_code.set(String::new());
+        self.clip.join_err.set(String::new());
+        self.set_clip_fast();
+    }
+
+    fn join_peer(&self) -> Option<String> {
+        self.clip
+            .pairing
+            .get()
+            .get(self.clip.join_pick.get())
+            .map(|p| p.0.clone())
+    }
+
+    pub(super) fn request_join(&self) {
+        let plan = join_plan(
+            &self.saved.borrow(),
+            self.last_status.borrow().joined,
+            self.join_peer().as_deref(),
+            &self.clip.join_code.get(),
+        );
+        match plan {
+            JoinPlan::Reject(m) => self.clip.join_err.set(m),
+            JoinPlan::Confirm => {
+                self.clip.join_err.set(String::new());
+                self.clip.replace_dialog.set(true);
+            }
+            JoinPlan::Send => self.send_join(),
+        }
+    }
+
+    pub(super) fn confirm_replace(&self) {
+        self.clip.replace_dialog.set(false);
+        self.send_join();
+    }
+
+    fn send_join(&self) {
+        let Some(peer) = self.join_peer() else {
+            return;
+        };
+        if self.busy.get() {
+            self.clip.join_err.set("有操作正在进行，请稍后再试".into());
+            return;
+        }
+        self.clip.join_err.set(String::new());
+        self.run_steps(
+            "pair_join",
+            vec![join_step(&peer, &self.clip.join_code.get())],
+        );
+    }
+
+    /// `pair_join` 的回执：成功关框；失败留在框里，码清掉（错码要重输，作废的码没有用）。
+    pub(super) fn on_pair_joined(&self, r: Result<Value, String>) {
+        self.clip.replace_dialog.set(false);
+        match r {
+            Ok(_) => {
+                self.close_pair_join();
+                self.clip
+                    .say(true, "已加入对方的同步圈，本机现在与它同步剪贴板");
+            }
+            Err(e) => {
+                self.clip.join_code.set(String::new());
+                self.clip.join_err.set(join_error(&e).1);
+            }
+        }
+    }
+
+    /// 弹出积压的提示。
+    pub(super) fn flush_clip_toast(&self, ctx: &mut EventCtx) {
+        match self.clip.take_toast() {
+            Some((true, t)) => ctx.toast_ok(t),
+            Some((false, t)) => ctx.toast_err(t),
+            None => {}
+        }
+    }
+}
+
+// ───────────────────────────── 界面 ─────────────────────────────
+
+/// 卡在 `NAV` 里的位置：紧跟服务器卡，且没配存储时也显示（剪贴板同步不需要存储）。
+pub(super) const NAV_IDX: usize = 1;
+
+fn vis(f: impl Fn() -> bool + 'static) -> crate::widgets::Vis {
+    Rc::new(f)
+}
+
+pub(super) fn clip_card(ui: &SyncUi) -> Element {
+    let c = ui.clip.clone();
+    let (enabled, installed, busy) = (c.enabled, ui.installed, ui.busy);
+    let (u_sw, u_aw, u_add, u_join) = (ui.clone(), ui.clone(), ui.clone(), ui.clone());
+    let peers = c.peers;
+    let list = Element::switcher(peers, move |ps: Vec<(String, String)>| {
+        let mut col = Element::col().width_match();
+        for (i, (dev, title)) in ps.into_iter().enumerate() {
+            let detail = if dev == title {
+                "在线".to_string()
+            } else {
+                format!("设备号 {dev}")
+            };
+            let row = Element::col()
+                .width_match()
+                .spacing(3)
+                .padding_xy(0, 8)
+                .child(Element::label(title).font_size(13.5).fg_role(Role::Text))
+                .child(
+                    Element::label(detail)
+                        .font_size(12.0)
+                        .fg_role(Role::TextMuted),
+                );
+            col = col.child(if i == 0 { card_pad(row) } else { list_row(row) });
+        }
+        col
+    });
+    let on = move || enabled.get();
+    section_items(
+        NAV[NAV_IDX],
+        vec![
+            CardItem::Row(setting_row(
+                CLIP_TITLE,
+                Some(CLIP_DESC),
+                Element::switch(enabled)
+                    .enabled_when(move || installed.get() && !busy.get())
+                    .on_switch_change(move |_ctx, on| u_sw.set_clip_switch(on)),
+            )),
+            CardItem::RowWhen(
+                setting_row(
+                    "状态",
+                    None,
+                    Element::label_signal(c.status)
+                        .font_size(13.0)
+                        .fg_role(Role::TextMuted)
+                        .max_lines(2),
+                ),
+                vis(on),
+            ),
+            CardItem::RowWhen(
+                setting_row(
+                    ROW_AUTO_WRITE,
+                    Some(AUTO_WRITE_DESC),
+                    Element::switch(c.auto_write)
+                        .on_switch_change(move |_ctx, on| u_aw.set_clip_auto_write(on)),
+                ),
+                vis(on),
+            ),
+            CardItem::HeadingWhen(
+                "附近设备".into(),
+                vis(move || enabled.get() && !peers.get().is_empty()),
+            ),
+            CardItem::BareWhen(list, vis(move || enabled.get() && !peers.get().is_empty())),
+            CardItem::RowWhen(
+                setting_row(
+                    ROW_PAIR,
+                    Some(PAIR_DESC),
+                    Element::row()
+                        .cross(Align::Center)
+                        .spacing(8)
+                        .child(
+                            btn2(BTN_PAIR_ADD)
+                                .enabled_when(move || !busy.get())
+                                .on_click(move |_| u_add.open_pair_host()),
+                        )
+                        .child(
+                            btn(BTN_PAIR_JOIN)
+                                .enabled_when(move || !busy.get())
+                                .on_click(move |_| u_join.open_pair_join()),
+                        ),
+                ),
+                vis(on),
+            ),
+            CardItem::RowWhen(muted(CLIP_SUBNET_HINT).padding_xy(0, 10), vis(on)),
+        ],
+    )
+}
+
+/// 本卡的四个对话框。
+pub(super) fn clip_dialogs(ui: &SyncUi) -> Vec<Element> {
+    vec![
+        intro_dialog(ui),
+        host_dialog(ui),
+        join_dialog(ui),
+        replace_dialog(ui),
+    ]
+}
+
+fn body() -> Element {
+    Element::col().width_match().padding_xy(18, 14).spacing(10)
+}
+
+fn intro_dialog(ui: &SyncUi) -> Element {
+    let visible = ui.clip.intro_dialog;
+    let (u_ok, u_no) = (ui.clone(), ui.clone());
+    let mut b = body();
+    for line in CLIP_INTRO.split('\n') {
+        b = b.child(
+            Element::label(line)
+                .font_size(13.0)
+                .fg_role(Role::Text)
+                .width_match()
+                .max_lines(6),
+        );
+    }
+    let footer = Element::row()
+        .spacing(8)
+        .child(btn2("取消").on_click({
+            let u = u_no.clone();
+            move |_| u.cancel_clip_intro()
+        }))
+        .child(btn("打开同步剪贴板").on_click(move |_| u_ok.confirm_clip_intro()));
+    Element::dialog_closable(
+        visible,
+        dialog_frame_w(460, CLIP_TITLE, b, footer),
+        move |_| u_no.cancel_clip_intro(),
+    )
+}
+
+/// 配对码分组显示（`482 916`），便于口头念给对方。
+fn spaced(code: &str) -> String {
+    match code.len() {
+        6 => format!("{} {}", &code[..3], &code[3..]),
+        _ => code.to_string(),
+    }
+}
+
+fn host_dialog(ui: &SyncUi) -> Element {
+    let visible = ui.clip.host_dialog;
+    let (code, left, note) = (ui.clip.host_code, ui.clip.host_left, ui.clip.host_note);
+    let (u_x, u_c) = (ui.clone(), ui.clone());
+    let b = body()
+        .child(muted(
+            "在另一台设备上打开「加入设备」，选择本机并输入下面的 6 位数字。码只能用一次，输错 3 次即作废。",
+        ))
+        .child(
+            Element::label_signal(code.map(|c| spaced(c)))
+                .font_family("Consolas")
+                .font_size(34.0)
+                .font_weight(600)
+                .fg_role(Role::Text)
+                .bg_role(Role::InputBg)
+                .border_role(Role::InputBorder, 1)
+                .corner(8.0)
+                .padding_xy(16, 12)
+                .width_match()
+                .max_lines(1),
+        )
+        .child(
+            Element::label_signal(left.map(|l| {
+                if l.contains(':') {
+                    format!("剩余有效时间 {l}")
+                } else {
+                    l.clone()
+                }
+            }))
+            .font_size(12.5)
+            .fg_role(Role::TextMuted)
+            .width_match(),
+        )
+        .child(
+            Element::label_signal(note)
+                .font_size(12.5)
+                .fg_role(Role::Warning)
+                .width_match()
+                .max_lines(2)
+                .visible_when(move || !note.get().is_empty()),
+        );
+    let footer = Element::row()
+        .spacing(8)
+        .child(btn2("取消").on_click(move |_| u_c.close_pair_host()));
+    Element::dialog_closable(
+        visible,
+        dialog_frame_w(460, "添加设备", b, footer),
+        move |_| u_x.close_pair_host(),
+    )
+}
+
+fn join_dialog(ui: &SyncUi) -> Element {
+    let visible = ui.clip.join_dialog;
+    let (pairing, pick, code, err) = (
+        ui.clip.pairing,
+        ui.clip.join_pick,
+        ui.clip.join_code,
+        ui.clip.join_err,
+    );
+    let (u_x, u_c, u_j, busy) = (ui.clone(), ui.clone(), ui.clone(), ui.busy);
+    let list = Element::switcher(pairing, move |ps: Vec<(String, String)>| {
+        if ps.is_empty() {
+            return muted(
+                "没有找到正在等待配对的设备。请先在另一台设备上点「添加设备…」，几秒后这里会出现它。",
+            );
+        }
+        let mut col = Element::col().width_match().spacing(6);
+        for (i, (dev, title)) in ps.iter().enumerate() {
+            let label = if dev == title {
+                title.clone()
+            } else {
+                format!("{title}（{dev}）")
+            };
+            col = col.child(Element::radio(label.as_str(), pick, i));
+        }
+        col
+    });
+    let b = body()
+        .child(
+            Element::label("选择要加入的设备")
+                .font_size(12.5)
+                .fg_role(Role::Text),
+        )
+        .child(list)
+        .child(Element::label("配对码").font_size(12.5).fg_role(Role::Text))
+        .child(
+            Element::text_input(code, "对方设备上显示的 6 位数字")
+                .font_family("Consolas")
+                .width_match(),
+        )
+        .child(
+            Element::label_signal(err)
+                .font_size(12.5)
+                .fg_role(Role::Danger)
+                .width_match()
+                .max_lines(5)
+                .visible_when(move || !err.get().is_empty()),
+        );
+    let footer = Element::row()
+        .spacing(8)
+        .child(btn2("取消").on_click(move |_| u_c.close_pair_join()))
+        .child(
+            btn("加入")
+                .enabled_when(move || !busy.get() && !pairing.get().is_empty())
+                .on_click(move |_| u_j.request_join()),
+        );
+    Element::dialog_closable(
+        visible,
+        dialog_frame_w(460, "加入设备", b, footer),
+        move |_| u_x.close_pair_join(),
+    )
+}
+
+fn replace_dialog(ui: &SyncUi) -> Element {
+    let visible = ui.clip.replace_dialog;
+    let (u_ok, busy) = (ui.clone(), ui.busy);
+    let b = body().child(tone(REPLACE_WARN, Role::Warning));
+    let footer = Element::row()
+        .spacing(8)
+        .child(btn2("取消").on_click(move |_| visible.set(false)))
+        .child(
+            Element::button("换用并加入")
+                .small()
+                .danger()
+                .enabled_when(move || !busy.get())
+                .on_click(move |_| u_ok.confirm_replace()),
+        );
+    Element::dialog_closable(
+        visible,
+        dialog_frame_w(460, "换用对方的同步密钥", b, footer),
+        move |_| visible.set(false),
+    )
+}
+
+#[cfg(test)]
+#[path = "clip_tests.rs"]
+mod tests;

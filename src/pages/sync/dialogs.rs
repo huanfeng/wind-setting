@@ -25,6 +25,11 @@ pub(super) fn mount(ui: &SyncUi, state: &AppState) {
         base_dialog(ui),
     ];
     state.fields.dialogs.borrow_mut().extend(all);
+    state
+        .fields
+        .dialogs
+        .borrow_mut()
+        .extend(super::clip::clip_dialogs(ui));
 }
 
 fn dialog_frame(title: &str, body: Element, footer: Element) -> Element {
