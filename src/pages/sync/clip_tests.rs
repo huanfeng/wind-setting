@@ -949,3 +949,62 @@ fn every_sync_reply_repaints_the_whole_window() {
         assert_eq!(reply_damage(&ui, msg), DamageReq::Full, "{name}");
     }
 }
+
+// ───────────────────────────── 状态行的版面 ─────────────────────────────
+
+mod status_row_layout {
+    use super::*;
+    use crate::look::{DESC_STYLE, LookSignals, desc};
+    use windui::core::{NodeId, Tree};
+    use windui::geometry::Size;
+
+    fn lay(el: Element) -> (Tree, NodeId) {
+        let mut tree = Tree::new();
+        // 外包一层列：行取自然高度，不被撑满整个画布
+        let root = Element::col().width_match().child(el).build(&mut tree);
+        tree.root = Some(root);
+        tree.layout_root(Size::new(800, 600), &mut windui::text::NullTextEngine);
+        (tree, root)
+    }
+
+    /// 摆出来的文字叶子（排除说明模式的 4px 占位条）的矩形。
+    fn text_leaves(t: &Tree, id: NodeId, out: &mut Vec<windui::geometry::Rect>) {
+        let Some(n) = t.get(id) else { return };
+        if n.children.is_empty() {
+            if n.bounds.w > 1 && n.bounds.h > 4 {
+                out.push(t.abs_bounds(id));
+            }
+            return;
+        }
+        for c in n.children.clone() {
+            text_leaves(t, c, out);
+        }
+    }
+
+    /// 圈号与状态值同在一行：两种说明模式下，行里所有文字都落在同一条横带上（没有第二行），
+    /// 圈号以自身宽度摆了出来（不被收进说明图标、不是铺满整列的说明行）。
+    #[test]
+    fn circle_stays_on_the_single_status_line_in_both_desc_modes() {
+        let look = LookSignals::new(crate::look::DEFAULT);
+        crate::widgets::init_look(look);
+        // NullTextEngine 的宽度约定：字数 × 字号 × 0.6
+        let circle_w = (10.0f32 * CIRCLE_FONT * 0.6).ceil() as i32;
+        for mode in [desc::INLINE, desc::TOOLTIP] {
+            look.0[DESC_STYLE].set(mode);
+            let ui = SyncUi::new();
+            ui.apply_clip_form(&saved_on());
+            ui.apply_status(&status_in("free"));
+            assert_eq!(ui.clip.circle.get(), "互通圈 ab12cd");
+            let (t, r) = lay(status_row(&ui.clip));
+            let mut leaves = Vec::new();
+            text_leaves(&t, r, &mut leaves);
+            let top = leaves.iter().map(|b| b.y).max().unwrap();
+            let bottom = leaves.iter().map(|b| b.y + b.h).min().unwrap();
+            assert!(top < bottom, "模式 {mode}：状态行多出了一行 {leaves:?}");
+            assert!(
+                leaves.iter().any(|b| b.w == circle_w),
+                "模式 {mode}：圈号没有摆在行里 {leaves:?}"
+            );
+        }
+    }
+}

@@ -7,7 +7,7 @@
 //! - 配对码只出现在「添加设备」框里（发码端）与「加入设备」框的输入里；框关即清，不进日志、不进提示。
 //! - 互通圈三态（core `key_state`，设计 §3.1–3.2）：「添加设备」任何状态都给；「加入设备」在 A（自由）直接加入，
 //!   B（在圈里）先确认会离开当前互通圈，C（文件同步锁定）灰掉并在行说明里写原因与办法。
-//!   C 态或附近已有同圈设备时另加一行说明（不替换按钮）；状态行标题下显示圈号。
+//!   C 态或附近已有同圈设备时另加一行说明（不替换按钮）；状态行尾显示圈号（与状态值同一行）。
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -247,7 +247,7 @@ pub(crate) fn pair_note(state: KeyState, peers: usize) -> &'static str {
     }
 }
 
-/// 状态行标题下的圈号；没有密钥时为空。
+/// 状态行尾的圈号；没有密钥时为空。
 pub(crate) fn circle_label(circle: &str) -> String {
     if circle.is_empty() {
         String::new()
@@ -424,7 +424,7 @@ pub(super) struct ClipUi {
     pub note: Signal<String>,
     /// 互通圈状态（来自同步状态）。
     pub key_state: Signal<KeyState>,
-    /// 状态行标题下的「互通圈 ab12cd」（[`circle_label`]）。
+    /// 状态行尾的「互通圈 ab12cd」（[`circle_label`]）。
     pub circle: Signal<String>,
     /// 配对行的说明（[`pair_desc`]）。
     pub pair_desc: Signal<String>,
@@ -1135,18 +1135,7 @@ pub(super) fn clip_card(ui: &SyncUi, tab: Signal<usize>) -> Element {
                     )
                     .child(tab_watch),
             )),
-            CardItem::RowWhen(
-                // 圈号放在「状态」标题下的说明位，不给单行的状态值加第二行
-                setting_row_desc_signal(
-                    "状态",
-                    c.circle,
-                    Element::label_signal(c.status)
-                        .font_size(13.0)
-                        .fg_role(Role::TextMuted)
-                        .max_lines(1),
-                ),
-                vis(on),
-            ),
+            CardItem::RowWhen(status_row(&c), vis(on)),
             CardItem::RowWhen(
                 setting_row(
                     ROW_AUTO_WRITE,
@@ -1234,6 +1223,35 @@ pub(super) fn clip_card(ui: &SyncUi, tab: Signal<usize>) -> Element {
                 vis(move || enabled.get() && !note.get().is_empty()),
             ),
         ],
+    )
+}
+
+/// 圈号标签的字号。
+pub(super) const CIRCLE_FONT: f32 = 12.0;
+
+/// 「状态」行：状态值与圈号并排在行尾，整行仍是一行。不用说明位：行内说明模式下会在标题下多出一行，
+/// 图标提示模式下又会被收进 ⓘ 里看不见。
+pub(super) fn status_row(c: &ClipUi) -> Element {
+    let circle = c.circle;
+    setting_row(
+        "状态",
+        None,
+        Element::row()
+            .cross(Align::Center)
+            .spacing(12)
+            .child(
+                Element::label_signal(c.status)
+                    .font_size(13.0)
+                    .fg_role(Role::TextMuted)
+                    .max_lines(1),
+            )
+            .child(
+                Element::label_signal(circle)
+                    .font_size(CIRCLE_FONT)
+                    .fg_role(Role::TextSubtle)
+                    .max_lines(1)
+                    .visible_when(move || !circle.get().is_empty()),
+            ),
     )
 }
 
