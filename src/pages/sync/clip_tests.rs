@@ -108,6 +108,10 @@ fn intro_mentions_windows_firewall() {
 /// 加入时与对方同号：本机已自动换号，提示里说清新号。
 #[test]
 fn joined_text_reports_renamed_device() {
+    assert_eq!(
+        joined_text(&json!({ "ok": true, "already_shared": true })),
+        ALREADY_SHARED_TEXT
+    );
     assert!(joined_text(&json!({ "ok": true, "renamed": false })).starts_with("已加入"));
     let t = joined_text(&json!({ "ok": true, "renamed": true, "device": "pixel-37" }));
     assert!(t.contains("pixel-37"), "{t}");
@@ -277,21 +281,40 @@ fn join_with_an_existing_key_asks_before_replacing_it() {
     );
 }
 
-#[test]
-fn join_with_file_sync_on_is_rejected_with_the_right_advice() {
-    let f = Form {
+fn files_on() -> Form {
+    Form {
         enabled: true,
         wd_url: "https://a/dav".into(),
         wd_user: "u".into(),
         ..Form::default()
-    };
-    match join_plan(&f, true, Some("p"), "123456") {
-        JoinPlan::Reject(m) => {
-            assert!(m.contains("添加设备") && m.contains("另一台"), "{m}");
-            assert!(!m.contains("同步密钥或配置文本"), "不能再说让用密钥加入");
-        }
-        _ => panic!("文件同步开着不能用配对码换密钥"),
     }
+}
+
+/// 文件同步开着时密钥不会被换掉（后端判：同一把回「无需配对」、不同的拒绝），不弹「替换密钥」确认，直接发。
+#[test]
+fn join_with_file_sync_on_is_sent_without_replace_confirm() {
+    assert!(matches!(
+        join_plan(&files_on(), true, Some("p"), "123456"),
+        JoinPlan::Send
+    ));
+}
+
+/// 已有密钥且已加入文件同步：同一把密钥的设备自动互通，配对按钮换成说明；任一条件不满足都照常给按钮。
+#[test]
+fn shared_key_hides_pairing_buttons() {
+    assert!(key_shared_by_files(&files_on(), true, true));
+    assert!(!key_shared_by_files(&files_on(), false, true));
+    assert!(!key_shared_by_files(&files_on(), true, false));
+    assert!(!key_shared_by_files(&Form::default(), true, true));
+    assert!(SHARED_KEY_NOTE.contains("无需配对") && SHARED_KEY_NOTE.contains("同步剪贴板"));
+
+    let ui = SyncUi::new();
+    ui.clip.enabled.set(true);
+    *ui.saved.borrow_mut() = files_on();
+    ui.apply_status(&json!({ "installed": true, "joined": true, "has_key": true }));
+    assert!(ui.clip.shared.get(), "共用密钥：显示说明");
+    ui.apply_status(&json!({ "installed": true, "joined": false, "has_key": true }));
+    assert!(!ui.clip.shared.get(), "没加入同步库：照常给配对按钮");
 }
 
 #[test]
@@ -320,9 +343,13 @@ fn join_errors_map_to_actionable_text() {
     assert!(t.contains("重新打开"), "{t}");
     let (k, _) = join_error("没找到该设备，请确认对方已打开配对窗口");
     assert_eq!(k, JoinFail::NotFound);
-    let (k, t) = join_error("本机已开启文件同步，请用同步密钥或配置文本加入");
+    // 文件同步开着、对方是另一把密钥：说清楚可在对方导入本机配置文本，重置不是唯一办法
+    let (k, t) = join_error("这台设备的文件同步正在使用另一把同步密钥，不能被配对码换掉。");
     assert_eq!(k, JoinFail::FilesOn);
-    assert!(t.contains("添加设备") && !t.contains("配置文本"), "{t}");
+    assert!(
+        t.contains("导入配置文本") && t.contains("或在本机重置同步"),
+        "{t}"
+    );
     let (k, t) = join_error("配对失败: 配对消息格式错误");
     assert_eq!(k, JoinFail::Other);
     assert!(t.contains("格式错误"));

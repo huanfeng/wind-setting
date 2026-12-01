@@ -5,7 +5,8 @@
 //! - 附近设备与配对窗口状态都来自 `clip_peers`：开着时由一条后台线程轮询（平时 8 秒，配对框开着 1 秒），
 //!   结果经 [`SyncMsg::ClipPeers`] 回 UI 线程。
 //! - 配对码只出现在「添加设备」框里（发码端）与「加入设备」框的输入里；框关即清，不进日志、不进提示。
-//! - 加入端：已有同步密钥时先确认（配对会换掉它）；文件同步开着时直接拒绝，指路「在本机添加设备」。
+//! - 加入端：已有同步密钥时先确认（配对会换掉它）；文件同步开着时不换密钥：同一把回「无需配对」，不同的拒绝。
+//!   本机已有密钥且已加入文件同步时卡里不给配对按钮，改为说明（同一把密钥的设备自动互通）。
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -66,7 +67,12 @@ const EXHAUSTED_TEXT: &str =
 const CLOSED_TEXT: &str =
     "对方的配对窗口已关闭（超时、已作废或被取消）。请在原设备上重新打开「添加设备」。";
 
-const FILES_ON_ADVICE: &str = "本机已开启文件同步，正在使用的同步密钥不能被配对码换掉。请改为在本机点「添加设备」，再到另一台设备上选择本机并输入配对码；或先重置同步后再加入。";
+const FILES_ON_ADVICE: &str = "这台设备的文件同步正在使用另一把同步密钥，不能被配对码换掉。要让两台设备互通，请在「添加设备」的这台设备上改用本机的密钥（导入配置文本），或在本机重置同步后再加入。";
+/// 已通过文件同步共用同一把密钥：不必配对。
+pub(crate) const SHARED_KEY_NOTE: &str =
+    "已通过文件同步共用同一把密钥，同一局域网内的设备开启「同步剪贴板」后会自动互通，无需配对。";
+/// 加入时发现两台本就是同一把密钥。
+pub(crate) const ALREADY_SHARED_TEXT: &str = "两台设备已经使用同一把同步密钥，无需配对";
 
 // ───────────────────────────── 纯逻辑 ─────────────────────────────
 
@@ -183,6 +189,9 @@ pub(crate) fn advanced_plan(saved: &Form, draft_mb: f64) -> Option<(ClipForm, Ve
 
 /// 加入成功的提示；与对方同号时本机已自动换号，说清新号。
 pub(crate) fn joined_text(v: &Value) -> String {
+    if v.get("already_shared").and_then(Value::as_bool) == Some(true) {
+        return ALREADY_SHARED_TEXT.to_string();
+    }
     let base = "已加入对方的同步圈，本机现在与它同步剪贴板";
     match v.get("device").and_then(Value::as_str) {
         Some(dev) if v.get("renamed").and_then(Value::as_bool) == Some(true) => {
@@ -190,6 +199,11 @@ pub(crate) fn joined_text(v: &Value) -> String {
         }
         _ => base.to_string(),
     }
+}
+
+/// 本机已有密钥且文件同步已加入：同一把密钥的设备自动互通，卡里不给配对按钮，改为说明。
+pub(crate) fn key_shared_by_files(saved: &Form, has_key: bool, joined: bool) -> bool {
+    has_key && joined && saved.enabled && !saved.backend_blank()
 }
 
 /// 设备显示名：名册里有就用名册的名字，没有（没开文件同步时没有名册）用设备号。
@@ -265,8 +279,9 @@ pub(crate) fn join_plan(saved: &Form, has_key: bool, peer: Option<&str>, code: &
     if !code_ok(code) {
         return JoinPlan::Reject("请输入对方设备上显示的 6 位数字".to_string());
     }
+    // 文件同步开着时密钥不会被换掉（同一把回「无需配对」，不同的拒绝），不必先确认
     if saved.enabled && !saved.backend_blank() {
-        return JoinPlan::Reject(FILES_ON_ADVICE.to_string());
+        return JoinPlan::Send;
     }
     if has_key {
         JoinPlan::Confirm
@@ -307,7 +322,7 @@ pub(crate) fn join_error(e: &str) -> (JoinFail, String) {
             JoinFail::NotFound,
             "没找到该设备，请确认对方正开着「添加设备」窗口，且两台设备在同一局域网。".into(),
         )
-    } else if e.contains("本机已开启文件同步") {
+    } else if e.contains("另一把同步密钥") || e.contains("本机已开启文件同步") {
         (JoinFail::FilesOn, FILES_ON_ADVICE.into())
     } else if e.contains("同步进程未运行") {
         (
@@ -356,6 +371,8 @@ pub(super) struct ClipUi {
     pub status: Signal<String>,
     /// 卡底的补充说明；空则不显示。
     pub note: Signal<String>,
+    /// 已通过文件同步共用同一把密钥（[`key_shared_by_files`]）：不显示配对按钮。
+    pub shared: Signal<bool>,
     pub adv_dialog: Signal<bool>,
     /// 高级选项框里的单张图片上限（MB）草稿；保存时才写。
     pub adv_image_mb: Signal<f64>,
@@ -395,6 +412,7 @@ impl ClipUi {
             notify: signal(0),
             status: signal(status_line(false, 0, "")),
             note: signal(String::new()),
+            shared: signal(false),
             adv_dialog: signal(false),
             adv_image_mb: signal(CLIP_IMAGE_DEFAULT_MB as f64),
             peers: signal(Vec::new()),
@@ -476,7 +494,17 @@ impl SyncUi {
         }
     }
 
+    /// 配对按钮还是「无需配对」说明：随同步状态与已保存设置更新。
+    pub(super) fn update_clip_shared(&self) {
+        let st = self.last_status.borrow();
+        let shared = key_shared_by_files(&self.saved.borrow(), st.has_key, st.joined);
+        if self.clip.shared.get() != shared {
+            self.clip.shared.set(shared);
+        }
+    }
+
     fn update_clip_status(&self) {
+        self.update_clip_shared();
         let enabled = self.clip.enabled.get();
         let (peers, conflict) = {
             let raw = self.clip.raw.borrow();
@@ -1003,7 +1031,7 @@ pub(super) fn clip_card(ui: &SyncUi, tab: Signal<usize>) -> Element {
         move || notify.version(),
         move || u_notify.set_clip_notify(notify.get()),
     );
-    let note = c.note;
+    let (note, shared) = (c.note, c.shared);
     let peers = c.peers;
     let list = Element::switcher(peers, move |ps: Vec<(String, String)>| {
         let mut col = Element::col().width_match();
@@ -1099,6 +1127,15 @@ pub(super) fn clip_card(ui: &SyncUi, tab: Signal<usize>) -> Element {
             ),
             CardItem::BareWhen(list, vis(move || enabled.get() && !peers.get().is_empty())),
             CardItem::RowWhen(
+                Element::label(SHARED_KEY_NOTE)
+                    .font_size(12.5)
+                    .fg_role(Role::TextMuted)
+                    .width_match()
+                    .max_lines(3)
+                    .padding_xy(0, 10),
+                vis(move || enabled.get() && shared.get()),
+            ),
+            CardItem::RowWhen(
                 setting_row(
                     ROW_PAIR,
                     Some(PAIR_DESC),
@@ -1116,7 +1153,7 @@ pub(super) fn clip_card(ui: &SyncUi, tab: Signal<usize>) -> Element {
                                 .on_click(move |_| u_join.open_pair_join()),
                         ),
                 ),
-                vis(on),
+                vis(move || enabled.get() && !shared.get()),
             ),
             CardItem::RowWhen(
                 Element::label_signal(note)
