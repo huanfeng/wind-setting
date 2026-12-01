@@ -43,6 +43,8 @@ pub(crate) struct StatusView {
     pub conflicts: u64,
     /// 冲突副本路径（相对用户目录，新到旧，core 最多给 50 条）；旧版 core 没有这个字段。
     pub conflict_paths: Vec<String>,
+    /// 本机相对上次同步有变化的文件数（定时 / 手动模式下才有，实时恒为 0）；旧版 core 没有这个字段。
+    pub local_changes: u64,
     pub has_secret: bool,
     /// 官方同步的账号与用量；还没取到（重启后首轮之前）或不是官方同步时为空。
     pub official: Option<OfficialView>,
@@ -523,6 +525,7 @@ impl StatusView {
                 .map(String::from),
             pending: n("pending"),
             conflicts: n("conflicts"),
+            local_changes: n("local_changes"),
             conflict_paths: v
                 .get("conflict_paths")
                 .and_then(Value::as_array)
@@ -575,11 +578,19 @@ impl StatusView {
         }
     }
 
+    /// 状态行的说明：上传队列里的待传项，加上本机还没同步出去的改动。
     pub fn pending_text(&self) -> String {
-        if self.pending == 0 {
+        let mut parts = Vec::new();
+        if self.pending > 0 {
+            parts.push(format!("{} 项改动待上传", self.pending));
+        }
+        if self.local_changes > 0 {
+            parts.push(format!("本机有 {} 项改动还没同步", self.local_changes));
+        }
+        if parts.is_empty() {
             "没有待上传的改动".to_string()
         } else {
-            format!("{} 项改动待上传", self.pending)
+            parts.join("；")
         }
     }
 
@@ -591,7 +602,7 @@ impl StatusView {
         }
         let n = self.conflicts.max(self.conflict_paths.len() as u64);
         let mut out = format!(
-            "有 {n} 个冲突副本：两台设备改了同一个文件，另一份已另存为文件名含 .conflict- 的副本，请比对后手动保留需要的一份并删除另一份"
+            "有 {n} 个冲突副本：两台设备改了同一个文件，另一份已另存为文件名含 .conflict- 的副本，点「查看…」逐个选择保留哪一份"
         );
         for p in self.conflict_paths.iter().take(CONFLICT_SHOWN) {
             out.push_str("\n  ");
@@ -733,6 +744,53 @@ pub(crate) fn save_steps(settings: Value, cmds: Vec<(&'static str, Value)>) -> V
             .map(|(op, args)| ("sync.command", json!({ "op": op, "args": args }))),
     );
     steps
+}
+
+/// 设备卡在名册到达前后的占位说明：空卡片只剩标题下那条通栏线，贴着卡片底边划过圆角。
+pub(crate) const DEVICES_LOADING: &str = "正在读取设备列表…";
+pub(crate) const DEVICES_EMPTY: &str = "还没有读到任何设备";
+
+/// 冲突对话框顶部的说明。
+pub(crate) const CONFLICT_HELP: &str = "两台设备改了同一个文件：当前文件是同步进程选定的一份，另一份存成了下面的副本。「保留当前版本」删掉副本；「采用此副本」用副本内容覆盖当前文件，再删掉副本。想先比对，可以打开用户目录自己看。";
+pub(crate) const CONFLICT_USE_COPY_WARN: &str = "会用这份副本的内容覆盖当前文件，当前文件原有内容不会保留。覆盖后的内容作为本机改动，下次同步时传给其他设备。";
+
+/// 刚完成一轮同步时，名册该不该重读：
+/// - 名册还没读到（0 台）：重读；
+/// - 这是打开设置页以来的**第一次**成功同步、而名册里只有本机：重读——别的设备往往正是这一轮才出现，
+///   不重读用户会以为没有别的设备。
+///
+/// 之后的每一轮不再自动读：只有一台设备的用户每轮同步（实时模式下每次文件变化）都读一遍名册，是白费请求；
+/// 想看最新名册点「刷新」。
+pub(crate) fn should_refresh_devices(
+    seen_last_ok: Option<i64>,
+    last_ok: Option<i64>,
+    device_count: usize,
+) -> bool {
+    last_ok.is_some()
+        && last_ok != seen_last_ok
+        && (device_count == 0 || (seen_last_ok.is_none() && device_count <= 1))
+}
+
+/// 手动模式下多久没同步就提醒（秒）。
+pub(crate) const STALE_GAP_SECS: i64 = 7 * 86_400;
+
+/// 手动模式下很久没同步的提醒，附在状态行说明后面；其余模式会自己同步，不提醒。
+/// 从没成功过（可能刚配好）也不催。
+pub(crate) fn stale_gap_text(mode: SyncMode, last_ok: Option<i64>, now: i64) -> String {
+    match (mode, last_ok) {
+        (SyncMode::Manual, Some(t)) if now - t > STALE_GAP_SECS => {
+            format!("已 {} 天没有同步，建议点「立即同步」", (now - t) / 86_400)
+        }
+        _ => String::new(),
+    }
+}
+
+/// 处理一份冲突副本：保留当前文件（删副本）或用副本覆盖当前文件。
+pub(crate) fn resolve_conflict_cmd(path: &str, use_copy: bool) -> (&'static str, Value) {
+    (
+        "resolve_conflict",
+        json!({ "path": path, "action": if use_copy { "use_copy" } else { "keep_current" } }),
+    )
 }
 
 /// 「立即同步」走 core 的 `sync.now`：结果由 core 弹提示并经状态事件回到界面。
@@ -1219,11 +1277,12 @@ pub(crate) const CLEAR_WHAT: &str =
 pub(crate) const CLEAR_KEEP: &str =
     "本机词库与学习数据、远端存储里的数据都不会动；之后可重新配置或从配置文本导入。";
 
-/// 同步间隔改了才要保存：返回带新间隔的设置，其余原样。
-pub(crate) fn interval_change(saved: &Form, v: f64) -> Option<Form> {
+/// 同步间隔或同步方式改了才要保存：返回带新值的设置，其余原样。
+pub(crate) fn interval_change(saved: &Form, v: f64, mode: SyncMode) -> Option<Form> {
     let n = clamp_interval(v);
-    (n != saved.interval_min).then(|| Form {
+    (n != saved.interval_min || mode != saved.mode).then(|| Form {
         interval_min: n,
+        mode,
         ..saved.clone()
     })
 }
@@ -1255,8 +1314,8 @@ pub(crate) enum IntervalStep {
     Send(Form),
 }
 
-pub(crate) fn interval_step(saved: &Form, v: f64, busy: bool) -> IntervalStep {
-    match interval_change(saved, v) {
+pub(crate) fn interval_step(saved: &Form, v: f64, mode: SyncMode, busy: bool) -> IntervalStep {
+    match interval_change(saved, v, mode) {
         None => IntervalStep::Nothing,
         Some(_) if busy => IntervalStep::Defer,
         Some(f) => IntervalStep::Send(f),
@@ -1353,10 +1412,54 @@ pub(crate) struct Form {
     /// 不校验存储服务的 HTTPS 证书（自签名证书的自建服务）。不算换位置，不要求重填密码。
     pub skip_cert_verify: bool,
     pub interval_min: u32,
+    pub mode: SyncMode,
     /// 本机在「我的设备」里显示的名称；空 = 用计算机名。设备本地，不随同步传播。
     pub device_name: String,
     /// 各类内容是否参与同步（本机设置，不随同步传播）。
     pub content: Content,
+}
+
+/// 同步方式（`sync.getSettings` 的 `mode`）：什么时候自动跑一轮。三档都响应「立即同步」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum SyncMode {
+    /// 按间隔定时（含启动后、改设置后），不因文件变化触发。core 缺省。
+    #[default]
+    Periodic,
+    /// 在定时之外，本机文件一变就同步。
+    Realtime,
+    /// 只在点「立即同步」时同步。
+    Manual,
+}
+
+impl SyncMode {
+    /// 分段控件的顺序。
+    pub const ALL: [SyncMode; 3] = [SyncMode::Periodic, SyncMode::Realtime, SyncMode::Manual];
+    pub const LABELS: [&'static str; 3] = ["定时", "实时", "手动"];
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|m| *m == self).unwrap_or(0)
+    }
+
+    pub fn from_index(i: usize) -> SyncMode {
+        Self::ALL.get(i).copied().unwrap_or_default()
+    }
+
+    /// core 的取值名；不认识的按缺省（定时），与 core 的兜底一致。
+    pub fn from_name(s: &str) -> SyncMode {
+        match s {
+            "realtime" => SyncMode::Realtime,
+            "manual" => SyncMode::Manual,
+            _ => SyncMode::Periodic,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SyncMode::Periodic => "periodic",
+            SyncMode::Realtime => "realtime",
+            SyncMode::Manual => "manual",
+        }
+    }
 }
 
 /// 同步内容开关，缺省全开。
@@ -1420,6 +1523,7 @@ impl Default for Form {
             official_account: String::new(),
             skip_cert_verify: false,
             interval_min: 15,
+            mode: SyncMode::default(),
             device_name: String::new(),
             content: Content::default(),
         }
@@ -1439,6 +1543,10 @@ impl Form {
                 .get("interval_min")
                 .and_then(Value::as_u64)
                 .map_or(15, |n| n.min(u32::MAX as u64) as u32),
+            mode: s
+                .get("mode")
+                .and_then(Value::as_str)
+                .map_or_else(SyncMode::default, SyncMode::from_name),
             ..Form::default()
         };
         let str_of = |o: &Value, k: &str| {
@@ -1505,6 +1613,10 @@ impl Form {
         });
         if self.skip_cert_verify {
             out["skip_cert_verify"] = json!(true);
+        }
+        // 定时是缺省，不写；core 反序列化缺省即定时。
+        if self.mode != SyncMode::default() {
+            out["mode"] = json!(self.mode.name());
         }
         // 全开是缺省，不写；core 反序列化缺省即全开。
         if self.content != Content::default() {
@@ -1848,8 +1960,10 @@ pub(crate) const REMOVE_DEVICE_WARN: &str = "移除后该设备的同步记录�
 
 /// 同步间隔上限（分钟），与 core 的 `wind_sync_ipc::MAX_INTERVAL_MIN` 一致。
 pub(crate) const MAX_INTERVAL_MIN: u32 = 24 * 60;
-pub(crate) const INTERVAL_DESC: &str =
-    "1 到 1440 分钟（24 小时）；本机有改动时会很快同步；学习数据最多每 30 分钟同步一次";
+pub(crate) const INTERVAL_DESC: &str = "1 到 1440 分钟（24 小时）；学习数据最多每 30 分钟同步一次";
+
+/// 「同步方式」行的说明。
+pub(crate) const MODE_DESC: &str = "定时：按下面的间隔自动同步；实时：本机文件一变就同步（更耗流量）；手动：只在点「立即同步」时同步";
 
 /// 把输入框里的间隔数收成合法整数（1 分钟到 24 小时）。
 pub(crate) fn clamp_interval(v: f64) -> u32 {
@@ -1954,6 +2068,7 @@ pub(crate) fn outcome(op: &str, r: &Result<Value, String>) -> Outcome {
         "refresh_usage" => "统计空间占用",
         "export_link" => "导出配置文本",
         "clear_config" => "清除同步配置",
+        "resolve_conflict" => "处理冲突副本",
         other => other,
     };
     match r {
@@ -1997,6 +2112,7 @@ pub(crate) fn outcome(op: &str, r: &Result<Value, String>) -> Outcome {
                 "remove_device" => "已移除该设备".to_string(),
                 "purge_devices" => "已清除".to_string(),
                 "clear_config" => "已清除同步配置".to_string(),
+                "resolve_conflict" => "已处理这份冲突副本".to_string(),
                 "confirm_mass_delete" => "已确认，将把这些删除同步到所有设备".to_string(),
                 _ => format!("{label}成功"),
             };

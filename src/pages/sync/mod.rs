@@ -173,6 +173,8 @@ pub struct SyncUi {
     s3_path_style: Signal<bool>,
     skip_cert_verify: Signal<bool>,
     interval: Signal<f64>,
+    /// 同步方式的分段索引（[`SyncMode::ALL`] 的顺序）。
+    mode: Signal<usize>,
     device_name: Signal<String>,
     /// 「同步内容」卡的三个开关。
     content_learned: Signal<bool>,
@@ -249,6 +251,12 @@ pub struct SyncUi {
     remove_name: Signal<String>,
     remove_guard: RemoveGuard,
     devices_loaded: Rc<Cell<bool>>,
+    /// 名册读取在途：设备卡标题栏的「刷新」据此置灰，免得连点。
+    devices_loading: Signal<bool>,
+    /// 设备卡里没有设备可列时的占位文字；空 = 不显示。
+    devices_hint: Signal<String>,
+    /// 上一次见到的「上次成功同步」时间，用来判断刚完成了一轮同步。
+    last_ok_seen: Rc<Cell<Option<i64>>>,
     /// 已移除设备但远端仍留着学习数据的设备号。
     removed_with_data: Signal<Vec<String>>,
     /// 设备卡末行的值；空 = 不显示该行。
@@ -282,6 +290,11 @@ pub struct SyncUi {
     usage_dialog: Signal<bool>,
 
     conflicts_dialog: Signal<bool>,
+    /// 冲突副本路径（状态里给的，新到旧），冲突对话框逐条列出。
+    conflict_paths: Signal<Vec<String>>,
+    /// 「采用此副本」等用户确认的那一条路径；空 = 没有在确认的。
+    conflict_confirm: Signal<String>,
+    conflict_confirm_dialog: Signal<bool>,
 
     /// 配置向导（见 [`wizard`]）。
     wizard: Signal<bool>,
@@ -424,6 +437,7 @@ impl SyncUi {
             s3_path_style: signal(false),
             skip_cert_verify: signal(false),
             interval: signal(f.interval_min as f64),
+            mode: signal(f.mode.index()),
             device_name: s(),
             content_learned: signal(true),
             content_completion: signal(true),
@@ -470,6 +484,9 @@ impl SyncUi {
             remove_name: s(),
             remove_guard: RemoveGuard::default(),
             devices_loaded: Rc::new(Cell::new(false)),
+            devices_loading: signal(false),
+            devices_hint: signal(DEVICES_LOADING.to_string()),
+            last_ok_seen: Rc::new(Cell::new(None)),
             removed_with_data: signal(Vec::new()),
             purge_text: s(),
             purge_dialog: signal(false),
@@ -489,6 +506,9 @@ impl SyncUi {
             usage_rows: signal(Vec::new()),
             usage_dialog: signal(false),
             conflicts_dialog: signal(false),
+            conflict_paths: signal(Vec::new()),
+            conflict_confirm: s(),
+            conflict_confirm_dialog: signal(false),
             wizard: signal(false),
             wiz_step: signal(WizStep::Storage),
             wiz_test_ok: signal(false),
@@ -641,12 +661,20 @@ impl SyncUi {
         let Some(tx) = self.tx.borrow().clone() else {
             return;
         };
+        self.devices_loading.set(true);
         std::thread::spawn(move || {
             let _ = tx.send(SyncMsg::Devices(rpc::call_core(
                 "sync.command",
                 &json!({ "op": "list_devices", "args": {} }),
             )));
         });
+    }
+
+    /// 设备卡标题栏的「刷新」。
+    fn refresh_devices_clicked(&self) {
+        if !self.devices_loading.get() {
+            self.refresh_devices();
+        }
     }
 
     /// 点行内「移除」：记下目标并弹确认框，此时不发命令。
@@ -710,8 +738,8 @@ impl SyncUi {
         let kind = s.error_kind();
         self.phase.set(status_value(&s));
         self.last_ok.set(s.last_ok_text());
-        self.pending.set(s.pending_text());
         self.conflicts.set(s.conflict_text());
+        self.conflict_paths.set(s.conflict_paths.clone());
         self.conflict_summary.set(s.conflict_summary());
         let text = s.error_text();
         let pick = |k: ErrorKind, t: String| if kind == k { t } else { String::new() };
@@ -722,6 +750,15 @@ impl SyncUi {
         ));
         self.mass_text.set(pick(ErrorKind::MassDelete, text));
         *self.last_status.borrow_mut() = s.clone();
+        self.update_pending_line();
+        // 一轮同步刚成功而名册里还看不到别的设备：重读一次（别的设备常是这一轮才出现的）
+        let seen = self.last_ok_seen.replace(s.last_ok);
+        // （第一次拿到状态时名册由上面的首次加载去读，这里不重复发）
+        if self.status_received.get()
+            && should_refresh_devices(seen, s.last_ok, self.devices.get().len())
+        {
+            self.refresh_devices();
+        }
         self.status_received.set(true);
         self.update_storage_rows();
         self.update_residue();
@@ -854,6 +891,8 @@ impl SyncUi {
             self.reset_storage_form();
         }
         self.interval.set(f.interval_min as f64);
+        self.mode.set(f.mode.index());
+        self.update_pending_line();
         self.device_name.set(f.device_name.clone());
         self.update_name_line();
         self.content_learned.set(f.content.learned);
@@ -952,13 +991,21 @@ impl SyncUi {
             SyncMsg::Status(Ok(v)) => self.apply_status(&v),
             SyncMsg::Wizard { op, result } => self.on_wizard(op, result),
             SyncMsg::Devices(Ok(v)) => {
+                self.devices_loading.set(false);
                 self.devices_err.set(String::new());
                 self.devices.set(parse_devices(&v));
+                self.devices_hint.set(if self.devices.get().is_empty() {
+                    DEVICES_EMPTY.to_string()
+                } else {
+                    String::new()
+                });
                 self.update_group_line();
                 self.update_usage_rows();
                 self.schedule_link_recheck();
             }
             SyncMsg::Devices(Err(e)) => {
+                self.devices_loading.set(false);
+                self.devices_hint.set(String::new());
                 let (t, _) = failure_text("读取设备列表", &e);
                 self.devices_err.set(t);
                 self.schedule_link_recheck();
@@ -1089,14 +1136,51 @@ impl SyncUi {
         });
     }
 
+    /// 状态行的说明：待上传、本机未同步的改动，手动模式下再加久未同步的提醒。
+    fn update_pending_line(&self) {
+        let st = self.last_status.borrow();
+        let mut text = st.pending_text();
+        let hint = stale_gap_text(
+            self.saved.borrow().mode,
+            st.last_ok,
+            chrono::Local::now().timestamp(),
+        );
+        if !hint.is_empty() {
+            text.push_str("；");
+            text.push_str(&hint);
+        }
+        self.pending.set(text);
+    }
+
+    /// 冲突对话框里点某一条：保留当前版本直接做；采用副本会覆盖当前文件，先确认。
+    fn resolve_conflict(&self, path: &str, use_copy: bool) {
+        if use_copy {
+            self.conflict_confirm.set(path.to_string());
+            self.conflict_confirm_dialog.set(true);
+        } else {
+            self.run("resolve_conflict", vec![resolve_conflict_cmd(path, false)]);
+        }
+    }
+
+    /// 确认框里点「采用副本」。
+    fn confirm_use_copy(&self) {
+        let path = self.conflict_confirm.get();
+        self.conflict_confirm.set(String::new());
+        self.conflict_confirm_dialog.set(false);
+        if !path.is_empty() {
+            self.run("resolve_conflict", vec![resolve_conflict_cmd(&path, true)]);
+        }
+    }
+
     fn sync_now(&self) {
         self.run_steps("sync_now", sync_now_steps());
     }
 
-    /// 同步间隔改了即存（成功不提示）；有写入在途就等它结束再发最新值。
+    /// 同步间隔或同步方式改了即存（成功不提示）；有写入在途就等它结束再发最新值。
     fn save_interval(&self) {
         let blocked = self.busy.get() || self.login_waiting();
-        let step = interval_step(&self.saved.borrow(), self.interval.get(), blocked);
+        let mode = SyncMode::from_index(self.mode.get());
+        let step = interval_step(&self.saved.borrow(), self.interval.get(), mode, blocked);
         self.interval_pending.set(step == IntervalStep::Defer);
         if let IntervalStep::Send(f) = step {
             let steps = vec![("sync.setSettings", json!({ "settings": f.to_settings() }))];

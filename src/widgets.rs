@@ -1401,6 +1401,15 @@ pub fn section_items(title: &str, items: Vec<CardItem>) -> Element {
     section_impl(title, None, None, items, None, None, None, None)
 }
 
+/// [`section_items`] + 标题行**最右**的操作区（如设备卡的「刷新」）。
+pub fn section_items_with_action(
+    title: &str,
+    action: &dyn Fn() -> Element,
+    items: Vec<CardItem>,
+) -> Element {
+    section_impl(title, Some(action), None, items, None, None, None, None)
+}
+
 /// [`section`] + 尾部挂件（toast 槽之类平时不占位的元素）。理由见
 /// [`card_with_attachment`]——挂件混进 `rows` 会让最后一条设置行下面多一条分隔线。
 pub fn section_with_attachment(title: &str, rows: Vec<Element>, attachment: Element) -> Element {

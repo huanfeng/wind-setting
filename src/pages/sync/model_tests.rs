@@ -718,10 +718,38 @@ fn clear_config_outcome_texts() {
 #[test]
 fn interval_saves_only_when_changed() {
     let saved = webdav_form();
-    assert_eq!(interval_change(&saved, 15.0), None);
-    let f = interval_change(&saved, 30.4).unwrap();
+    assert_eq!(interval_change(&saved, 15.0, SyncMode::Periodic), None);
+    let f = interval_change(&saved, 30.4, SyncMode::Periodic).unwrap();
     assert_eq!(f.interval_min, 30);
     assert_eq!(f.wd_url, saved.wd_url, "其余设置原样");
+}
+
+#[test]
+fn sync_mode_saves_when_changed_and_round_trips() {
+    let saved = webdav_form();
+    assert_eq!(saved.mode, SyncMode::Periodic, "缺省定时");
+    let f = interval_change(&saved, 15.0, SyncMode::Manual).unwrap();
+    assert_eq!((f.mode, f.interval_min), (SyncMode::Manual, 15));
+    // 缺省不写出，其余两档写出；读回一致，不认识的值按定时
+    assert!(saved.to_settings().get("mode").is_none());
+    for m in [SyncMode::Realtime, SyncMode::Manual] {
+        let out = Form {
+            mode: m,
+            ..saved.clone()
+        }
+        .to_settings();
+        assert_eq!(out["mode"], m.name());
+        assert_eq!(Form::from_settings(&json!({ "settings": out })).mode, m);
+    }
+    assert_eq!(
+        Form::from_settings(&json!({ "mode": "turbo" })).mode,
+        SyncMode::Periodic
+    );
+    // 分段控件的索引互逆，越界落回缺省
+    for m in SyncMode::ALL {
+        assert_eq!(SyncMode::from_index(m.index()), m);
+    }
+    assert_eq!(SyncMode::from_index(9), SyncMode::Periodic);
 }
 
 #[test]
@@ -784,10 +812,11 @@ fn status_value_does_not_claim_up_to_date_when_blocked() {
 #[test]
 fn interval_waits_while_another_write_is_in_flight() {
     let saved = Form::default();
-    assert_eq!(interval_step(&saved, 15.0, false), IntervalStep::Nothing);
-    assert_eq!(interval_step(&saved, 15.0, true), IntervalStep::Nothing);
-    assert_eq!(interval_step(&saved, 30.0, true), IntervalStep::Defer);
-    match interval_step(&saved, 30.0, false) {
+    let p = SyncMode::Periodic;
+    assert_eq!(interval_step(&saved, 15.0, p, false), IntervalStep::Nothing);
+    assert_eq!(interval_step(&saved, 15.0, p, true), IntervalStep::Nothing);
+    assert_eq!(interval_step(&saved, 30.0, p, true), IntervalStep::Defer);
+    match interval_step(&saved, 30.0, p, false) {
         IntervalStep::Send(f) => assert_eq!(f.interval_min, 30),
         other => panic!("应发送：{other:?}"),
     }
@@ -1861,4 +1890,74 @@ fn mask_keeps_the_shape_but_hides_names() {
     );
     assert_eq!(mask_url("s3.example.com"), "s3.example.com");
     assert!(!mask_url("https://u:pw@host.example.com/x?token=1").contains("pw"));
+}
+
+#[test]
+fn status_text_combines_upload_queue_and_local_changes() {
+    let st = |v: Value| StatusView::parse(&v);
+    assert_eq!(st(json!({})).pending_text(), "没有待上传的改动");
+    assert_eq!(st(json!({ "pending": 2 })).pending_text(), "2 项改动待上传");
+    assert_eq!(
+        st(json!({ "local_changes": 3 })).pending_text(),
+        "本机有 3 项改动还没同步"
+    );
+    assert_eq!(
+        st(json!({ "pending": 2, "local_changes": 3 })).pending_text(),
+        "2 项改动待上传；本机有 3 项改动还没同步"
+    );
+}
+
+#[test]
+fn stale_gap_hint_only_in_manual_mode_after_a_week() {
+    const DAY: i64 = 86_400;
+    let now = 100 * DAY;
+    // 手动：超过 7 天才提示，带天数
+    assert_eq!(
+        stale_gap_text(SyncMode::Manual, Some(now - 3 * DAY), now),
+        ""
+    );
+    assert_eq!(
+        stale_gap_text(SyncMode::Manual, Some(now - 9 * DAY), now),
+        "已 9 天没有同步，建议点「立即同步」"
+    );
+    // 从没成功过：不催（可能刚配好）
+    assert_eq!(stale_gap_text(SyncMode::Manual, None, now), "");
+    // 定时与实时会自己同步，不提醒
+    for m in [SyncMode::Periodic, SyncMode::Realtime] {
+        assert_eq!(stale_gap_text(m, Some(now - 30 * DAY), now), "");
+    }
+}
+
+#[test]
+fn resolve_conflict_commands_name_the_action() {
+    let keep = resolve_conflict_cmd("themes/a.conflict-d-2026-11-24.toml", false);
+    assert_eq!(keep.0, "resolve_conflict");
+    assert_eq!(keep.1["action"], "keep_current");
+    assert_eq!(keep.1["path"], "themes/a.conflict-d-2026-11-24.toml");
+    assert_eq!(resolve_conflict_cmd("p", true).1["action"], "use_copy");
+    let ok = outcome(
+        "resolve_conflict",
+        &Ok(json!({ "ok": true, "conflicts": 0 })),
+    );
+    assert!(ok.ok && ok.toast == "已处理这份冲突副本", "{ok:?}");
+    let err = outcome("resolve_conflict", &Err("这份冲突副本已经不在了".into()));
+    assert!(!err.ok && err.toast.contains("处理冲突副本"), "{err:?}");
+}
+
+#[test]
+fn device_list_refreshes_after_the_first_sync_when_it_looks_incomplete() {
+    // 打开页面以来第一次成功同步、名册里只有本机或还没读到：重读
+    assert!(should_refresh_devices(None, Some(100), 0));
+    assert!(should_refresh_devices(None, Some(100), 1));
+    // 名册还是空的，之后任何一轮成功都重读
+    assert!(should_refresh_devices(Some(50), Some(100), 0));
+    // 单设备用户之后的每一轮同步不再自动读（白费请求），要看就点「刷新」
+    assert!(!should_refresh_devices(Some(50), Some(100), 1));
+    // 已经有多台设备：不动
+    assert!(!should_refresh_devices(None, Some(100), 2));
+    assert!(!should_refresh_devices(Some(50), Some(100), 3));
+    // 没有新的同步完成：不动
+    assert!(!should_refresh_devices(Some(100), Some(100), 0));
+    assert!(!should_refresh_devices(Some(100), None, 0));
+    assert!(!should_refresh_devices(None, None, 0));
 }
