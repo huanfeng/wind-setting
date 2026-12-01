@@ -1964,6 +1964,11 @@
       "type": "bool"
     },
     {
+      "default": false,
+      "key": "ui.candidate.grid_page_skip_numbered",
+      "type": "bool"
+    },
+    {
       "default": [
         "all",
         "single",

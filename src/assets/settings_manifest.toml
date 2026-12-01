@@ -3726,6 +3726,16 @@ hint = "用翻页键首次展开候选时，高亮同时下移一行；整屏翻
 enabled_when = "ui.candidate.grid_expand == true"
 
 [[items]]
+key = "ui.candidate.grid_page_skip_numbered"
+group = "ui"
+section = "候选排版"
+dialog_group = "grid"
+type = "toggle"
+label = "翻页键跳过带序号的行"
+hint = "展开后用 -= 等逐行翻页键时，一次越过已带数字序号的行，直接到第一行没序号的候选；带号行数随「序号顺延」，只编高亮行时仍逐行"
+enabled_when = "ui.candidate.grid_expand == true"
+
+[[items]]
 key = "ui.candidate.grid_categories"
 group = "ui"
 section = "候选排版"
