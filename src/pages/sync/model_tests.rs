@@ -1943,3 +1943,21 @@ fn resolve_conflict_commands_name_the_action() {
     let err = outcome("resolve_conflict", &Err("这份冲突副本已经不在了".into()));
     assert!(!err.ok && err.toast.contains("处理冲突副本"), "{err:?}");
 }
+
+#[test]
+fn device_list_refreshes_after_the_first_sync_when_it_looks_incomplete() {
+    // 打开页面以来第一次成功同步、名册里只有本机或还没读到：重读
+    assert!(should_refresh_devices(None, Some(100), 0));
+    assert!(should_refresh_devices(None, Some(100), 1));
+    // 名册还是空的，之后任何一轮成功都重读
+    assert!(should_refresh_devices(Some(50), Some(100), 0));
+    // 单设备用户之后的每一轮同步不再自动读（白费请求），要看就点「刷新」
+    assert!(!should_refresh_devices(Some(50), Some(100), 1));
+    // 已经有多台设备：不动
+    assert!(!should_refresh_devices(None, Some(100), 2));
+    assert!(!should_refresh_devices(Some(50), Some(100), 3));
+    // 没有新的同步完成：不动
+    assert!(!should_refresh_devices(Some(100), Some(100), 0));
+    assert!(!should_refresh_devices(Some(100), None, 0));
+    assert!(!should_refresh_devices(None, None, 0));
+}

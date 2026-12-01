@@ -471,8 +471,26 @@ fn devices_card(ui: &SyncUi) -> Element {
         }
         col
     });
-    section_items(
+    let hint = ui.devices_hint;
+    let (u_refresh, loading) = (ui.clone(), ui.devices_loading);
+    // 读取在途时换成置灰的「刷新中…」：存储慢（WebDAV 网盘）时要让人看得出它在工作，而不是按钮失灵
+    let refresh = move || {
+        let u = u_refresh.clone();
+        Element::row()
+            .child(
+                btn2("刷新")
+                    .on_click(move |_| u.refresh_devices_clicked())
+                    .visible_when(move || !loading.get()),
+            )
+            .child(
+                btn2("刷新中…")
+                    .enabled_when(|| false)
+                    .visible_when(move || loading.get()),
+            )
+    };
+    crate::widgets::section_items_with_action(
         NAV[3],
+        &refresh,
         vec![
             CardItem::RowWhen(
                 Element::label_signal(devices_err)
@@ -483,7 +501,21 @@ fn devices_card(ui: &SyncUi) -> Element {
                     .padding_xy(0, 10),
                 vis(move || !devices_err.get().is_empty()),
             ),
-            CardItem::Bare(list),
+            // 占位与列表放进同一块：分开成两项的话，占位和空列表之间会多画一条分割线
+            CardItem::Bare(
+                Element::col()
+                    .width_match()
+                    .child(
+                        Element::label_signal(hint)
+                            .font_size(12.5)
+                            .fg_role(Role::TextMuted)
+                            .width_match()
+                            .max_lines(2)
+                            .padding_xy(16, 10)
+                            .visible_when(move || !hint.get().is_empty()),
+                    )
+                    .child(list),
+            ),
             CardItem::RowWhen(
                 Element::row()
                     .width_match()

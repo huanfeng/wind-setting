@@ -1198,3 +1198,50 @@ fn status_line_shows_local_changes_and_stale_hint_in_manual_mode() {
         ui.pending.get()
     );
 }
+
+#[test]
+fn manual_device_refresh_marks_loading_only_when_it_can_send() {
+    let ui = SyncUi::new();
+    // 没接通道（测试里）：发不出去，不能卡在「刷新中」
+    ui.refresh_devices_clicked();
+    assert!(!ui.devices_loading.get());
+    // 回执到了就解除
+    ui.devices_loading.set(true);
+    windui::testing::run_with_ctx(|ctx| {
+        ui.on_msg(ctx, SyncMsg::Devices(Ok(json!({ "devices": [] }))))
+    });
+    assert!(!ui.devices_loading.get());
+    ui.devices_loading.set(true);
+    windui::testing::run_with_ctx(|ctx| ui.on_msg(ctx, SyncMsg::Devices(Err("x".into()))));
+    assert!(!ui.devices_loading.get());
+}
+
+#[test]
+fn device_card_shows_a_placeholder_until_the_roster_arrives() {
+    let ui = SyncUi::new();
+    assert_eq!(
+        ui.devices_hint.get(),
+        DEVICES_LOADING,
+        "没读到之前不能是空卡片"
+    );
+    windui::testing::run_with_ctx(|ctx| {
+        ui.on_msg(
+            ctx,
+            SyncMsg::Devices(Ok(
+                json!({ "devices": [{ "id": "pc", "name": "pc", "self": true }] }),
+            )),
+        )
+    });
+    assert_eq!(ui.devices_hint.get(), "", "有设备了：占位撤掉");
+    windui::testing::run_with_ctx(|ctx| {
+        ui.on_msg(ctx, SyncMsg::Devices(Ok(json!({ "devices": [] }))))
+    });
+    assert_eq!(
+        ui.devices_hint.get(),
+        DEVICES_EMPTY,
+        "读到了但一台都没有：说明白"
+    );
+    // 读取失败：错误行自己会说明，占位撤掉
+    windui::testing::run_with_ctx(|ctx| ui.on_msg(ctx, SyncMsg::Devices(Err("x".into()))));
+    assert_eq!(ui.devices_hint.get(), "");
+}

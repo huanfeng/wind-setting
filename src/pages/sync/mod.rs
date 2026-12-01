@@ -251,6 +251,12 @@ pub struct SyncUi {
     remove_name: Signal<String>,
     remove_guard: RemoveGuard,
     devices_loaded: Rc<Cell<bool>>,
+    /// 名册读取在途：设备卡标题栏的「刷新」据此置灰，免得连点。
+    devices_loading: Signal<bool>,
+    /// 设备卡里没有设备可列时的占位文字；空 = 不显示。
+    devices_hint: Signal<String>,
+    /// 上一次见到的「上次成功同步」时间，用来判断刚完成了一轮同步。
+    last_ok_seen: Rc<Cell<Option<i64>>>,
     /// 已移除设备但远端仍留着学习数据的设备号。
     removed_with_data: Signal<Vec<String>>,
     /// 设备卡末行的值；空 = 不显示该行。
@@ -478,6 +484,9 @@ impl SyncUi {
             remove_name: s(),
             remove_guard: RemoveGuard::default(),
             devices_loaded: Rc::new(Cell::new(false)),
+            devices_loading: signal(false),
+            devices_hint: signal(DEVICES_LOADING.to_string()),
+            last_ok_seen: Rc::new(Cell::new(None)),
             removed_with_data: signal(Vec::new()),
             purge_text: s(),
             purge_dialog: signal(false),
@@ -652,12 +661,20 @@ impl SyncUi {
         let Some(tx) = self.tx.borrow().clone() else {
             return;
         };
+        self.devices_loading.set(true);
         std::thread::spawn(move || {
             let _ = tx.send(SyncMsg::Devices(rpc::call_core(
                 "sync.command",
                 &json!({ "op": "list_devices", "args": {} }),
             )));
         });
+    }
+
+    /// 设备卡标题栏的「刷新」。
+    fn refresh_devices_clicked(&self) {
+        if !self.devices_loading.get() {
+            self.refresh_devices();
+        }
     }
 
     /// 点行内「移除」：记下目标并弹确认框，此时不发命令。
@@ -734,6 +751,14 @@ impl SyncUi {
         self.mass_text.set(pick(ErrorKind::MassDelete, text));
         *self.last_status.borrow_mut() = s.clone();
         self.update_pending_line();
+        // 一轮同步刚成功而名册里还看不到别的设备：重读一次（别的设备常是这一轮才出现的）
+        let seen = self.last_ok_seen.replace(s.last_ok);
+        // （第一次拿到状态时名册由上面的首次加载去读，这里不重复发）
+        if self.status_received.get()
+            && should_refresh_devices(seen, s.last_ok, self.devices.get().len())
+        {
+            self.refresh_devices();
+        }
         self.status_received.set(true);
         self.update_storage_rows();
         self.update_residue();
@@ -966,13 +991,21 @@ impl SyncUi {
             SyncMsg::Status(Ok(v)) => self.apply_status(&v),
             SyncMsg::Wizard { op, result } => self.on_wizard(op, result),
             SyncMsg::Devices(Ok(v)) => {
+                self.devices_loading.set(false);
                 self.devices_err.set(String::new());
                 self.devices.set(parse_devices(&v));
+                self.devices_hint.set(if self.devices.get().is_empty() {
+                    DEVICES_EMPTY.to_string()
+                } else {
+                    String::new()
+                });
                 self.update_group_line();
                 self.update_usage_rows();
                 self.schedule_link_recheck();
             }
             SyncMsg::Devices(Err(e)) => {
+                self.devices_loading.set(false);
+                self.devices_hint.set(String::new());
                 let (t, _) = failure_text("读取设备列表", &e);
                 self.devices_err.set(t);
                 self.schedule_link_recheck();

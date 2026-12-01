@@ -746,9 +746,30 @@ pub(crate) fn save_steps(settings: Value, cmds: Vec<(&'static str, Value)>) -> V
     steps
 }
 
+/// 设备卡在名册到达前后的占位说明：空卡片只剩标题下那条通栏线，贴着卡片底边划过圆角。
+pub(crate) const DEVICES_LOADING: &str = "正在读取设备列表…";
+pub(crate) const DEVICES_EMPTY: &str = "还没有读到任何设备";
+
 /// 冲突对话框顶部的说明。
 pub(crate) const CONFLICT_HELP: &str = "两台设备改了同一个文件：当前文件是同步进程选定的一份，另一份存成了下面的副本。「保留当前版本」删掉副本；「采用此副本」用副本内容覆盖当前文件，再删掉副本。想先比对，可以打开用户目录自己看。";
 pub(crate) const CONFLICT_USE_COPY_WARN: &str = "会用这份副本的内容覆盖当前文件，当前文件原有内容不会保留。覆盖后的内容作为本机改动，下次同步时传给其他设备。";
+
+/// 刚完成一轮同步时，名册该不该重读：
+/// - 名册还没读到（0 台）：重读；
+/// - 这是打开设置页以来的**第一次**成功同步、而名册里只有本机：重读——别的设备往往正是这一轮才出现，
+///   不重读用户会以为没有别的设备。
+///
+/// 之后的每一轮不再自动读：只有一台设备的用户每轮同步（实时模式下每次文件变化）都读一遍名册，是白费请求；
+/// 想看最新名册点「刷新」。
+pub(crate) fn should_refresh_devices(
+    seen_last_ok: Option<i64>,
+    last_ok: Option<i64>,
+    device_count: usize,
+) -> bool {
+    last_ok.is_some()
+        && last_ok != seen_last_ok
+        && (device_count == 0 || (seen_last_ok.is_none() && device_count <= 1))
+}
 
 /// 手动模式下多久没同步就提醒（秒）。
 pub(crate) const STALE_GAP_SECS: i64 = 7 * 86_400;
