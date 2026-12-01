@@ -752,7 +752,7 @@ fn build_preset_picker(ui: &TooltipSectionsUi) -> Element {
                         .on_click(move |_| visible.set(false)),
                 ),
         );
-    Element::dialog(visible, frame)
+    Element::dialog_closable(visible, frame, move |_| visible.set(false))
 }
 
 /// 二级弹层：新建 / 编辑一段。

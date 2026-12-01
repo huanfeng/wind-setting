@@ -1201,7 +1201,7 @@ pub fn info_dialog(gallery: &ThemeGallery) -> Element {
                         .on_click(move |_| visible.set(false)),
                 ),
         );
-    Element::dialog(visible, frame)
+    Element::dialog_closable(visible, frame, move |_| visible.set(false))
 }
 
 // ───────────────────────── 主题包导入框的预览 ─────────────────────────

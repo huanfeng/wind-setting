@@ -224,7 +224,7 @@ pub fn build_theme_import_picker(app_state: &Rc<RefCell<AppState>>) -> Element {
             },
         ));
 
-    Element::dialog(visible, frame)
+    Element::dialog_closable(visible, frame, move |_| close(url, text, visible))
 }
 
 /// 选中文件后按扩展名分派。

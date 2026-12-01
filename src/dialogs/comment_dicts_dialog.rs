@@ -1085,7 +1085,7 @@ fn build_file_picker_dialog(ui: &CommentDictsUi) -> Element {
                         .on_click(move |_| visible.set(false)),
                 ),
         );
-    Element::dialog(visible, frame)
+    Element::dialog_closable(visible, frame, move |_| visible.set(false))
 }
 
 /// 两个相对路径是否指同一个文件：分隔符与大小写都不该让「已添加」判错。

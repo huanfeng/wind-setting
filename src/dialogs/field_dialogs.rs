@@ -1168,7 +1168,7 @@ pub fn build_index_labels_dialog(
                         .on_click(move |_| visible.set(false)),
                 ),
         );
-    Element::dialog(visible, frame)
+    Element::dialog_closable(visible, frame, move |_| visible.set(false))
 }
 
 /// 自定义标点 5 列可编辑表格对话框（原字符 / 英文半角 / 英文全角 / 中文半角 / 中文全角）。

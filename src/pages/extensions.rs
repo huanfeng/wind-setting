@@ -622,7 +622,7 @@ fn build_dialog(ui: &ExtensionsUi) -> Element {
                         .on_click(move |_| visible.set(false)),
                 ),
         );
-    Element::dialog(visible, frame)
+    Element::dialog_closable(visible, frame, move |_| visible.set(false))
 }
 
 /// 第一次打开总开关时的隐私提示：勾选「我已了解」后才能启用。

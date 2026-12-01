@@ -309,7 +309,8 @@ fn build_export_dialog(mgr: &DictManagerState) -> Element {
                 .on_click(move |ctx| exp.do_export_io(ctx)),
         );
     let content = dialog_frame(IO_DIALOG_W, dialog_header(mgr.io_title), body, Some(footer));
-    Element::dialog(mgr.export_visible, content)
+    let x = mgr.clone();
+    Element::dialog_closable(mgr.export_visible, content, move |_| x.cancel_export())
 }
 
 /// 导入对话框（方案级）：标题含方案说明 + 数据类型勾选（选文件后自动勾选文件所含段）+
@@ -928,7 +929,8 @@ fn build_view_dialog(mgr: &DictManagerState) -> Element {
         body,
         Some(footer),
     );
-    Element::dialog(mgr.view_visible, frame)
+    let x = mgr.clone();
+    Element::dialog_closable(mgr.view_visible, frame, move |_| x.cancel_view())
 }
 
 /// 外部编辑中的模态对话框：编辑期间挡住词库窗的其它操作，直到「完成并加载」。

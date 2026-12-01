@@ -850,7 +850,9 @@ pub fn build_langbar_badges_dialog(ui: &LangBarBadgesUi) -> Element {
         );
 
     Element::stack()
-        .child(Element::dialog(visible, frame))
+        .child(Element::dialog_closable(visible, frame, move |_| {
+            visible.set(false)
+        }))
         .child(build_badge_form_dialog(ui))
 }
 

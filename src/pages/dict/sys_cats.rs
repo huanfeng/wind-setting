@@ -882,7 +882,7 @@ pub(crate) fn build_sys_info_dialog(mgr: &DictManagerState) -> Element {
             .on_click(move |_| close.set(false)),
     );
     let frame = dialog_frame(460, dialog_header(mgr.cats.info_title), body, Some(footer));
-    Element::dialog(mgr.cats.info_visible, frame)
+    Element::dialog_closable(close, frame, move |_| close.set(false))
 }
 
 fn info_body(mgr: &DictManagerState) -> Element {
