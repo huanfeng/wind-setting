@@ -1107,3 +1107,26 @@ fn interval_change_waits_while_login_pending() {
     assert!(ui.interval_pending.get());
     ui.login_phase.set(LoginPhase::Idle);
 }
+
+#[test]
+fn official_usage_row_falls_back_to_usage_stats_before_account_status() {
+    let ui = SyncUi::new();
+    *ui.saved.borrow_mut() = Form {
+        kind: StorageKind::Official,
+        ..Form::default()
+    };
+    ui.apply_status(&json!({ "installed": true, "joined": true }));
+    assert_eq!(
+        ui.usage_line.get(),
+        OFFICIAL_USAGE_NONE,
+        "没有任何统计：暂无"
+    );
+    ui.apply_status(&json!({
+        "installed": true, "joined": true,
+        "usage": {
+            "computed_at": 1, "total": 237_363, "blobs": 0, "devices": [], "other": 0,
+            "provider": { "used": 237_363, "available": 104_600_000u64, "quota": 104_857_600u64 }
+        }
+    }));
+    assert_eq!(ui.usage_line.get(), "231.8 KB / 100.0 MB");
+}

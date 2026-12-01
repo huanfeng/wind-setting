@@ -754,7 +754,7 @@ impl SyncUi {
                 }
                 // 重启后首轮之前还没取到账号状态
                 None => (
-                    OFFICIAL_USAGE_NONE.to_string(),
+                    official_usage_fallback(&st).unwrap_or_else(|| OFFICIAL_USAGE_NONE.to_string()),
                     String::new(),
                     String::new(),
                     String::new(),

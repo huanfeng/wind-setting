@@ -424,6 +424,14 @@ pub(crate) fn official_usage_line(o: &OfficialView) -> String {
     format!("{} / {}", usage_size(o.used), usage_size(o.quota))
 }
 
+/// 官方同步还没取到账号状态（重启或改过设置后到下一轮同步之前）时，用空间占用统计里存储服务给的
+/// 用量顶上：有 `已用 / 总量` 就照账号口径显示，没有返回 None 才落到「暂无」。
+pub(crate) fn official_usage_fallback(s: &StatusView) -> Option<String> {
+    let p = s.usage.as_ref()?.provider?;
+    let quota = p.quota.filter(|q| *q > 0)?;
+    Some(format!("{} / {}", usage_size(p.used), usage_size(quota)))
+}
+
 /// 官方同步「已用空间」行的说明：按账号状态给出到期、已满或只读提示；日期按本地时区。
 pub(crate) fn official_usage_desc(o: &OfficialView, _today: chrono::NaiveDate) -> String {
     let date = |ts: Option<i64>| {
