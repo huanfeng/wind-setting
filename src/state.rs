@@ -1997,8 +1997,16 @@ impl AppState {
                     ev.data.get("key").and_then(|v| v.as_str()),
                     ev.data.get("value"),
                 ) else {
-                    // 不带 key 的是整份重载：哪一项都可能变了。
+                    // 不带 key 的是整份重载（同步落地、命令行 `config reload`）：哪一项都可能变了，
+                    // 界面上这份是旧的。没有未保存改动就整份重载回来；有的话不能替用户丢掉，
+                    // 只提示，由他点「重新加载」。本端保存走 setItems（带 key），不会进到这里。
                     self.theme_gallery.invalidate();
+                    if self.has_unsaved_changes() {
+                        ctx.toast("配置已在别处更改（如同步），点右下角「重新加载」可更新本页");
+                    } else {
+                        self.reload();
+                        ctx.toast("配置已在别处更改，页面已同步");
+                    }
                     return;
                 };
                 // 与本端当前值比对**必须在回填之前**做：值相同即本端刚写下去的回声，
@@ -5892,6 +5900,28 @@ mod tests {
         };
         let res = windui::testing::run_with_ctx(|ctx| st.on_core_event(ctx, &ev_off));
         assert!(res.toast.is_some(), "值真的变了才是外部改动，应提示");
+    }
+
+    /// 不带 key 的 `config.changed`（同步把 config.toml 落地后 core 整份重载）：没有未保存改动时
+    /// 界面要整份重载回来，各页的加载器（候选注释模板草稿等）才拿到新值。
+    #[test]
+    fn keyless_config_changed_reloads_clean_page() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe { std::env::set_var("WIND_RPC_MOCK", "1") };
+        let mut st = AppState::empty();
+        let loaded = Rc::new(std::cell::Cell::new(false));
+        let l = loaded.clone();
+        st.fields.loaders.borrow_mut().insert(
+            "input.filter_mode".to_string(),
+            Box::new(move |_| l.set(true)),
+        );
+        let ev = crate::rpc::CoreEvent {
+            event: "config.changed".to_string(),
+            data: serde_json::json!({ "reason": "reload", "needsRestart": false }),
+        };
+        let res = windui::testing::run_with_ctx(|ctx| st.on_core_event(ctx, &ev));
+        assert!(loaded.get(), "整份重载：加载器被重新灌值");
+        assert!(res.toast.is_some());
     }
 
     /// `schema.configChanged` 也转给词库窗：改的是它当前域的成员就重取系统词库清单。
