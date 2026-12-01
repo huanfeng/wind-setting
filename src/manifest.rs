@@ -4955,7 +4955,10 @@ fn build_dialog_button_tooltip_sections(state: &AppState, key: &str, cfg: &Confi
         .insert(key.to_string(), Box::new(move || ui_g.to_value()));
 
     let visible = ui.visible;
-    register_dialog(state, build_tooltip_sections_dialog(&ui));
+    let fields = state.fields.clone();
+    let dicts: Rc<dyn Fn() -> Vec<crate::dialogs::template_vars::DictRef>> =
+        Rc::new(move || crate::dialogs::template_vars::dict_refs(&fields));
+    register_dialog(state, build_tooltip_sections_dialog(&ui, dicts));
     visible
 }
 

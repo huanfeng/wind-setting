@@ -47,6 +47,7 @@ use serde_json::{Value, json};
 use windui::prelude::*;
 
 use super::template_assist::{PreviewSource, TemplateField, insert_color_button, preview};
+use super::template_vars::{DictRef, VarContext, insert_var_button};
 
 /// 求值粒度，`(落盘值, 界面名)`。**必须与 core `TooltipSection::each` 的取值逐字一致。**
 pub const EACH: &[(&str, &str)] = &[("", "整个候选"), ("han", "逐汉字"), ("char", "逐字符")];
@@ -544,7 +545,10 @@ fn dialog_note(text: &str, lines: usize) -> Element {
 }
 
 /// 构建「提示内容」对话框（含二级的预设挑选与新建/编辑表单）。
-pub fn build_tooltip_sections_dialog(ui: &TooltipSectionsUi) -> Element {
+pub fn build_tooltip_sections_dialog(
+    ui: &TooltipSectionsUi,
+    dicts: Rc<dyn Fn() -> Vec<DictRef>>,
+) -> Element {
     let visible = ui.visible;
     let row_ui = ui.clone();
 
@@ -699,7 +703,7 @@ pub fn build_tooltip_sections_dialog(ui: &TooltipSectionsUi) -> Element {
         .child(on_open)
         .child(Element::dialog(visible, frame))
         .child(build_preset_picker(ui))
-        .child(build_section_form_dialog(ui))
+        .child(build_section_form_dialog(ui, dicts))
 }
 
 /// 二级弹层：从预设里挑一段追加。
@@ -750,7 +754,10 @@ fn build_preset_picker(ui: &TooltipSectionsUi) -> Element {
 }
 
 /// 二级弹层：新建 / 编辑一段。
-fn build_section_form_dialog(ui: &TooltipSectionsUi) -> Element {
+fn build_section_form_dialog(
+    ui: &TooltipSectionsUi,
+    dicts: Rc<dyn Fn() -> Vec<DictRef>>,
+) -> Element {
     let form = ui.form.clone();
     let fc = form.clone();
     let ui2 = ui.clone();
@@ -805,7 +812,18 @@ fn build_section_form_dialog(ui: &TooltipSectionsUi) -> Element {
                 .padding_xy(18, 6)
                 .child(form_row(
                     "段名",
-                    label_field.hook(input(form.label, "拼音")),
+                    Element::row()
+                        .width_match()
+                        .weight(1.0)
+                        .cross(Align::Center)
+                        .spacing(8)
+                        .child(label_field.hook(input(form.label, "拼音")))
+                        .child(insert_var_button(
+                            &label_field,
+                            dicts.clone(),
+                            VarContext::tooltip_label(),
+                        ))
+                        .child(insert_color_button(&label_field, "label")),
                 ))
                 .child(form_row(
                     "段内容",
@@ -815,6 +833,13 @@ fn build_section_form_dialog(ui: &TooltipSectionsUi) -> Element {
                         .cross(Align::Center)
                         .spacing(8)
                         .child(content_field.hook(input(form.template, "${char}：${readings}")))
+                        .child(insert_var_button(
+                            &content_field,
+                            dicts,
+                            VarContext::tooltip_content(Rc::new(move || {
+                                each_of_index(each_idx.get(), &each_raw.get())
+                            })),
+                        ))
                         .child(insert_color_button(&content_field, "content")),
                 ))
                 .child(form_row("预览", preview_row.weight(1.0)))
@@ -1113,6 +1138,6 @@ mod tests {
     fn dialog_builds() {
         let ui = TooltipSectionsUi::new(factory());
         ui.seed(&factory());
-        let _ = build_tooltip_sections_dialog(&ui);
+        let _ = build_tooltip_sections_dialog(&ui, Rc::new(Vec::new));
     }
 }

@@ -627,7 +627,9 @@ fn build_editor(
     let tools = Element::col()
         .spacing(6)
         .child(crate::dialogs::template_vars::insert_var_button(
-            &field, dicts,
+            &field,
+            dicts,
+            crate::dialogs::template_vars::VarContext::comment(),
         ))
         .child(insert_color_button(&field, "comment"))
         .enabled_when(editable);
