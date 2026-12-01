@@ -796,7 +796,7 @@ fn build_section_form_dialog(
         move || each_idx.version(),
     );
 
-    let frame = dialog_frame(520)
+    let frame = dialog_frame(700)
         .child(dialog_title(form.title))
         .child(Element::divider())
         .child(dialog_note(
@@ -815,7 +815,7 @@ fn build_section_form_dialog(
                     Element::row()
                         .width_match()
                         .weight(1.0)
-                        .cross(Align::Center)
+                        .cross(Align::Start)
                         .spacing(8)
                         .child(label_field.hook(input(form.label, "拼音")))
                         .child(insert_var_button(
@@ -832,7 +832,16 @@ fn build_section_form_dialog(
                         .weight(1.0)
                         .cross(Align::Center)
                         .spacing(8)
-                        .child(content_field.hook(input(form.template, "${char}：${readings}")))
+                        .child(
+                            content_field.hook(
+                                Element::text_input(form.template, "${char}：${readings}")
+                                    .multiline()
+                                    .wrap(true)
+                                    .width_match()
+                                    .weight(1.0)
+                                    .height(72),
+                            ),
+                        )
                         .child(insert_var_button(
                             &content_field,
                             dicts,
