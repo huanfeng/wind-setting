@@ -539,6 +539,14 @@ fn main() {
 
     // 后台线程并行执行全部 RPC（fast-fail，管道不存在时几乎立即返回）。
     std::thread::spawn(move || {
+        // 刚安装、升级后服务可能还在启动：给它一段时间，别一上来就报连接失败（mock 下不用等）
+        if !rpc::is_mock() {
+            state::wait_until_ready(
+                state::CORE_STARTUP_GRACE,
+                std::time::Duration::from_millis(300),
+                state::core_answers,
+            );
+        }
         let data = state::LoadedState::fetch();
         if tx.send(data).is_err() {
             tracing::warn!("窗口已关闭，后台数据发送取消");

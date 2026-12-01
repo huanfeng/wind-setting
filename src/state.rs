@@ -3805,6 +3805,34 @@ pub struct LoadedState {
     pub connected: bool,
 }
 
+/// 反复探测直到 `probe` 为真或用完 `grace`；返回最后是否就绪。第一次就就绪不等。
+pub(crate) fn wait_until_ready(
+    grace: std::time::Duration,
+    interval: std::time::Duration,
+    mut probe: impl FnMut() -> bool,
+) -> bool {
+    let deadline = std::time::Instant::now() + grace;
+    loop {
+        if probe() {
+            return true;
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        std::thread::sleep(interval.min(deadline - now));
+    }
+}
+
+/// 启动时核心可能还没起来（刚安装、升级后服务正在重启）：先等它的控制管道能连上，最多这么久，
+/// 而不是立刻报「服务没有在运行」。
+pub(crate) const CORE_STARTUP_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// 控制管道连得上、核心答得出。
+pub(crate) fn core_answers() -> bool {
+    rpc::call_core("system.info", &serde_json::json!({})).is_ok()
+}
+
 impl LoadedState {
     fn empty_obj() -> Value {
         Value::Object(serde_json::Map::new())
@@ -4668,6 +4696,34 @@ mod trigger_conflict_tests {
 #[allow(clippy::items_after_test_module)]
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    /// 启动时核心可能还没起来（安装 / 升级后服务刚拉起）：等它就绪，而不是立刻报连接失败。
+    #[test]
+    fn wait_until_ready_polls_until_the_probe_succeeds_or_the_grace_runs_out() {
+        let mut calls = 0;
+        let ok = super::wait_until_ready(Duration::from_secs(5), Duration::from_millis(1), || {
+            calls += 1;
+            calls >= 4
+        });
+        assert!(ok && calls == 4, "第 4 次探测到就绪：{calls}");
+        // 一直不就绪：用完宽限就放弃，不无限等
+        let t = std::time::Instant::now();
+        let ok =
+            super::wait_until_ready(Duration::from_millis(30), Duration::from_millis(5), || {
+                false
+            });
+        assert!(!ok && t.elapsed() < Duration::from_secs(2));
+        // 第一次就就绪：不白等
+        let t = std::time::Instant::now();
+        assert!(super::wait_until_ready(
+            Duration::from_secs(5),
+            Duration::from_secs(1),
+            || true
+        ));
+        assert!(t.elapsed() < Duration::from_millis(500));
+    }
+
     use super::*;
 
     /// 冲突报告里生僻字动词要显示人话，而不是原样回显 `rare_char`（GH#146 同批）。
