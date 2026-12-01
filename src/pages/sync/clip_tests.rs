@@ -347,7 +347,7 @@ fn join_errors_map_to_actionable_text() {
     let (k, t) = join_error("这台设备的文件同步正在使用另一把同步密钥，不能被配对码换掉。");
     assert_eq!(k, JoinFail::FilesOn);
     assert!(
-        t.contains("导入配置文本") && t.contains("或在本机重置同步"),
+        t.contains("配置文本") && t.contains("存储设置") && t.contains("或在本机重置同步"),
         "{t}"
     );
     let (k, t) = join_error("配对失败: 配对消息格式错误");
