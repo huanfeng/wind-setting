@@ -1002,6 +1002,9 @@ impl SyncUi {
 
     /// 后台回到 UI 线程（channel 回调）。
     pub fn on_msg(&self, ctx: &mut EventCtx, msg: SyncMsg) {
+        // windui 不把通道回调里的信号写入升成整窗：这一帧恰有别处的小脏区（悬停补间、光标闪烁）时，
+        // 只换了文字的行（配对码、倒计时、状态行）停在旧值，也不会再出下一帧。
+        ctx.mark_dirty_all();
         match msg {
             // 有写入在途时读到的可能是写之前的值；命令结束后的刷新会再带来最新的。
             SyncMsg::Settings(Ok(_)) if self.busy.get() => {}

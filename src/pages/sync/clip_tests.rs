@@ -793,3 +793,57 @@ fn notify_effect_settles_after_loading_and_saving() {
     assert_eq!(notify_frames(&ui, &mut last, 10), 0, "静止后不再触发");
     assert_eq!(ui.clip.notify.get(), 1, "退回已保存的简短");
 }
+
+// ───────────────────────────── 后台回执要整窗重画 ─────────────────────────────
+
+/// 跑一条后台回执（与 `App::channel` 回调同一入口），返回它请求的重绘范围。
+fn reply_damage(ui: &SyncUi, msg: SyncMsg) -> windui::core::DamageReq {
+    windui::testing::run_with_ctx(|ctx| ui.on_msg(ctx, msg)).damage
+}
+
+/// 通道回调里写信号，windui 不会把这一帧升成整窗：帧里若恰有别处的小脏区（悬停补间、光标闪烁），
+/// 只改了文字的行（配对码、倒计时、状态行）就停在旧值。每条回执都要自己要整窗。
+#[test]
+fn every_sync_reply_repaints_the_whole_window() {
+    use windui::core::DamageReq;
+    let ui = hosting();
+    let e = ui.clip.epoch_now();
+    let countdown = SyncMsg::ClipPeers {
+        epoch: e,
+        result: Ok(reply(window("open", 2, 271))),
+    };
+    assert_eq!(reply_damage(&ui, countdown), DamageReq::Full, "倒计时");
+    assert_eq!(
+        ui.clip.host_left.get(),
+        "4:31",
+        "前提：倒计时确实写进了信号"
+    );
+    let cases = [
+        (
+            "读附近设备失败",
+            SyncMsg::ClipPeers {
+                epoch: e,
+                result: Err("同步进程未运行".into()),
+            },
+        ),
+        (
+            "配对码",
+            SyncMsg::Command {
+                op: "pair_open".into(),
+                result: Ok(json!({ "code": "123456", "expires_in": 300 })),
+            },
+        ),
+        (
+            "加入失败",
+            SyncMsg::Command {
+                op: "pair_join".into(),
+                result: Err("配对码不对".into()),
+            },
+        ),
+        ("状态", SyncMsg::Status(Ok(json!({ "installed": true })))),
+        ("名册", SyncMsg::Devices(Ok(json!({ "devices": [] })))),
+    ];
+    for (name, msg) in cases {
+        assert_eq!(reply_damage(&ui, msg), DamageReq::Full, "{name}");
+    }
+}
