@@ -1136,6 +1136,8 @@ pub(crate) const CLEAR_UNKNOWN_TOAST: &str = "清除仍在进行，结果未知�
 pub(crate) const CLEAR_PENDING_TEXT: &str =
     "本机仍留有同步配置：清除可能仍在进行，也可能已失败。可以稍后再刷新，或再点「清除」重试。";
 pub(crate) const CLEAR_RECHECK_SECS: u64 = 15;
+/// 导入结果未知时自动复查状态的间隔。
+pub(crate) const LINK_RECHECK_SECS: u64 = 15;
 
 pub(crate) const LINK_UNKNOWN_TEXT: &str =
     "导入仍在进行，结果未知。稍后点「刷新状态」查看；导入成功时同步页会显示已配置。";

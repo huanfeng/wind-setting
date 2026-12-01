@@ -503,6 +503,23 @@ impl SyncUi {
         self.refresh_all();
     }
 
+    /// 导入结果未知且向导还开着：隔 [`LINK_RECHECK_SECS`] 秒自动复查一次，落地后 `link_unknown`
+    /// 清掉，链自然停。复查带回的名册消息会再进来续上下一轮；窗口内已排过就不重复排。
+    pub(super) fn schedule_link_recheck(&self) {
+        if !self.wizard.get() || !self.link_unknown.get() {
+            self.link_recheck_at.set(None);
+            return;
+        }
+        let now = std::time::Instant::now();
+        if self.link_recheck_at.get().is_some_and(|t| t > now) {
+            return;
+        }
+        self.link_recheck_at.set(Some(
+            now + std::time::Duration::from_secs(LINK_RECHECK_SECS),
+        ));
+        self.refresh_all_after(LINK_RECHECK_SECS);
+    }
+
     /// 导入结果未知期间，每次状态或设置刷新后看导入是否已落地，落地了就接着走。
     pub(super) fn check_link_landed(&self) {
         if !self.wizard.get() || !self.link_unknown.get() {
@@ -998,12 +1015,14 @@ impl SyncUi {
                 self.wiz_err.set(String::new());
                 self.link_unknown.set(true);
                 self.link_refreshed.set(false);
+                self.schedule_link_recheck();
             }
             // 已导入、宿主没读到设置：原文显示（不加「失败」前缀），之后的状态与设置一到就按落地判断前进。
             WizOp::ImportLink if link_adopt_failed(e) => {
                 self.wiz_err.set(text);
                 self.link_unknown.set(true);
                 self.link_refreshed.set(false);
+                self.schedule_link_recheck();
             }
             // 兜底：经过 inspect 不应再出现，出现就回粘贴页露出口令框。
             WizOp::ImportLink if link_error_needs_passphrase(e) => {

@@ -219,6 +219,8 @@ pub struct SyncUi {
     link_unknown: Signal<bool>,
     /// 结果未知后点过「刷新状态」且仍未落地：放开「返回修改」，显示最近的错误。
     link_refreshed: Signal<bool>,
+    /// 结果未知期间下一次自动复查的时刻；用来去重，手点「刷新状态」不会叠出多条复查链。
+    link_recheck_at: Rc<Cell<Option<std::time::Instant>>>,
     export_dialog: Signal<bool>,
     /// 「导出配置文本…」对话框。
     link_export_dialog: Signal<bool>,
@@ -449,6 +451,7 @@ impl SyncUi {
             link_importing: signal(false),
             link_unknown: signal(false),
             link_refreshed: signal(false),
+            link_recheck_at: Rc::new(Cell::new(None)),
             export_dialog: signal(false),
             link_export_dialog: signal(false),
             reset_dialog: signal(false),
@@ -953,10 +956,12 @@ impl SyncUi {
                 self.devices.set(parse_devices(&v));
                 self.update_group_line();
                 self.update_usage_rows();
+                self.schedule_link_recheck();
             }
             SyncMsg::Devices(Err(e)) => {
                 let (t, _) = failure_text("读取设备列表", &e);
                 self.devices_err.set(t);
+                self.schedule_link_recheck();
             }
             SyncMsg::Settings(Err(e)) | SyncMsg::Status(Err(e)) => {
                 self.phase.set(format!("无法连接输入法服务：{e}"));

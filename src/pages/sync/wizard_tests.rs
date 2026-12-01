@@ -1781,3 +1781,18 @@ fn link_import_asks_content_before_identity() {
     assert_eq!(ui.wiz_step.get(), WizStep::Content);
     assert_eq!(ui.wiz_no.get(), "4 / 5");
 }
+
+#[test]
+fn unknown_import_arms_auto_recheck_and_stops_when_cleared() {
+    let ui = unknown_after_confirm(false);
+    assert!(
+        ui.link_recheck_at.get().is_some(),
+        "结果未知：自动复查已排上"
+    );
+    let armed = ui.link_recheck_at.get();
+    ui.schedule_link_recheck();
+    assert_eq!(ui.link_recheck_at.get(), armed, "窗口内不重复排");
+    ui.link_unknown.set(false);
+    ui.schedule_link_recheck();
+    assert!(ui.link_recheck_at.get().is_none(), "不再未知：复查链停");
+}
