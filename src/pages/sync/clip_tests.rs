@@ -233,88 +233,209 @@ fn failed_open_closes_the_dialog_without_showing_a_code() {
 
 // ───────────────────────────── 加入设备（输码端） ─────────────────────────────
 
-fn joining(has_key: bool) -> SyncUi {
+fn status_in(state: &str) -> Value {
+    let has_key = state != "none";
+    json!({ "installed": true, "joined": state == "locked", "has_key": has_key,
+            "key_state": state, "circle": if has_key { "ab12cd" } else { "" } })
+}
+
+/// 开着剪贴板、处在 `state`（core 的 key_state）、附近有一台同圈设备、加入框已打开的界面。
+fn joining(state: &str) -> SyncUi {
     let ui = SyncUi::new();
     ui.clip.enabled.set(true);
-    // 后端真实会产生的状态：没配存储时 joined 恒假，有没有本地密钥看 has_key
-    ui.apply_status(&json!({ "installed": true, "joined": false, "has_key": has_key }));
+    ui.apply_status(&status_in(state));
     ui.on_clip_peers(0, Ok(reply(Value::Null)));
     ui.open_pair_join();
     ui
 }
 
+const STATES: [KeyState; 4] = [
+    KeyState::None,
+    KeyState::Free,
+    KeyState::Circle,
+    KeyState::Locked,
+];
+
 #[test]
 fn join_plan_rejects_bad_input_before_any_rpc() {
-    let f = Form::default();
-    assert!(
-        matches!(join_plan(&f, false, None, "123456"), JoinPlan::Reject(m) if m.contains("选择"))
-    );
-    assert!(
-        matches!(join_plan(&f, false, Some("p"), "12345"), JoinPlan::Reject(m) if m.contains("6 位"))
-    );
+    let f = KeyState::Free;
+    assert!(matches!(join_plan(f, None, "123456"), JoinPlan::Reject(m) if m.contains("选择")));
+    assert!(matches!(join_plan(f, Some("p"), "12345"), JoinPlan::Reject(m) if m.contains("6 位")));
     assert!(matches!(
-        join_plan(&f, false, Some("p"), "12345a"),
+        join_plan(f, Some("p"), "12345a"),
         JoinPlan::Reject(_)
     ));
     assert!(matches!(
-        join_plan(&f, false, Some("p"), " 123456 "),
+        join_plan(f, Some("p"), " 123456 "),
         JoinPlan::Send
     ));
 }
 
+/// 加入的去向按互通圈三态：无密钥 / A 直接发，B 先确认，C 拒绝（按钮本该已灰掉）。
 #[test]
-fn join_with_an_existing_key_asks_before_replacing_it() {
-    let f = Form::default();
-    assert!(matches!(
-        join_plan(&f, true, Some("p"), "123456"),
-        JoinPlan::Confirm
-    ));
-    let ui = joining(true);
-    ui.clip.join_code.set("123456".into());
-    ui.request_join();
-    assert!(ui.clip.replace_dialog.get(), "已有密钥：先确认");
-    assert!(!ui.busy.get(), "确认前不发命令");
-    assert!(REPLACE_WARN.contains("此设备已有同步密钥") && REPLACE_WARN.contains("不再与它互通"));
-    assert!(
-        !REPLACE_WARN.contains("离开现在所在的同步圈"),
-        "软化文案：不断言一定有圈"
+fn join_plan_follows_key_state() {
+    let plan = |s| join_plan(s, Some("p"), "123456");
+    assert_eq!(plan(KeyState::None), JoinPlan::Send);
+    assert_eq!(plan(KeyState::Free), JoinPlan::Send, "A 不问");
+    assert_eq!(plan(KeyState::Circle), JoinPlan::Confirm, "B 先确认");
+    assert_eq!(
+        plan(KeyState::Locked),
+        JoinPlan::Reject(JOIN_LOCKED_REASON.into())
     );
 }
 
-fn files_on() -> Form {
-    Form {
-        enabled: true,
-        wd_url: "https://a/dav".into(),
-        wd_user: "u".into(),
-        ..Form::default()
+/// 按钮矩阵：「添加设备」所有状态都可用（含 C）；「加入设备」只在 C 灰掉，此时行说明换成原因与办法。
+#[test]
+fn pair_buttons_matrix_per_state() {
+    for s in STATES {
+        let b = pair_buttons(s);
+        assert!(b.add, "{s:?} 也能添加设备");
+        assert_eq!(b.join, s != KeyState::Locked, "{s:?}");
+        assert_eq!(pair_desc(s) == JOIN_LOCKED_REASON, s == KeyState::Locked);
     }
-}
-
-/// 文件同步开着时密钥不会被换掉（后端判：同一把回「无需配对」、不同的拒绝），不弹「替换密钥」确认，直接发。
-#[test]
-fn join_with_file_sync_on_is_sent_without_replace_confirm() {
-    assert!(matches!(
-        join_plan(&files_on(), true, Some("p"), "123456"),
-        JoinPlan::Send
-    ));
-}
-
-/// 已有密钥且已加入文件同步：同一把密钥的设备自动互通，配对按钮换成说明；任一条件不满足都照常给按钮。
-#[test]
-fn shared_key_hides_pairing_buttons() {
-    assert!(key_shared_by_files(&files_on(), true, true));
-    assert!(!key_shared_by_files(&files_on(), false, true));
-    assert!(!key_shared_by_files(&files_on(), true, false));
-    assert!(!key_shared_by_files(&Form::default(), true, true));
-    assert!(SHARED_KEY_NOTE.contains("无需配对") && SHARED_KEY_NOTE.contains("同步剪贴板"));
+    assert!(
+        JOIN_LOCKED_REASON.contains("配置文本")
+            && JOIN_LOCKED_REASON.contains("关闭本机的文件同步"),
+        "原因之外要给办法"
+    );
+    assert!(!JOIN_LOCKED_REASON.contains('\n'), "一行");
 
     let ui = SyncUi::new();
     ui.clip.enabled.set(true);
-    *ui.saved.borrow_mut() = files_on();
-    ui.apply_status(&json!({ "installed": true, "joined": true, "has_key": true }));
-    assert!(ui.clip.shared.get(), "共用密钥：显示说明");
-    ui.apply_status(&json!({ "installed": true, "joined": false, "has_key": true }));
-    assert!(!ui.clip.shared.get(), "没加入同步库：照常给配对按钮");
+    ui.apply_status(&status_in("locked"));
+    assert_eq!(ui.clip.key_state.get(), KeyState::Locked);
+    assert_eq!(ui.clip.pair_desc.get(), JOIN_LOCKED_REASON);
+    ui.apply_status(&status_in("circle"));
+    assert_eq!(ui.clip.pair_desc.get(), PAIR_DESC);
+}
+
+/// 确认框只在 B 出现；A 与无密钥直接发，C 不发也不确认。
+#[test]
+fn replace_confirm_only_in_circle_state() {
+    for (state, confirm, err) in [
+        ("none", false, ""),
+        ("free", false, ""),
+        ("circle", true, ""),
+        ("locked", false, JOIN_LOCKED_REASON),
+    ] {
+        let ui = joining(state);
+        ui.clip.join_code.set("123456".into());
+        ui.request_join();
+        assert_eq!(ui.clip.replace_dialog.get(), confirm, "{state}");
+        assert_eq!(ui.clip.join_err.get(), err, "{state}");
+        assert!(!ui.busy.get(), "{state}：测试里没有通道，什么都不发");
+    }
+    assert_eq!(
+        REPLACE_WARN,
+        "加入后本机会离开当前互通圈，与原来圈里的设备不再互通。"
+    );
+}
+
+/// 说明行：C 态说同库设备自动互通；A / B 附近已有同圈设备时说不用再配对；都不是就不出。按钮不因它隐藏。
+#[test]
+fn pair_note_conditions() {
+    assert_eq!(pair_note(KeyState::Locked, 0), SHARED_KEY_NOTE);
+    assert_eq!(pair_note(KeyState::Locked, 2), SHARED_KEY_NOTE);
+    assert_eq!(pair_note(KeyState::Free, 1), NEARBY_SAME_CIRCLE_NOTE);
+    assert_eq!(pair_note(KeyState::Circle, 1), NEARBY_SAME_CIRCLE_NOTE);
+    assert_eq!(pair_note(KeyState::Free, 0), "");
+    assert_eq!(pair_note(KeyState::Circle, 0), "");
+    assert_eq!(
+        SHARED_KEY_NOTE,
+        "已通过文件同步共用同一把密钥，同一局域网内的设备开启「同步剪贴板」后会自动互通。"
+    );
+
+    let ui = SyncUi::new();
+    ui.clip.enabled.set(true);
+    ui.apply_status(&status_in("free"));
+    ui.on_clip_peers(0, Ok(json!({ "peers": [], "pairing": [] })));
+    assert_eq!(ui.clip.pair_note.get(), "");
+    ui.on_clip_peers(0, Ok(reply(Value::Null)));
+    assert_eq!(
+        ui.clip.pair_note.get(),
+        NEARBY_SAME_CIRCLE_NOTE,
+        "附近有同圈设备"
+    );
+    ui.apply_status(&status_in("locked"));
+    assert_eq!(ui.clip.pair_note.get(), SHARED_KEY_NOTE);
+}
+
+/// 圈号显示在状态行标题下，状态值本身仍是一行；没有密钥不显示。
+#[test]
+fn circle_label_is_shown_beside_the_single_line_status() {
+    assert_eq!(circle_label("ab12cd"), "互通圈 ab12cd");
+    assert_eq!(circle_label(""), "");
+    let ui = SyncUi::new();
+    ui.apply_clip_form(&saved_on());
+    ui.apply_status(&status_in("free"));
+    assert_eq!(ui.clip.circle.get(), "互通圈 ab12cd");
+    assert!(!ui.clip.status.get().contains("互通圈"), "不进状态值");
+    assert!(!ui.clip.status.get().contains('\n'));
+    ui.apply_status(&status_in("none"));
+    assert_eq!(ui.clip.circle.get(), "");
+}
+
+/// 发码框写明对方只拿到密钥（C 态也能发码的前提）。
+#[test]
+fn host_dialog_says_joiner_gets_no_credentials() {
+    assert!(HOST_NO_CREDENTIALS.contains("同步密钥") && HOST_NO_CREDENTIALS.contains("存储"));
+}
+
+/// 同步状态每几秒到一次：同值不写信号（`Signal::set` 不判等，写了就会让依赖它的行重排）。
+#[test]
+fn repeated_status_does_not_touch_circle_signals() {
+    let ui = SyncUi::new();
+    ui.clip.enabled.set(true);
+    ui.apply_status(&status_in("circle"));
+    ui.on_clip_peers(0, Ok(reply(Value::Null)));
+    let vs = |ui: &SyncUi| {
+        (
+            ui.clip.key_state.version(),
+            ui.clip.circle.version(),
+            ui.clip.pair_desc.version(),
+            ui.clip.pair_note.version(),
+        )
+    };
+    let before = vs(&ui);
+    for _ in 0..3 {
+        ui.apply_status(&status_in("circle"));
+        ui.on_clip_peers(0, Ok(reply(Value::Null)));
+    }
+    assert_eq!(vs(&ui), before);
+}
+
+/// 模拟依赖圈状态的 effect：任一信号版本变了就当一帧重排再跑一遍状态与轮询，`n` 帧后还在变几次。
+fn circle_frames(ui: &SyncUi, last: &mut (u64, u64, u64, u64), n: usize) -> usize {
+    let mut fired = 0;
+    for _ in 0..n {
+        let v = (
+            ui.clip.key_state.version(),
+            ui.clip.circle.version(),
+            ui.clip.pair_desc.version(),
+            ui.clip.pair_note.version(),
+        );
+        if v != *last {
+            *last = v;
+            fired += 1;
+            ui.update_clip_circle();
+        }
+    }
+    fired
+}
+
+#[test]
+fn circle_signals_settle_after_state_changes() {
+    let ui = SyncUi::new();
+    ui.clip.enabled.set(true);
+    let mut last = (0, 0, 0, 0);
+    let mut total = 0;
+    for st in ["free", "circle", "locked", "locked", "circle"] {
+        ui.apply_status(&status_in(st));
+        ui.on_clip_peers(0, Ok(reply(Value::Null)));
+        total += circle_frames(&ui, &mut last, 3);
+    }
+    assert!(total <= 5, "每次状态变化至多触发一次: {total}");
+    assert_eq!(circle_frames(&ui, &mut last, 10), 0, "静止后不再变");
 }
 
 #[test]
@@ -343,11 +464,12 @@ fn join_errors_map_to_actionable_text() {
     assert!(t.contains("重新打开"), "{t}");
     let (k, _) = join_error("没找到该设备，请确认对方已打开配对窗口");
     assert_eq!(k, JoinFail::NotFound);
-    // 文件同步开着、对方是另一把密钥：说清楚可在对方导入本机配置文本，重置不是唯一办法
+    // 文件同步开着、对方是另一把密钥：先给「在对方导入本机配置文本」，其次关闭文件同步，不提重置
     let (k, t) = join_error("这台设备的文件同步正在使用另一把同步密钥，不能被配对码换掉。");
     assert_eq!(k, JoinFail::FilesOn);
+    assert!(t.contains("配置文本") && t.contains("存储设置"), "{t}");
     assert!(
-        t.contains("配置文本") && t.contains("存储设置") && t.contains("或在本机重置同步"),
+        t.find("关闭文件同步") > t.find("配置文本") && !t.contains("重置同步"),
         "{t}"
     );
     let (k, t) = join_error("配对失败: 配对消息格式错误");
@@ -357,7 +479,7 @@ fn join_errors_map_to_actionable_text() {
 
 #[test]
 fn wrong_code_keeps_the_dialog_and_clears_the_input() {
-    let ui = joining(false);
+    let ui = joining("none");
     ui.clip.join_code.set("000000".into());
     ui.on_pair_joined(Err("配对码不对，或对方的配对窗口已关闭".into()));
     assert!(ui.clip.join_dialog.get(), "错码可以再试");
@@ -375,7 +497,7 @@ fn bad_try(ui: &SyncUi) {
 #[test]
 fn third_wrong_code_says_discarded_and_asks_to_reopen_on_the_host() {
     // 后端加入端只会收到 BadCode，作废要靠连续错码次数推断
-    let ui = joining(false);
+    let ui = joining("none");
     bad_try(&ui);
     assert!(!ui.clip.join_err.get().contains("已作废"));
     bad_try(&ui);
@@ -388,7 +510,7 @@ fn third_wrong_code_says_discarded_and_asks_to_reopen_on_the_host() {
 
 #[test]
 fn wrong_code_reports_remaining_tries() {
-    let ui = joining(false);
+    let ui = joining("none");
     bad_try(&ui);
     assert!(
         ui.clip.join_err.get().contains("2 次"),
@@ -400,7 +522,7 @@ fn wrong_code_reports_remaining_tries() {
 #[test]
 fn device_vanishing_after_a_wrong_code_says_window_closed_not_too_many_tries() {
     // 没到 3 次就消失：可能是对方取消、超时或被别人配走，不能说「输错次数过多」
-    let ui = joining(false);
+    let ui = joining("none");
     bad_try(&ui);
     ui.on_clip_peers(0, Ok(json!({ "peers": [], "pairing": [], "window": null })));
     let e = ui.clip.join_err.get();
@@ -410,7 +532,7 @@ fn device_vanishing_after_a_wrong_code_says_window_closed_not_too_many_tries() {
 
 #[test]
 fn retry_after_the_window_is_gone_shows_closed_not_a_raw_error() {
-    let ui = joining(false);
+    let ui = joining("none");
     ui.clip.join_code.set("123456".into());
     ui.on_pair_joined(Err("连接配对设备失败: Connection refused".into()));
     let e = ui.clip.join_err.get();
@@ -419,7 +541,7 @@ fn retry_after_the_window_is_gone_shows_closed_not_a_raw_error() {
 
 #[test]
 fn successful_join_forgets_the_wrong_code_count() {
-    let ui = joining(false);
+    let ui = joining("none");
     bad_try(&ui);
     bad_try(&ui);
     ui.on_pair_joined(Ok(json!({ "ok": true, "host_device": "d" })));
@@ -451,7 +573,7 @@ fn pick_follows_the_device_not_the_list_position() {
 
 #[test]
 fn closed_window_error_is_shown_in_the_dialog() {
-    let ui = joining(false);
+    let ui = joining("none");
     ui.on_pair_joined(Err("配对失败: 配对窗口已关闭".into()));
     assert!(ui.clip.join_dialog.get());
     assert!(ui.clip.join_err.get().contains("窗口"));
@@ -459,7 +581,7 @@ fn closed_window_error_is_shown_in_the_dialog() {
 
 #[test]
 fn successful_join_closes_dialogs_and_refreshes_without_keeping_the_code() {
-    let ui = joining(true);
+    let ui = joining("circle");
     ui.clip.join_code.set("123456".into());
     ui.clip.replace_dialog.set(true);
     ui.on_pair_joined(Ok(
@@ -472,7 +594,7 @@ fn successful_join_closes_dialogs_and_refreshes_without_keeping_the_code() {
 
 #[test]
 fn closing_the_join_dialog_forgets_code_and_error() {
-    let ui = joining(false);
+    let ui = joining("none");
     ui.clip.join_code.set("123456".into());
     ui.clip.join_err.set("x".into());
     ui.close_pair_join();
@@ -632,26 +754,6 @@ fn advanced_dialog_edits_a_draft_and_cancel_keeps_nothing() {
     assert!(ui.clip.take_toast().is_some_and(|(ok, _)| !ok));
 }
 
-// ───────────────────────────── 已有密钥的判断 ─────────────────────────────
-
-#[test]
-fn pure_clip_device_with_local_key_still_asks_before_replacing() {
-    // 无存储：joined 恒假，has_key 为真 —— 这才是后端会产生的状态
-    let ui = joining(true);
-    assert!(!ui.last_status.borrow().joined && ui.last_status.borrow().has_key);
-    ui.clip.join_code.set("123456".into());
-    ui.request_join();
-    assert!(ui.clip.replace_dialog.get());
-}
-
-#[test]
-fn device_without_any_key_joins_without_asking() {
-    let ui = joining(false);
-    ui.clip.join_code.set("123456".into());
-    ui.request_join();
-    assert!(!ui.clip.replace_dialog.get());
-}
-
 // ───────────────────────────── 轮询与回收 ─────────────────────────────
 
 #[test]
@@ -727,7 +829,7 @@ fn frames_until_stable(ui: &SyncUi, last: &mut u64, n: usize) -> usize {
 
 #[test]
 fn repicking_the_same_device_does_not_touch_the_signal() {
-    let ui = joining(false);
+    let ui = joining("none");
     let v = ui.clip.join_pick.version();
     ui.pick_join_device(0);
     ui.pick_join_device(0);
@@ -742,7 +844,7 @@ fn repicking_the_same_device_does_not_touch_the_signal() {
 
 #[test]
 fn pick_effect_settles_after_opening_the_join_dialog() {
-    let ui = joining(false);
+    let ui = joining("none");
     let mut last = 0;
     // 打开框、列表轮询若干轮，期间 effect 随帧触发：必须很快静止
     let mut total = frames_until_stable(&ui, &mut last, 3);

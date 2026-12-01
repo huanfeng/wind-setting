@@ -32,6 +32,31 @@ pub(crate) fn phase_text(phase: &str) -> String {
     }
 }
 
+/// 本机所处的互通圈状态（core `key_state`，设计 `WindInput/docs/design/sync-clipboard.md` §3.1）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum KeyState {
+    /// 还没有同步密钥。
+    #[default]
+    None,
+    /// A：本机生成、从没给过别的设备。
+    Free,
+    /// B：密钥已与别的设备共用，文件同步没开。
+    Circle,
+    /// C：文件同步开着，密钥属于同步库，不能被配对换掉。
+    Locked,
+}
+
+impl KeyState {
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "free" => KeyState::Free,
+            "circle" => KeyState::Circle,
+            "locked" => KeyState::Locked,
+            _ => KeyState::None,
+        }
+    }
+}
+
 /// 状态快照（`sync.status` 的应答 / `sync.statusChanged` 的载荷）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct StatusView {
@@ -57,6 +82,10 @@ pub(crate) struct StatusView {
     pub joined: bool,
     /// 本机持有同步密钥（无存储时 `joined` 恒假，要看这个）。
     pub has_key: bool,
+    /// 互通圈状态：决定「加入设备」可不可用、要不要先确认。
+    pub key_state: KeyState,
+    /// 互通圈号（6 位 hex，由密钥单向派生）；没有密钥为空。
+    pub circle: String,
     /// 本机设备号。
     pub device: String,
     /// 本机在名册里的显示名（设置里没填时是同步进程取的默认名；从没跑过同步时为空）。
@@ -567,6 +596,8 @@ impl StatusView {
             login: v.get("login").and_then(LoginView::parse),
             joined: b("joined"),
             has_key: b("has_key"),
+            key_state: KeyState::parse(&s("key_state")),
+            circle: s("circle"),
             device: s("device"),
             device_name: s("device_name"),
             group: s("group"),

@@ -2204,6 +2204,22 @@ fn clip_option_write_keeps_enabled_and_other_settings() {
 }
 
 #[test]
+fn status_parses_key_state_and_circle() {
+    for (raw, want) in [
+        ("none", KeyState::None),
+        ("free", KeyState::Free),
+        ("circle", KeyState::Circle),
+        ("locked", KeyState::Locked),
+        ("", KeyState::None),
+    ] {
+        let s = StatusView::parse(&json!({ "key_state": raw, "circle": "ab12cd" }));
+        assert_eq!(s.key_state, want, "{raw}");
+        assert_eq!(s.circle, "ab12cd");
+    }
+    assert_eq!(StatusView::parse(&json!({})).key_state, KeyState::None);
+}
+
+#[test]
 fn status_parses_has_key_separately_from_joined() {
     let s = StatusView::parse(&json!({ "installed": true, "joined": false, "has_key": true }));
     assert!(s.has_key && !s.joined);

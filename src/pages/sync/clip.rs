@@ -5,8 +5,9 @@
 //! - 附近设备与配对窗口状态都来自 `clip_peers`：开着时由一条后台线程轮询（平时 8 秒，配对框开着 1 秒），
 //!   结果经 [`SyncMsg::ClipPeers`] 回 UI 线程。
 //! - 配对码只出现在「添加设备」框里（发码端）与「加入设备」框的输入里；框关即清，不进日志、不进提示。
-//! - 加入端：已有同步密钥时先确认（配对会换掉它）；文件同步开着时不换密钥：同一把回「无需配对」，不同的拒绝。
-//!   本机已有密钥且已加入文件同步时卡里不给配对按钮，改为说明（同一把密钥的设备自动互通）。
+//! - 互通圈三态（core `key_state`，设计 §3.1–3.2）：「添加设备」任何状态都给；「加入设备」在 A（自由）直接加入，
+//!   B（在圈里）先确认会离开当前互通圈，C（文件同步锁定）灰掉并在行说明里写原因与办法。
+//!   C 态或附近已有同圈设备时另加一行说明（不替换按钮）；状态行标题下显示圈号。
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -21,7 +22,9 @@ use windui::prelude::*;
 use super::dialogs::{btn, btn2, dialog_frame_w, muted, tone};
 use super::{SyncMsg, SyncUi, model::*, page::NAV};
 use crate::rpc;
-use crate::widgets::{CardItem, card_pad, list_row, section_items, setting_row};
+use crate::widgets::{
+    CardItem, card_pad, list_row, section_items, setting_row, setting_row_desc_signal,
+};
 use wind_sync_ipc::{CLIP_IMAGE_DEFAULT_MB, CLIP_IMAGE_MAX_MB};
 
 pub(super) const CLIP_TITLE: &str = "同步剪贴板";
@@ -40,7 +43,9 @@ pub(super) const BTN_ADVANCED: &str = "高级选项…";
 pub(super) const ROW_IMAGE_MAX: &str = "单张图片上限";
 pub(super) const IMAGE_MAX_HINT: &str = "仅同一局域网内同步；大图传输较慢";
 pub(super) const ROW_PAIR: &str = "设备配对";
-pub(super) const PAIR_DESC: &str = "给新设备配对，或让本机加入另一台设备的同步圈";
+pub(super) const PAIR_DESC: &str = "给新设备配对，或让本机加入另一台设备的互通圈";
+/// C 态「加入设备」灰掉时，行说明换成这句（原因 + 办法）。
+pub(crate) const JOIN_LOCKED_REASON: &str = "本机已开启文件同步，密钥属于同步库，不能加入别的设备；要互通请在对方导入本机的配置文本，或先关闭本机的文件同步";
 pub(super) const BTN_PAIR_ADD: &str = "添加设备…";
 pub(super) const BTN_PAIR_JOIN: &str = "加入设备…";
 /// 附近一台设备都没有时的提示。
@@ -57,7 +62,10 @@ const ID_CONFLICT_HINT: &str = "局域网里另有一台设备与本机设备号
 /// Windows 上附近一台设备都看不到时。
 const FIREWALL_HINT: &str = "若曾弹出 Windows 防火墙提示，请允许「专用网络」";
 
-pub(super) const REPLACE_WARN: &str = "此设备已有同步密钥。加入后将改用对方的密钥；若这台设备此前和别的设备配对或同步过，那些设备将不再与它互通。确定要加入吗？";
+/// B 态加入前的确认（A 态不问：本机密钥没给过别人，换掉不影响任何设备）。
+pub(super) const REPLACE_WARN: &str = "加入后本机会离开当前互通圈，与原来圈里的设备不再互通。";
+/// 发码框里的说明：加入方只拿到密钥。
+pub(crate) const HOST_NO_CREDENTIALS: &str = "对方只会拿到同步密钥，不会拿到本机的存储设置与密码。";
 
 /// 同一个码最多输错几次（与发码端一致）。
 const MAX_TRIES: u32 = 3;
@@ -67,12 +75,15 @@ const EXHAUSTED_TEXT: &str =
 const CLOSED_TEXT: &str =
     "对方的配对窗口已关闭（超时、已作废或被取消）。请在原设备上重新打开「添加设备」。";
 
-const FILES_ON_ADVICE: &str = "这台设备的文件同步正在使用另一把同步密钥，不能被配对码换掉。要让两台设备互通，可在「添加设备」的那台设备上导入本机的配置文本（它的存储设置也会一并换成本机的），或在本机重置同步后再加入。";
-/// 已通过文件同步共用同一把密钥：不必配对。
+const FILES_ON_ADVICE: &str = "这台设备的文件同步正在使用另一把同步密钥，不能被配对码换掉。要让两台设备互通，可在「添加设备」的那台设备上导入本机的配置文本（它的存储设置也会一并换成本机的）；或先在本机关闭文件同步再加入（本机会离开原来的同步库）。";
+/// C 态的说明行：同库设备不用配对。
 pub(crate) const SHARED_KEY_NOTE: &str =
-    "已通过文件同步共用同一把密钥，同一局域网内的设备开启「同步剪贴板」后会自动互通，无需配对。";
+    "已通过文件同步共用同一把密钥，同一局域网内的设备开启「同步剪贴板」后会自动互通。";
+/// A / B 态、附近已有同圈设备时的说明行（它们不一定是经文件同步共用的密钥，不能沿用上一句）。
+pub(crate) const NEARBY_SAME_CIRCLE_NOTE: &str =
+    "附近设备与本机在同一个互通圈，已自动互通，无需配对。";
 /// 加入时发现两台本就是同一把密钥。
-pub(crate) const ALREADY_SHARED_TEXT: &str = "两台设备已经使用同一把同步密钥，无需配对";
+pub(crate) const ALREADY_SHARED_TEXT: &str = "已在同一个互通圈，无需配对";
 
 // ───────────────────────────── 纯逻辑 ─────────────────────────────
 
@@ -192,7 +203,7 @@ pub(crate) fn joined_text(v: &Value) -> String {
     if v.get("already_shared").and_then(Value::as_bool) == Some(true) {
         return ALREADY_SHARED_TEXT.to_string();
     }
-    let base = "已加入对方的同步圈，本机现在与它同步剪贴板";
+    let base = "已加入对方的互通圈，本机现在与它同步剪贴板";
     match v.get("device").and_then(Value::as_str) {
         Some(dev) if v.get("renamed").and_then(Value::as_bool) == Some(true) => {
             format!("{base}；本机设备号与对方相同，已改为 {dev}")
@@ -201,9 +212,48 @@ pub(crate) fn joined_text(v: &Value) -> String {
     }
 }
 
-/// 本机已有密钥且文件同步已加入：同一把密钥的设备自动互通，卡里不给配对按钮，改为说明。
-pub(crate) fn key_shared_by_files(saved: &Form, has_key: bool, joined: bool) -> bool {
-    has_key && joined && saved.enabled && !saved.backend_blank()
+/// 配对两个按钮各自可不可用（不含「忙」）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PairButtons {
+    pub add: bool,
+    pub join: bool,
+}
+
+/// 「添加设备」任何状态都可用（C 态发码，对方只拿到密钥）；「加入设备」只有 C 态不可用。
+pub(crate) fn pair_buttons(state: KeyState) -> PairButtons {
+    PairButtons {
+        add: true,
+        join: state != KeyState::Locked,
+    }
+}
+
+/// 配对行的说明：C 态换成「为什么不能加入、该怎么办」。
+pub(crate) fn pair_desc(state: KeyState) -> &'static str {
+    if pair_buttons(state).join {
+        PAIR_DESC
+    } else {
+        JOIN_LOCKED_REASON
+    }
+}
+
+/// 配对行下的附加说明（不替换按钮）：C 态说同库设备自动互通；否则附近已有同圈设备时说明不用再配对。
+pub(crate) fn pair_note(state: KeyState, peers: usize) -> &'static str {
+    if state == KeyState::Locked {
+        SHARED_KEY_NOTE
+    } else if peers > 0 {
+        NEARBY_SAME_CIRCLE_NOTE
+    } else {
+        ""
+    }
+}
+
+/// 状态行标题下的圈号；没有密钥时为空。
+pub(crate) fn circle_label(circle: &str) -> String {
+    if circle.is_empty() {
+        String::new()
+    } else {
+        format!("互通圈 {circle}")
+    }
 }
 
 /// 设备显示名：名册里有就用名册的名字，没有（没开文件同步时没有名册）用设备号。
@@ -262,7 +312,7 @@ pub(crate) fn poll_every_ms(pairing_dialog_open: bool, failed: bool) -> u64 {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum JoinPlan {
     Reject(String),
-    /// 本机已有同步密钥：先让用户确认会被换掉。
+    /// 本机在别的互通圈里（B）：先让用户确认会离开它。
     Confirm,
     Send,
 }
@@ -272,18 +322,19 @@ fn code_ok(code: &str) -> bool {
     c.len() == 6 && c.bytes().all(|b| b.is_ascii_digit())
 }
 
-pub(crate) fn join_plan(saved: &Form, has_key: bool, peer: Option<&str>, code: &str) -> JoinPlan {
+pub(crate) fn join_plan(state: KeyState, peer: Option<&str>, code: &str) -> JoinPlan {
+    // 按钮在 C 态已灰掉；状态在框开着时变了也不发
+    if !pair_buttons(state).join {
+        return JoinPlan::Reject(JOIN_LOCKED_REASON.to_string());
+    }
     if peer.is_none() {
         return JoinPlan::Reject("请先在列表里选择要加入的设备".to_string());
     }
     if !code_ok(code) {
         return JoinPlan::Reject("请输入对方设备上显示的 6 位数字".to_string());
     }
-    // 文件同步开着时密钥不会被换掉（同一把回「无需配对」，不同的拒绝），不必先确认
-    if saved.enabled && !saved.backend_blank() {
-        return JoinPlan::Send;
-    }
-    if has_key {
+    // 只有 B 要确认：A 的密钥没给过别人，换掉不影响任何设备；对方若本就同圈，后端回「无需配对」
+    if state == KeyState::Circle {
         JoinPlan::Confirm
     } else {
         JoinPlan::Send
@@ -371,8 +422,14 @@ pub(super) struct ClipUi {
     pub status: Signal<String>,
     /// 卡底的补充说明；空则不显示。
     pub note: Signal<String>,
-    /// 已通过文件同步共用同一把密钥（[`key_shared_by_files`]）：不显示配对按钮。
-    pub shared: Signal<bool>,
+    /// 互通圈状态（来自同步状态）。
+    pub key_state: Signal<KeyState>,
+    /// 状态行标题下的「互通圈 ab12cd」（[`circle_label`]）。
+    pub circle: Signal<String>,
+    /// 配对行的说明（[`pair_desc`]）。
+    pub pair_desc: Signal<String>,
+    /// 配对行下的附加说明（[`pair_note`]）；空则不显示。
+    pub pair_note: Signal<String>,
     pub adv_dialog: Signal<bool>,
     /// 高级选项框里的单张图片上限（MB）草稿；保存时才写。
     pub adv_image_mb: Signal<f64>,
@@ -412,7 +469,10 @@ impl ClipUi {
             notify: signal(0),
             status: signal(status_line(false, 0, "")),
             note: signal(String::new()),
-            shared: signal(false),
+            key_state: signal(KeyState::None),
+            circle: signal(String::new()),
+            pair_desc: signal(PAIR_DESC.to_string()),
+            pair_note: signal(String::new()),
             adv_dialog: signal(false),
             adv_image_mb: signal(CLIP_IMAGE_DEFAULT_MB as f64),
             peers: signal(Vec::new()),
@@ -494,17 +554,22 @@ impl SyncUi {
         }
     }
 
-    /// 配对按钮还是「无需配对」说明：随同步状态与已保存设置更新。
-    pub(super) fn update_clip_shared(&self) {
-        let st = self.last_status.borrow();
-        let shared = key_shared_by_files(&self.saved.borrow(), st.has_key, st.joined);
-        if self.clip.shared.get() != shared {
-            self.clip.shared.set(shared);
-        }
+    /// 互通圈状态、圈号与配对行的说明：随同步状态与附近设备更新。都只在值变了才写——
+    /// 状态每几秒到一次，`Signal::set` 不判等，同值也会让依赖它的行重排。
+    pub(super) fn update_clip_circle(&self) {
+        let (state, circle) = {
+            let st = self.last_status.borrow();
+            (st.key_state, circle_label(&st.circle))
+        };
+        let peers = self.clip.raw.borrow().peers.len();
+        set_changed(self.clip.key_state, state);
+        set_changed(self.clip.circle, circle);
+        set_changed(self.clip.pair_desc, pair_desc(state).to_string());
+        set_changed(self.clip.pair_note, pair_note(state, peers).to_string());
     }
 
     fn update_clip_status(&self) {
-        self.update_clip_shared();
+        self.update_clip_circle();
         let enabled = self.clip.enabled.get();
         let (peers, conflict) = {
             let raw = self.clip.raw.borrow();
@@ -923,8 +988,7 @@ impl SyncUi {
             return;
         }
         let plan = join_plan(
-            &self.saved.borrow(),
-            self.last_status.borrow().has_key,
+            self.last_status.borrow().key_state,
             peer.as_deref(),
             &self.clip.join_code.get(),
         );
@@ -1031,7 +1095,7 @@ pub(super) fn clip_card(ui: &SyncUi, tab: Signal<usize>) -> Element {
         move || notify.version(),
         move || u_notify.set_clip_notify(notify.get()),
     );
-    let (note, shared) = (c.note, c.shared);
+    let (note, key_state, pair_note) = (c.note, c.key_state, c.pair_note);
     let peers = c.peers;
     let list = Element::switcher(peers, move |ps: Vec<(String, String)>| {
         let mut col = Element::col().width_match();
@@ -1072,9 +1136,10 @@ pub(super) fn clip_card(ui: &SyncUi, tab: Signal<usize>) -> Element {
                     .child(tab_watch),
             )),
             CardItem::RowWhen(
-                setting_row(
+                // 圈号放在「状态」标题下的说明位，不给单行的状态值加第二行
+                setting_row_desc_signal(
                     "状态",
-                    None,
+                    c.circle,
                     Element::label_signal(c.status)
                         .font_size(13.0)
                         .fg_role(Role::TextMuted)
@@ -1127,33 +1192,37 @@ pub(super) fn clip_card(ui: &SyncUi, tab: Signal<usize>) -> Element {
             ),
             CardItem::BareWhen(list, vis(move || enabled.get() && !peers.get().is_empty())),
             CardItem::RowWhen(
-                Element::label(SHARED_KEY_NOTE)
-                    .font_size(12.5)
-                    .fg_role(Role::TextMuted)
-                    .width_match()
-                    .max_lines(3)
-                    .padding_xy(0, 10),
-                vis(move || enabled.get() && shared.get()),
-            ),
-            CardItem::RowWhen(
-                setting_row(
+                setting_row_desc_signal(
                     ROW_PAIR,
-                    Some(PAIR_DESC),
+                    c.pair_desc,
                     Element::row()
                         .cross(Align::Center)
                         .spacing(8)
                         .child(
                             btn2(BTN_PAIR_ADD)
-                                .enabled_when(move || !busy.get())
+                                .enabled_when(move || {
+                                    !busy.get() && pair_buttons(key_state.get()).add
+                                })
                                 .on_click(move |_| u_add.open_pair_host()),
                         )
                         .child(
                             btn(BTN_PAIR_JOIN)
-                                .enabled_when(move || !busy.get())
+                                .enabled_when(move || {
+                                    !busy.get() && pair_buttons(key_state.get()).join
+                                })
                                 .on_click(move |_| u_join.open_pair_join()),
                         ),
                 ),
-                vis(move || enabled.get() && !shared.get()),
+                vis(on),
+            ),
+            CardItem::RowWhen(
+                Element::label_signal(pair_note)
+                    .font_size(12.5)
+                    .fg_role(Role::TextMuted)
+                    .width_match()
+                    .max_lines(3)
+                    .padding_xy(0, 10),
+                vis(move || enabled.get() && !pair_note.get().is_empty()),
             ),
             CardItem::RowWhen(
                 Element::label_signal(note)
@@ -1251,6 +1320,7 @@ fn host_dialog(ui: &SyncUi) -> Element {
         .child(muted(
             "在另一台设备上打开「加入设备」，选择本机并输入下面的 6 位数字。码只能用一次，输错 3 次即作废。",
         ))
+        .child(muted(HOST_NO_CREDENTIALS))
         .child(
             Element::label_signal(code.map(|c| spaced(c)))
                 .font_family("Consolas")
@@ -1370,7 +1440,7 @@ fn replace_dialog(ui: &SyncUi) -> Element {
         .spacing(8)
         .child(btn2("取消").on_click(move |_| visible.set(false)))
         .child(
-            Element::button("换用并加入")
+            Element::button("加入")
                 .small()
                 .danger()
                 .enabled_when(move || !busy.get())
@@ -1378,7 +1448,7 @@ fn replace_dialog(ui: &SyncUi) -> Element {
         );
     Element::dialog_closable(
         visible,
-        dialog_frame_w(460, "换用对方的同步密钥", b, footer),
+        dialog_frame_w(460, "离开当前互通圈", b, footer),
         move |_| visible.set(false),
     )
 }

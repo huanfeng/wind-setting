@@ -763,7 +763,7 @@ impl SyncUi {
         });
         self.mass_text.set(pick(ErrorKind::MassDelete, text));
         *self.last_status.borrow_mut() = s.clone();
-        self.update_clip_shared();
+        self.update_clip_circle();
         self.update_pending_line();
         // 一轮同步刚成功而名册里还看不到别的设备：重读一次（别的设备常是这一轮才出现的）
         let seen = self.last_ok_seen.replace(s.last_ok);
