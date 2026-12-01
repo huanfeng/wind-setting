@@ -1,5 +1,5 @@
 {
-  "appVersion": "0.133.0",
+  "appVersion": "0.134.0",
   "configKeys": [
     {
       "default": "wubi86",
@@ -753,6 +753,11 @@
       "default": [],
       "key": "schema.frequency.exclude_blocks",
       "type": "strlist"
+    },
+    {
+      "default": false,
+      "key": "input.caret_scoped_candidates",
+      "type": "bool"
     },
     {
       "default": "smart",
