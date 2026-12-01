@@ -1675,10 +1675,15 @@ fn needs_login_cases() {
     let off = official_form();
     let ok = StatusView {
         has_secret: true,
+        phase: "idle".into(),
         ..StatusView::default()
     };
     assert!(!needs_login(&off, &ok));
-    assert!(needs_login(&off, &StatusView::default()), "没有令牌");
+    let no_token = StatusView {
+        phase: "needs_setup".into(),
+        ..StatusView::default()
+    };
+    assert!(needs_login(&off, &no_token), "没有令牌");
     let expired = StatusView {
         last_error: Some(wind_sync_ipc::RELOGIN.into()),
         ..ok.clone()
@@ -1689,7 +1694,7 @@ fn needs_login_cases() {
         ..ok.clone()
     };
     assert!(!needs_login(&off, &other));
-    assert!(!needs_login(&webdav_form(), &StatusView::default()));
+    assert!(!needs_login(&webdav_form(), &no_token));
 }
 
 #[test]
@@ -1960,4 +1965,21 @@ fn device_list_refreshes_after_the_first_sync_when_it_looks_incomplete() {
     assert!(!should_refresh_devices(Some(100), Some(100), 0));
     assert!(!should_refresh_devices(Some(100), None, 0));
     assert!(!should_refresh_devices(None, None, 0));
+}
+
+/// 同步进程还没连上核心（阶段「启动中」）时，状态里的 has_secret 只是默认值，不能据此判成未登录：
+/// 升级后服务刚重启那几秒打开同步页，已登录的用户会被误判成「没有登录」。
+#[test]
+fn needs_login_ignores_the_status_while_the_sync_process_is_starting() {
+    let off = Form {
+        kind: StorageKind::Official,
+        ..Form::default()
+    };
+    let starting = StatusView::parse(&json!({ "phase": "starting", "has_secret": false }));
+    assert!(!needs_login(&off, &starting), "启动中不下结论");
+    let empty_phase = StatusView::parse(&json!({ "has_secret": false }));
+    assert!(!needs_login(&off, &empty_phase), "还没有阶段：同样不下结论");
+    // 同步进程报了阶段、确实没有令牌：照常要求登录
+    let idle = StatusView::parse(&json!({ "phase": "needs_setup", "has_secret": false }));
+    assert!(needs_login(&off, &idle));
 }

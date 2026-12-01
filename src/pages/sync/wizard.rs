@@ -212,16 +212,22 @@ pub(crate) fn official_login_steps(method: &str, expect: Option<&str>) -> Vec<St
     vec![("sync.command", json!({ "op": "login_start", "args": args }))]
 }
 
-/// 登录成功后：存设置（启用、切到这个账号，同步进程这时才把令牌写进机密）→ 测试连接 → 读状态。
-pub(crate) fn official_bind_steps(form: &Form, account_id: &str, account: &str) -> Vec<Step> {
-    let on = Form {
+/// 登录绑定存下去的那份设置：启用、存储切到这个官方账号。绑定成功后向导底稿与页面的「已保存设置」
+/// 都要换成它，否则之后再存设置时账号是空的。
+pub(crate) fn official_bound_form(form: &Form, account_id: &str, account: &str) -> Form {
+    Form {
         enabled: true,
         kind: StorageKind::Official,
         official_account_id: account_id.to_string(),
         official_account: account.to_string(),
         skip_cert_verify: false,
         ..form.clone()
-    };
+    }
+}
+
+/// 登录成功后：存设置（启用、切到这个账号，同步进程这时才把令牌写进机密）→ 测试连接 → 读状态。
+pub(crate) fn official_bind_steps(form: &Form, account_id: &str, account: &str) -> Vec<Step> {
+    let on = official_bound_form(form, account_id, account);
     let mut steps = save_steps(on.to_settings(), vec![("test_connection", json!({}))]);
     steps.push(("sync.status", json!({})));
     steps
@@ -671,23 +677,7 @@ impl SyncUi {
                 self.start_connect(new);
             }
             // 选好内容：存进设置，再去内容步之后的地方（存储设置已在连接测试那步存下）。
-            WizStep::Content => {
-                let base = self
-                    .wiz_sent
-                    .borrow()
-                    .as_ref()
-                    .map_or_else(|| self.saved.borrow().clone(), |(f, _)| f.clone());
-                let form = Form {
-                    enabled: true,
-                    content: self.wiz_content_now(),
-                    ..base
-                };
-                let steps = vec![(
-                    "sync.setSettings",
-                    json!({ "settings": form.to_settings() }),
-                )];
-                self.spawn_wizard(WizOp::Content, steps);
-            }
+            WizStep::Content => self.spawn_wizard(WizOp::Content, self.content_step_steps()),
             WizStep::Test if self.wiz_test_ok.get() => self.after_connected(
                 WizStep::Test,
                 self.wiz_joined.get(),
@@ -796,6 +786,24 @@ impl SyncUi {
             }
             _ => self.go(next, from, mode),
         }
+    }
+
+    /// 内容步「下一步」发的命令：以向导里最近一次存下去的设置为底，叠上这一步选的内容。
+    pub(super) fn content_step_steps(&self) -> Vec<Step> {
+        let base = self
+            .wiz_sent
+            .borrow()
+            .as_ref()
+            .map_or_else(|| self.saved.borrow().clone(), |(f, _)| f.clone());
+        let form = Form {
+            enabled: true,
+            content: self.wiz_content_now(),
+            ..base
+        };
+        vec![(
+            "sync.setSettings",
+            json!({ "settings": form.to_settings() }),
+        )]
     }
 
     /// 进内容步：开关取当前配置；`then` 是选完后去的步骤；`first` 表示内容步排在同步密钥之前。
@@ -1208,6 +1216,15 @@ impl SyncUi {
                 let flag = |k: &str| reply.get(k).and_then(Value::as_bool).unwrap_or(false);
                 self.apply_status(&status);
                 self.settle_login(LoginPhase::Idle);
+                // 绑定存下去的是带账号的设置；向导记着的底稿也要同步，否则内容步再存设置时账号是空的，
+                // 核心回「请先登录清风账号」
+                if let Some((id, account)) = self.login_account.borrow().clone() {
+                    if let Some((f, _)) = self.wiz_sent.borrow_mut().as_mut() {
+                        *f = official_bound_form(f, &id, &account);
+                    }
+                    let bound = official_bound_form(&self.saved.borrow(), &id, &account);
+                    *self.saved.borrow_mut() = bound;
+                }
                 self.wiz_remote_init.set(flag("remote_initialized"));
                 let needs = StatusView::parse(&status).needs_identity;
                 let mode = if self.login_expect.borrow().is_some() && !self.link_mode.get() {

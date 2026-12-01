@@ -1068,7 +1068,14 @@ fn relogin_row_waits_for_first_status() {
     let ui = SyncUi::new();
     official_saved(&ui);
     assert!(!ui.needs_relogin.get());
-    ui.apply_status(&json!({ "installed": true, "joined": true, "has_secret": false }));
+    // 同步进程还在启动：has_secret 只是默认值，不能就此要求重新登录
+    ui.apply_status(
+        &json!({ "installed": true, "joined": true, "has_secret": false, "phase": "starting" }),
+    );
+    assert!(!ui.needs_relogin.get());
+    ui.apply_status(
+        &json!({ "installed": true, "joined": true, "has_secret": false, "phase": "needs_setup" }),
+    );
     assert!(ui.needs_relogin.get());
 }
 

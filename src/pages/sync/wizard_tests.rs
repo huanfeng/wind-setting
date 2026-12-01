@@ -1235,6 +1235,56 @@ fn login_ok_binds_then_follows_test_route() {
     assert_eq!(ui.wiz_step.get(), WizStep::Key);
 }
 
+/// 绑定成功后，页面记着的「已保存设置」也要带上账号：之后改间隔、内容开关、总开关都从它出发，
+/// 账号为空就会被核心拒绝（「请先登录清风账号」）。
+#[test]
+fn saved_settings_carry_the_account_after_official_bind() {
+    let ui = official_wizard();
+    ui.on_wizard(WizOp::LoginStart, Ok(vec![json!({ "url": "https://a/" })]));
+    ui.apply_status(&json!({
+        "installed": true,
+        "login": { "state": "ok", "account_id": "acc-1", "account": "a***@example.com" }
+    }));
+    ui.on_wizard(
+        WizOp::Bind,
+        Ok(vec![
+            json!({ "ok": true }),
+            json!({ "ok": true, "remote_initialized": false, "joined": false }),
+            json!({ "installed": true }),
+        ]),
+    );
+    let saved = ui.saved.borrow();
+    assert_eq!(saved.kind, StorageKind::Official);
+    assert_eq!(saved.official_account_id, "acc-1");
+    assert!(saved.enabled);
+}
+
+/// 官方登录绑定成功后，内容步「下一步」保存的设置要带上刚登录的账号：
+/// 底稿此前还是登录之前那份不带账号的，核心校验会回「请先登录清风账号」，用户点不了下一步。
+#[test]
+fn content_step_after_official_login_saves_with_the_logged_in_account() {
+    let ui = official_wizard();
+    ui.on_wizard(WizOp::LoginStart, Ok(vec![json!({ "url": "https://a/" })]));
+    ui.apply_status(&json!({
+        "installed": true,
+        "login": { "state": "ok", "account_id": "acc-1", "account": "a***@example.com" }
+    }));
+    ui.on_wizard(
+        WizOp::Bind,
+        Ok(vec![
+            json!({ "ok": true }),
+            json!({ "ok": true, "remote_initialized": false, "joined": false }),
+            json!({ "installed": true }),
+        ]),
+    );
+    assert_eq!(ui.wiz_step.get(), WizStep::Content);
+    let steps = ui.content_step_steps();
+    let backend = &steps[0].1["settings"]["backend"];
+    assert_eq!(backend["type"], "official");
+    assert_eq!(backend["account_id"], "acc-1", "{backend}");
+    assert_eq!(steps[0].1["settings"]["enabled"], true);
+}
+
 #[test]
 fn login_error_offers_retry() {
     let ui = official_wizard();

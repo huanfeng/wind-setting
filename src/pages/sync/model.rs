@@ -476,8 +476,13 @@ pub(crate) fn official_writable(o: &OfficialView) -> bool {
 }
 
 /// 官方同步需要（重新）登录：从没登录过（没有令牌），或同步进程报令牌失效。
+///
+/// 同步进程还没连上核心时（阶段为空或「启动中」），状态里的 `has_secret` 只是默认值：升级或重启服务后
+/// 马上打开同步页，已登录的用户会被误判成没有登录，所以那段时间不下结论。
 pub(crate) fn needs_login(saved: &Form, st: &StatusView) -> bool {
+    let settled = !st.phase.is_empty() && st.phase != "starting";
     saved.kind == StorageKind::Official
+        && settled
         && (!st.has_secret || st.last_error.as_deref() == Some(RELOGIN))
 }
 
