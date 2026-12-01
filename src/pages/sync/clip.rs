@@ -21,6 +21,7 @@ use super::dialogs::{btn, btn2, dialog_frame_w, muted, tone};
 use super::{SyncMsg, SyncUi, model::*, page::NAV};
 use crate::rpc;
 use crate::widgets::{CardItem, card_pad, list_row, section_items, setting_row};
+use wind_sync_ipc::{CLIP_IMAGE_DEFAULT_MB, CLIP_IMAGE_MAX_MB};
 
 pub(super) const CLIP_TITLE: &str = "同步剪贴板";
 pub(super) const CLIP_DESC: &str = "在同一局域网的设备之间同步复制的文字";
@@ -28,18 +29,26 @@ pub(super) const ROW_AUTO_WRITE: &str = "自动写入剪贴板";
 pub(super) const AUTO_WRITE_DESC: &str =
     "收到后直接写入本机剪贴板；关闭时输入 cojt 取用，不改动剪贴板";
 pub(super) const ROW_IMAGES: &str = "同步图片";
-pub(super) const IMAGES_DESC: &str = "仅同一局域网内，单张不超过 10 MB";
+pub(super) const IMAGES_DESC: &str = "仅同一局域网内；单张上限在「高级选项」里设";
+pub(super) const ROW_NOTIFY: &str = "接收提示";
+pub(super) const NOTIFY_DESC: &str =
+    "收到时弹出提示：完整（说明怎么取用）、简短（只说来源）或不提示";
+pub(super) const ROW_ADVANCED: &str = "高级选项";
+pub(super) const ADVANCED_DESC: &str = "单张图片上限等";
+pub(super) const BTN_ADVANCED: &str = "高级选项…";
+pub(super) const ROW_IMAGE_MAX: &str = "单张图片上限";
+pub(super) const IMAGE_MAX_HINT: &str = "仅同一局域网内同步；大图传输较慢";
 pub(super) const ROW_PAIR: &str = "设备配对";
 pub(super) const PAIR_DESC: &str = "给新设备配对，或让本机加入另一台设备的同步圈";
 pub(super) const BTN_PAIR_ADD: &str = "添加设备…";
 pub(super) const BTN_PAIR_JOIN: &str = "加入设备…";
-/// 状态行下的固定提示。
+/// 附近一台设备都没有时的提示。
 pub(super) const CLIP_SUBNET_HINT: &str = "只在同一局域网内同步；不同网段的设备本版本不会互相同步";
 
 /// 首次打开的说明（设计稿 §8，加上取用方式）。
 pub(super) const CLIP_INTRO: &str = "复制的文字会端到端加密后，只发给同一局域网内、持有同一把同步密钥的设备，不经过服务器。\n\
 被密码管理器标记的内容不会发送。\n\
-其他设备收到的内容默认不会写进剪贴板：弹出「收到来自…」的提示后，在输入框里输入 cojt 即可取用；也可以在设置里改成自动写入。\n\
+其他设备收到的内容默认不写进剪贴板，在输入框里输入 cojt 取用；打开「自动写入剪贴板」后可直接粘贴。收到时的提示可在「接收提示」里改为简短或关闭。\n\
 Windows 首次使用时可能弹出防火墙提示，请选择「专用网络」；当前网络为公用网络时其他设备连不进来，本机只能发送。";
 
 /// 同圈里另有一台设备号与本机相同的设备（同型号手机常见）。
@@ -128,22 +137,48 @@ pub(crate) fn parse_peers(v: &Value) -> PeersView {
     }
 }
 
-/// 状态行后面的补充提示：撞号优先；Windows 上附近一台都没有时提防火墙。
+/// 卡底的补充说明（只在需要时出现）：撞号优先；附近一台设备都没有时说明跨网段不同步，Windows 上再提防火墙。
 pub(crate) fn status_note(
     enabled: bool,
     peers: usize,
     id_conflict: bool,
     windows: bool,
-) -> Option<&'static str> {
+) -> Option<String> {
     if !enabled {
         None
     } else if id_conflict {
-        Some(ID_CONFLICT_HINT)
+        Some(ID_CONFLICT_HINT.to_string())
     } else if peers == 0 && windows {
-        Some(FIREWALL_HINT)
+        Some(format!("{CLIP_SUBNET_HINT}。{FIREWALL_HINT}"))
+    } else if peers == 0 {
+        Some(CLIP_SUBNET_HINT.to_string())
     } else {
         None
     }
+}
+
+/// 选了第 `idx` 档接收提示：要写的剪贴板设置与步骤；与已保存的相同为 `None`。
+pub(crate) fn notify_plan(saved: &Form, idx: usize) -> Option<(ClipForm, Vec<Step>)> {
+    let n = clip_notify_from_index(idx);
+    (saved.clip.notify != n).then(|| {
+        let clip = ClipForm {
+            notify: n,
+            ..saved.clip
+        };
+        (clip, clip_option_steps(saved, |c| c.notify = n))
+    })
+}
+
+/// 高级选项框保存：单张上限取整夹到 1..=200 后与已保存的比；没变为 `None`。
+pub(crate) fn advanced_plan(saved: &Form, draft_mb: f64) -> Option<(ClipForm, Vec<Step>)> {
+    let mb = clamp_clip_image_mb(draft_mb);
+    (saved.clip.image_max_mb != mb).then(|| {
+        let clip = ClipForm {
+            image_max_mb: mb,
+            ..saved.clip
+        };
+        (clip, clip_option_steps(saved, |c| c.image_max_mb = mb))
+    })
 }
 
 /// 加入成功的提示；与对方同号时本机已自动换号，说清新号。
@@ -166,18 +201,18 @@ pub(crate) fn peer_title(dev: &str, roster: &[DeviceView]) -> String {
         .unwrap_or_else(|| dev.to_string())
 }
 
-/// 卡里的状态行。`err` 是最近一次读附近设备失败的原因。
+/// 卡里的状态行（单行；较长的说明另见 [`status_note`]）。`err` 是最近一次读附近设备失败的原因。
 pub(crate) fn status_line(enabled: bool, peers: usize, err: &str) -> String {
     if !enabled {
         return "未启用".to_string();
     }
-    let head = "已启用（仅局域网）";
+    let head = "已启用 · 仅局域网";
     if !err.is_empty() {
         format!("{head} · {err}")
     } else if peers == 0 {
         format!("{head} · 附近没有其他设备")
     } else {
-        format!("{head} · 附近有 {peers} 台同圈设备")
+        format!("{head} · 附近 {peers} 台设备")
     }
 }
 
@@ -308,7 +343,14 @@ pub(super) struct ClipUi {
     pub enabled: Signal<bool>,
     pub auto_write: Signal<bool>,
     pub images: Signal<bool>,
+    /// 接收提示三档的下标（[`CLIP_NOTIFY_LABELS`] 的顺序）。
+    pub notify: Signal<usize>,
     pub status: Signal<String>,
+    /// 卡底的补充说明；空则不显示。
+    pub note: Signal<String>,
+    pub adv_dialog: Signal<bool>,
+    /// 高级选项框里的单张图片上限（MB）草稿；保存时才写。
+    pub adv_image_mb: Signal<f64>,
     /// `(设备号, 显示名)`。
     pub peers: Signal<Vec<(String, String)>>,
     pub pairing: Signal<Vec<(String, String)>>,
@@ -342,7 +384,11 @@ impl ClipUi {
             enabled: signal(false),
             auto_write: signal(false),
             images: signal(false),
+            notify: signal(0),
             status: signal(status_line(false, 0, "")),
+            note: signal(String::new()),
+            adv_dialog: signal(false),
+            adv_image_mb: signal(CLIP_IMAGE_DEFAULT_MB as f64),
             peers: signal(Vec::new()),
             pairing: signal(Vec::new()),
             intro_dialog: signal(false),
@@ -386,6 +432,7 @@ impl SyncUi {
         self.clip.enabled.set(f.clip.enabled);
         self.clip.auto_write.set(f.clip.auto_write);
         self.clip.images.set(f.clip.images);
+        self.clip.notify.set(clip_notify_index(f.clip.notify));
         self.clip
             .poll
             .enabled
@@ -427,13 +474,12 @@ impl SyncUi {
             let raw = self.clip.raw.borrow();
             (raw.peers.len(), raw.id_conflict)
         };
-        let line = status_line(enabled, peers, &self.clip.err.borrow());
         self.clip
             .status
-            .set(match status_note(enabled, peers, conflict, cfg!(windows)) {
-                Some(note) => format!("{line}\n{note}"),
-                None => line,
-            });
+            .set(status_line(enabled, peers, &self.clip.err.borrow()));
+        self.clip
+            .note
+            .set(status_note(enabled, peers, conflict, cfg!(windows)).unwrap_or_default());
     }
 
     fn can_send_now(&self) -> bool {
@@ -512,6 +558,45 @@ impl SyncUi {
             ..saved.clip
         }));
         self.run_steps("clip", clip_option_steps(&saved, |c| c.images = on));
+    }
+
+    /// 接收提示（分段即点即存）。值没变（含载入设置时回填）不发。
+    pub(super) fn set_clip_notify(&self, idx: usize) {
+        let saved = self.saved.borrow().clone();
+        match notify_plan(&saved, idx) {
+            Some((clip, steps)) if self.can_send_now() => {
+                self.clip.sent.set(Some(clip));
+                self.run_steps("clip", steps);
+            }
+            _ => self.clip.notify.set(clip_notify_index(saved.clip.notify)),
+        }
+    }
+
+    /// 打开高级选项框：草稿取已保存的值。
+    pub(super) fn open_clip_advanced(&self) {
+        let mb = self.saved.borrow().clip.image_max_mb;
+        self.clip.adv_image_mb.set(mb as f64);
+        self.clip.adv_dialog.set(true);
+    }
+
+    pub(super) fn close_clip_advanced(&self) {
+        self.clip.adv_dialog.set(false);
+    }
+
+    /// 保存高级选项：值没变只关框；忙时提示稍后再存、框留着。
+    pub(super) fn save_clip_advanced(&self) {
+        let saved = self.saved.borrow().clone();
+        let Some((clip, steps)) = advanced_plan(&saved, self.clip.adv_image_mb.get()) else {
+            self.clip.adv_dialog.set(false);
+            return;
+        };
+        if !self.can_send_now() {
+            self.clip.say(false, "有操作正在进行，请稍后再保存");
+            return;
+        }
+        self.clip.adv_dialog.set(false);
+        self.clip.sent.set(Some(clip));
+        self.run_steps("clip", steps);
     }
 
     /// 剪贴板设置命令（开、关、选项）的回执。
@@ -897,8 +982,20 @@ pub(super) fn clip_card(ui: &SyncUi, tab: Signal<usize>) -> Element {
         move || u_tab.on_clip_tab(Some(tab.get()) == sync_tab),
     );
     let (enabled, installed, busy) = (c.enabled, ui.installed, ui.busy);
-    let (u_sw, u_aw, u_img, u_add, u_join) =
-        (ui.clone(), ui.clone(), ui.clone(), ui.clone(), ui.clone());
+    let (u_sw, u_aw, u_img, u_add, u_join, u_adv) = (
+        ui.clone(),
+        ui.clone(),
+        ui.clone(),
+        ui.clone(),
+        ui.clone(),
+        ui.clone(),
+    );
+    let (notify, u_notify) = (c.notify, ui.clone());
+    let notify_watch = crate::pages::dict::reactive::reactive_effect(
+        move || notify.version(),
+        move || u_notify.set_clip_notify(notify.get()),
+    );
+    let note = c.note;
     let peers = c.peers;
     let list = Element::switcher(peers, move |ps: Vec<(String, String)>| {
         let mut col = Element::col().width_match();
@@ -945,7 +1042,7 @@ pub(super) fn clip_card(ui: &SyncUi, tab: Signal<usize>) -> Element {
                     Element::label_signal(c.status)
                         .font_size(13.0)
                         .fg_role(Role::TextMuted)
-                        .max_lines(4),
+                        .max_lines(1),
                 ),
                 vis(on),
             ),
@@ -960,10 +1057,31 @@ pub(super) fn clip_card(ui: &SyncUi, tab: Signal<usize>) -> Element {
             ),
             CardItem::RowWhen(
                 setting_row(
+                    ROW_NOTIFY,
+                    Some(NOTIFY_DESC),
+                    Element::row()
+                        .cross(Align::Center)
+                        .child(Element::segmented(CLIP_NOTIFY_LABELS.to_vec(), notify))
+                        .child(notify_watch),
+                ),
+                vis(on),
+            ),
+            CardItem::RowWhen(
+                setting_row(
                     ROW_IMAGES,
                     Some(IMAGES_DESC),
                     Element::switch(c.images)
                         .on_switch_change(move |_ctx, on| u_img.set_clip_images(on)),
+                ),
+                vis(on),
+            ),
+            CardItem::RowWhen(
+                setting_row(
+                    ROW_ADVANCED,
+                    Some(ADVANCED_DESC),
+                    btn2(BTN_ADVANCED)
+                        .enabled_when(move || !busy.get())
+                        .on_click(move |_| u_adv.open_clip_advanced()),
                 ),
                 vis(on),
             ),
@@ -992,15 +1110,24 @@ pub(super) fn clip_card(ui: &SyncUi, tab: Signal<usize>) -> Element {
                 ),
                 vis(on),
             ),
-            CardItem::RowWhen(muted(CLIP_SUBNET_HINT).padding_xy(0, 10), vis(on)),
+            CardItem::RowWhen(
+                Element::label_signal(note)
+                    .font_size(12.5)
+                    .fg_role(Role::TextMuted)
+                    .width_match()
+                    .max_lines(3)
+                    .padding_xy(0, 10),
+                vis(move || enabled.get() && !note.get().is_empty()),
+            ),
         ],
     )
 }
 
-/// 本卡的四个对话框。
+/// 本卡的五个对话框。
 pub(super) fn clip_dialogs(ui: &SyncUi) -> Vec<Element> {
     vec![
         intro_dialog(ui),
+        advanced_dialog(ui),
         host_dialog(ui),
         join_dialog(ui),
         replace_dialog(ui),
@@ -1035,6 +1162,31 @@ fn intro_dialog(ui: &SyncUi) -> Element {
         visible,
         dialog_frame_w(460, CLIP_TITLE, b, footer),
         move |_| u_no.cancel_clip_intro(),
+    )
+}
+
+fn advanced_dialog(ui: &SyncUi) -> Element {
+    let visible = ui.clip.adv_dialog;
+    let (u_x, u_c, u_s, busy) = (ui.clone(), ui.clone(), ui.clone(), ui.busy);
+    let b = body()
+        .child(super::dialogs::field(
+            ROW_IMAGE_MAX,
+            Element::number_input(ui.clip.adv_image_mb, 1.0, CLIP_IMAGE_MAX_MB as f64, 1.0)
+                .unit("MB"),
+        ))
+        .child(muted(IMAGE_MAX_HINT));
+    let footer = Element::row()
+        .spacing(8)
+        .child(btn2("取消").on_click(move |_| u_c.close_clip_advanced()))
+        .child(
+            btn("保存")
+                .enabled_when(move || !busy.get())
+                .on_click(move |_| u_s.save_clip_advanced()),
+        );
+    Element::dialog_closable(
+        visible,
+        dialog_frame_w(420, "剪贴板同步 · 高级选项", b, footer),
+        move |_| u_x.close_clip_advanced(),
     )
 }
 

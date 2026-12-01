@@ -2070,6 +2070,47 @@ fn clip_settings_roundtrip_and_default_is_omitted() {
     let back = f.to_settings();
     assert_eq!(back["clip"]["enabled"], true);
     assert_eq!(back["clip"]["auto_write"], true);
+    assert!(back["clip"].get("notify").is_none(), "完整提示是缺省，不写");
+    assert!(
+        back["clip"].get("image_max_mb").is_none(),
+        "50 MB 是缺省，不写"
+    );
+}
+
+/// 接收提示与单张上限：读进来、写回去；越界的上限夹到 1..=200，不认识的提示方式按完整。
+#[test]
+fn clip_notify_and_image_limit_roundtrip() {
+    let f = Form::from_settings(&json!({
+        "settings": { "clip": { "enabled": true, "notify": "off", "image_max_mb": 120 } }
+    }));
+    assert_eq!(f.clip.notify, ClipNotify::Off);
+    assert_eq!(f.clip.image_max_mb, 120);
+    let back = f.to_settings();
+    assert_eq!(back["clip"]["notify"], "off");
+    assert_eq!(back["clip"]["image_max_mb"], 120);
+    let b = Form::from_settings(&json!({ "settings": { "clip": { "notify": "brief" } } }));
+    assert_eq!(b.clip.notify, ClipNotify::Brief);
+    assert_eq!(b.to_settings()["clip"]["notify"], "brief");
+    let odd = Form::from_settings(&json!({
+        "settings": { "clip": { "notify": "loud", "image_max_mb": 999 } }
+    }));
+    assert_eq!(odd.clip.notify, ClipNotify::Full);
+    assert_eq!(odd.clip.image_max_mb, 200);
+    assert_eq!(clamp_clip_image_mb(0.0), 1);
+    assert_eq!(clamp_clip_image_mb(f64::NAN), 50);
+    assert_eq!(clamp_clip_image_mb(7.4), 7);
+    for i in 0..3 {
+        assert_eq!(clip_notify_index(clip_notify_from_index(i)), i);
+    }
+    // 只改了提示方式（开关全关）也要写出，不能当成缺省丢掉
+    let only = Form {
+        clip: ClipForm {
+            notify: ClipNotify::Brief,
+            ..ClipForm::default()
+        },
+        ..Form::default()
+    };
+    assert_eq!(only.to_settings()["clip"]["notify"], "brief");
 }
 
 #[test]
@@ -2080,6 +2121,21 @@ fn other_settings_writes_keep_the_clip_switches() {
     assert_eq!(steps[0].1["settings"]["clip"]["enabled"], true);
     let steps = master_switch_steps(&saved, false);
     assert_eq!(steps[0].1["settings"]["clip"]["enabled"], true);
+    // 新加的两项同样随整份设置带上
+    let mut saved = clip_form(true);
+    saved.clip.notify = ClipNotify::Brief;
+    saved.clip.image_max_mb = 8;
+    for steps in [
+        content_switch_steps(&saved, Content::default()),
+        master_switch_steps(&saved, false),
+        clip_option_steps(&saved, |c| c.auto_write = true),
+    ] {
+        let clip = &steps[0].1["settings"]["clip"];
+        assert_eq!(
+            (clip["notify"].as_str(), clip["image_max_mb"].as_u64()),
+            (Some("brief"), Some(8))
+        );
+    }
 }
 
 #[test]
@@ -2161,6 +2217,7 @@ fn clip_images_option_write_keeps_other_clip_flags() {
             enabled: true,
             auto_write: true,
             images: false,
+            ..ClipForm::default()
         },
         ..Form::default()
     };

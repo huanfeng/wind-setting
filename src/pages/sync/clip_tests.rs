@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::json;
+use wind_sync_ipc::ClipNotify;
 
 fn window(state: &str, left: u32, expires: u64) -> Value {
     json!({ "state": state, "attempts_left": left, "expires_in": expires })
@@ -44,6 +45,21 @@ fn status_line_distinguishes_off_alone_and_with_peers() {
     assert!(CLIP_SUBNET_HINT.contains("不同网段"), "跨网段不同步要写明");
 }
 
+/// 状态行只占一行：不带换行，长说明都挪到卡底的说明行。
+#[test]
+fn status_line_is_a_single_short_line() {
+    for (peers, err) in [(0, ""), (3, ""), (0, "同步进程未运行")] {
+        let l = status_line(true, peers, err);
+        assert!(!l.contains('\n'), "{l}");
+        assert!(l.starts_with("已启用 · 仅局域网"), "{l}");
+    }
+    assert_eq!(
+        status_line(true, 3, ""),
+        "已启用 · 仅局域网 · 附近 3 台设备"
+    );
+    assert_eq!(status_line(false, 3, ""), "未启用");
+}
+
 /// 同圈里有同号设备：解析出撞号并给出能照做的提示；Windows 上附近没设备时提示防火墙。
 #[test]
 fn status_note_flags_id_conflict_and_windows_firewall() {
@@ -56,12 +72,31 @@ fn status_note_flags_id_conflict_and_windows_firewall() {
     assert_eq!(status_note(false, 0, true, true), None, "关着不提示");
     let fw = status_note(true, 0, false, true).unwrap();
     assert!(fw.contains("防火墙") && fw.contains("专用网络"), "{fw}");
-    assert_eq!(
-        status_note(true, 0, false, false),
-        None,
-        "非 Windows 不提防火墙"
+    assert!(
+        fw.contains("不同网段"),
+        "附近没设备时说明跨网段不同步: {fw}"
     );
+    let other = status_note(true, 0, false, false).unwrap();
+    assert!(!other.contains("防火墙"), "非 Windows 不提防火墙: {other}");
+    assert!(other.contains("不同网段"), "{other}");
     assert_eq!(status_note(true, 2, false, true), None, "看得到设备就不提");
+}
+
+/// 说明行与状态行分开：附近没设备时出说明行，有设备就收起；状态行始终一行。
+#[test]
+fn note_row_shows_only_when_relevant() {
+    let ui = SyncUi::new();
+    ui.clip.enabled.set(true);
+    ui.on_clip_peers(0, Ok(json!({ "peers": [], "pairing": [] })));
+    assert!(ui.clip.note.get().contains("不同网段"));
+    assert!(!ui.clip.status.get().contains('\n'));
+    ui.on_clip_peers(0, Ok(reply(Value::Null)));
+    assert!(ui.clip.note.get().is_empty(), "看得到设备就不出说明行");
+    let mut v = reply(Value::Null);
+    v["id_conflict"] = json!(true);
+    ui.on_clip_peers(0, Ok(v));
+    assert!(ui.clip.note.get().contains("设备号"));
+    assert!(!ui.clip.status.get().contains("设备号"), "撞号不进状态行");
 }
 
 #[test]
@@ -444,6 +479,11 @@ fn explanation_text_follows_the_design() {
     assert!(CLIP_INTRO.contains("同一局域网"));
     assert!(CLIP_INTRO.contains("密码管理器"));
     assert!(CLIP_INTRO.contains("cojt"), "取用方式要写在说明里");
+    assert!(
+        CLIP_INTRO.contains("自动写入"),
+        "自动写入后可直接粘贴，不只 cojt 一条路"
+    );
+    assert!(CLIP_INTRO.contains("接收提示"), "提示可以调");
 }
 
 #[test]
@@ -454,9 +494,12 @@ fn clip_options_are_loaded_from_saved_settings() {
             enabled: true,
             auto_write: true,
             images: false,
+            notify: ClipNotify::Brief,
+            ..ClipForm::default()
         },
         ..Form::default()
     });
+    assert_eq!(ui.clip.notify.get(), 1, "简短");
     assert!(ui.clip.enabled.get() && ui.clip.auto_write.get());
     assert!(!ui.clip.images.get(), "图片默认关");
     ui.apply_form(&Form {
@@ -464,6 +507,7 @@ fn clip_options_are_loaded_from_saved_settings() {
             enabled: true,
             auto_write: false,
             images: true,
+            ..ClipForm::default()
         },
         ..Form::default()
     });
@@ -473,9 +517,92 @@ fn clip_options_are_loaded_from_saved_settings() {
 }
 
 #[test]
-fn images_hint_names_lan_only_and_size_limit() {
-    assert_eq!(IMAGES_DESC, "仅同一局域网内，单张不超过 10 MB");
+fn images_hint_names_lan_only_and_points_to_advanced() {
+    assert!(IMAGES_DESC.contains("局域网") && IMAGES_DESC.contains("高级选项"));
     assert!(!ROW_IMAGES.is_empty());
+    assert!(IMAGE_MAX_HINT.contains("同一局域网") && IMAGE_MAX_HINT.contains("大图"));
+    assert!(!IMAGE_MAX_HINT.contains("帧"), "不再说受传输帧限制");
+}
+
+// ───────────────────────────── 接收提示 ─────────────────────────────
+
+fn saved_on() -> Form {
+    Form {
+        clip: ClipForm {
+            enabled: true,
+            auto_write: true,
+            ..ClipForm::default()
+        },
+        ..Form::default()
+    }
+}
+
+/// 换档只改 `notify`，其余剪贴板字段原样随整份设置写出；同档不写。
+#[test]
+fn notify_choice_is_saved_with_the_other_clip_fields() {
+    let (clip, steps) = notify_plan(&saved_on(), 2).expect("换档要写");
+    assert_eq!(clip.notify, ClipNotify::Off);
+    let c = &steps[0].1["settings"]["clip"];
+    assert_eq!(c["notify"], "off");
+    assert_eq!(c["enabled"], true);
+    assert_eq!(c["auto_write"], true);
+    assert!(notify_plan(&saved_on(), 0).is_none(), "同档不写");
+}
+
+/// 没接通道（或忙）时分段退回已保存的档位。
+#[test]
+fn notify_choice_reverts_when_it_cannot_be_sent() {
+    let ui = SyncUi::new();
+    ui.apply_form(&saved_on());
+    *ui.saved.borrow_mut() = saved_on();
+    ui.clip.notify.set(1);
+    ui.set_clip_notify(1);
+    assert_eq!(ui.clip.notify.get(), 0);
+    assert!(!ui.busy.get());
+}
+
+// ───────────────────────────── 高级选项 ─────────────────────────────
+
+#[test]
+fn advanced_plan_clamps_and_skips_unchanged() {
+    let saved = saved_on();
+    let (clip, steps) = advanced_plan(&saved, 500.0).unwrap();
+    assert_eq!(clip.image_max_mb, 200);
+    assert_eq!(steps[0].1["settings"]["clip"]["image_max_mb"], 200);
+    assert_eq!(steps[0].1["settings"]["clip"]["auto_write"], true);
+    assert_eq!(advanced_plan(&saved, 0.0).unwrap().0.image_max_mb, 1);
+    assert!(advanced_plan(&saved, 50.2).is_none(), "取整后没变不写");
+    // 改回缺省值：写出时省略该项
+    let mut big = saved.clone();
+    big.clip.image_max_mb = 120;
+    let (_, steps) = advanced_plan(&big, 50.0).unwrap();
+    assert!(steps[0].1["settings"]["clip"].get("image_max_mb").is_none());
+}
+
+#[test]
+fn advanced_dialog_edits_a_draft_and_cancel_keeps_nothing() {
+    let ui = SyncUi::new();
+    let mut f = saved_on();
+    f.clip.image_max_mb = 12;
+    *ui.saved.borrow_mut() = f.clone();
+    ui.apply_form(&f);
+    ui.open_clip_advanced();
+    assert!(ui.clip.adv_dialog.get());
+    assert_eq!(ui.clip.adv_image_mb.get(), 12.0, "草稿取已保存的值");
+    ui.clip.adv_image_mb.set(80.0);
+    ui.close_clip_advanced();
+    assert!(!ui.clip.adv_dialog.get() && !ui.busy.get());
+    ui.open_clip_advanced();
+    assert_eq!(ui.clip.adv_image_mb.get(), 12.0, "取消后草稿不留");
+    // 没改：只关框
+    ui.save_clip_advanced();
+    assert!(!ui.clip.adv_dialog.get() && !ui.busy.get());
+    // 改了但发不出去：框留着、提示稍后
+    ui.open_clip_advanced();
+    ui.clip.adv_image_mb.set(80.0);
+    ui.save_clip_advanced();
+    assert!(ui.clip.adv_dialog.get() && !ui.busy.get());
+    assert!(ui.clip.take_toast().is_some_and(|(ok, _)| !ok));
 }
 
 // ───────────────────────────── 已有密钥的判断 ─────────────────────────────

@@ -5,9 +5,10 @@ use std::rc::Rc;
 
 use serde_json::{Value, json};
 use wind_sync_ipc::{
-    CLEAR_BUSY, CLEAR_UNKNOWN, LINK_ERR_BAD_PASSPHRASE, LINK_ERR_BROKEN, LINK_ERR_NEED_PASSPHRASE,
-    LINK_ERR_OTHER_ACCOUNT, LINK_ERR_TOO_NEW, LINK_IMPORT_ADOPT_FAILED, LINK_IMPORT_BUSY,
-    LINK_IMPORT_UNKNOWN, LINK_NEED_LOGIN, RELOGIN,
+    CLEAR_BUSY, CLEAR_UNKNOWN, CLIP_IMAGE_DEFAULT_MB, CLIP_IMAGE_MAX_MB, ClipNotify,
+    LINK_ERR_BAD_PASSPHRASE, LINK_ERR_BROKEN, LINK_ERR_NEED_PASSPHRASE, LINK_ERR_OTHER_ACCOUNT,
+    LINK_ERR_TOO_NEW, LINK_IMPORT_ADOPT_FAILED, LINK_IMPORT_BUSY, LINK_IMPORT_UNKNOWN,
+    LINK_NEED_LOGIN, RELOGIN,
 };
 
 // ───────────────────────────── 纯逻辑（可测） ─────────────────────────────
@@ -1501,11 +1502,55 @@ pub(crate) struct Form {
 }
 
 /// 剪贴板同步设置，同 core 的 `ClipSettings`，默认全关。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ClipForm {
     pub enabled: bool,
     pub auto_write: bool,
     pub images: bool,
+    /// 收到时的提示。
+    pub notify: ClipNotify,
+    /// 单张图片上限（MB，1..=200）。
+    pub image_max_mb: u32,
+}
+
+impl Default for ClipForm {
+    fn default() -> Self {
+        ClipForm {
+            enabled: false,
+            auto_write: false,
+            images: false,
+            notify: ClipNotify::Full,
+            image_max_mb: CLIP_IMAGE_DEFAULT_MB,
+        }
+    }
+}
+
+/// 「接收提示」三档的显示名，顺序同 [`clip_notify_index`]。
+pub(crate) const CLIP_NOTIFY_LABELS: [&str; 3] = ["完整", "简短", "关闭"];
+
+pub(crate) fn clip_notify_index(n: ClipNotify) -> usize {
+    match n {
+        ClipNotify::Full => 0,
+        ClipNotify::Brief => 1,
+        ClipNotify::Off => 2,
+    }
+}
+
+pub(crate) fn clip_notify_from_index(i: usize) -> ClipNotify {
+    match i {
+        1 => ClipNotify::Brief,
+        2 => ClipNotify::Off,
+        _ => ClipNotify::Full,
+    }
+}
+
+/// 单张图片上限按 1..=200 MB 取整夹住（输入框里的值、读进来的越界值都经这里）。
+pub(crate) fn clamp_clip_image_mb(v: f64) -> u32 {
+    if v.is_finite() {
+        v.round().clamp(1.0, CLIP_IMAGE_MAX_MB as f64) as u32
+    } else {
+        CLIP_IMAGE_DEFAULT_MB
+    }
 }
 
 impl ClipForm {
@@ -1516,11 +1561,39 @@ impl ClipForm {
                 .and_then(Value::as_bool)
                 .unwrap_or(false)
         };
+        let notify = match c.and_then(|c| c.get("notify")).and_then(Value::as_str) {
+            Some("brief") => ClipNotify::Brief,
+            Some("off") => ClipNotify::Off,
+            _ => ClipNotify::Full,
+        };
         ClipForm {
             enabled: b("enabled"),
             auto_write: b("auto_write"),
             images: b("images"),
+            notify,
+            image_max_mb: c
+                .and_then(|c| c.get("image_max_mb"))
+                .and_then(Value::as_f64)
+                .map_or(CLIP_IMAGE_DEFAULT_MB, clamp_clip_image_mb),
         }
+    }
+
+    /// 写回 `settings.clip`：缺省的提示方式与单张上限不写出（同 core）。
+    fn to_json(self) -> Value {
+        let mut out = json!({
+            "enabled": self.enabled,
+            "auto_write": self.auto_write,
+            "images": self.images,
+        });
+        match self.notify {
+            ClipNotify::Full => {}
+            ClipNotify::Brief => out["notify"] = json!("brief"),
+            ClipNotify::Off => out["notify"] = json!("off"),
+        }
+        if self.image_max_mb != CLIP_IMAGE_DEFAULT_MB {
+            out["image_max_mb"] = json!(self.image_max_mb);
+        }
+        out
     }
 }
 
@@ -1738,11 +1811,7 @@ impl Form {
         }
         // 全关是缺省，不写；core 反序列化缺省即全关。
         if self.clip != ClipForm::default() {
-            out["clip"] = json!({
-                "enabled": self.clip.enabled,
-                "auto_write": self.clip.auto_write,
-                "images": self.clip.images,
-            });
+            out["clip"] = self.clip.to_json();
         }
         if self.enabled || !self.backend_blank() {
             out["backend"] = match self.kind {
