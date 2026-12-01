@@ -3716,6 +3716,16 @@ hint = "其余翻页键（如 -=）逐行移动"
 enabled_when = "ui.candidate.grid_expand == true"
 
 [[items]]
+key = "ui.candidate.grid_expand_advance"
+group = "ui"
+section = "候选排版"
+dialog_group = "grid"
+type = "toggle"
+label = "翻页键展开时高亮下移一行"
+hint = "用翻页键首次展开候选时，高亮同时下移一行；整屏翻页、需要选首行候选时可关闭"
+enabled_when = "ui.candidate.grid_expand == true"
+
+[[items]]
 key = "ui.candidate.grid_categories"
 group = "ui"
 section = "候选排版"
