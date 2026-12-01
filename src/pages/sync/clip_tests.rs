@@ -730,3 +730,39 @@ fn pick_effect_settles_after_opening_the_join_dialog() {
         "之后不再有版本变化"
     );
 }
+
+/// 模拟 `notify_watch`：版本变了就以当前值调一次 `set_clip_notify`，回 `n` 帧里触发了几次。
+fn notify_frames(ui: &SyncUi, last: &mut u64, n: usize) -> usize {
+    let mut fired = 0;
+    for _ in 0..n {
+        let v = ui.clip.notify.version();
+        if v != *last {
+            *last = v;
+            fired += 1;
+            ui.set_clip_notify(ui.clip.notify.get());
+        }
+    }
+    fired
+}
+
+/// 载入设置、保存成功回填、发不出去退回：「接收提示」的 effect 都要在一两帧内静止，不能自己喂自己。
+#[test]
+fn notify_effect_settles_after_loading_and_saving() {
+    let ui = SyncUi::new();
+    let mut f = saved_on();
+    f.clip.notify = ClipNotify::Brief;
+    *ui.saved.borrow_mut() = f.clone();
+    let mut last = ui.clip.notify.version();
+    ui.apply_form(&f);
+    let mut total = notify_frames(&ui, &mut last, 5);
+    // 选项保存成功后的回填（apply_clip_form 再写一遍同值）
+    ui.clip.sent.set(Some(f.clip));
+    ui.on_clip_command("clip", true);
+    total += notify_frames(&ui, &mut last, 5);
+    // 用户换档但发不出去（没接通道）：退回已保存的档位
+    ui.clip.notify.set(2);
+    total += notify_frames(&ui, &mut last, 5);
+    assert!(total <= 3, "effect 触发了 {total} 次，应很快静止");
+    assert_eq!(notify_frames(&ui, &mut last, 10), 0, "静止后不再触发");
+    assert_eq!(ui.clip.notify.get(), 1, "退回已保存的简短");
+}

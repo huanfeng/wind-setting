@@ -321,6 +321,14 @@ pub(crate) fn join_error(e: &str) -> (JoinFail, String) {
 
 // ───────────────────────────── 界面状态 ─────────────────────────────
 
+/// 值不同才写。`Signal::set` 不判等、每次都让版本加一：被 effect 盯着的信号（「接收提示」分段）写同值
+/// 会让 effect 下一帧再触发、再写，永远重绘。
+fn set_changed<T: Clone + PartialEq + 'static>(s: Signal<T>, v: T) {
+    if s.get() != v {
+        s.set(v);
+    }
+}
+
 /// 轮询线程的开关（线程里不能碰 `Rc`/`Signal`，用原子量传话）。
 #[derive(Default)]
 struct Poll {
@@ -432,7 +440,7 @@ impl SyncUi {
         self.clip.enabled.set(f.clip.enabled);
         self.clip.auto_write.set(f.clip.auto_write);
         self.clip.images.set(f.clip.images);
-        self.clip.notify.set(clip_notify_index(f.clip.notify));
+        set_changed(self.clip.notify, clip_notify_index(f.clip.notify));
         self.clip
             .poll
             .enabled
@@ -568,7 +576,7 @@ impl SyncUi {
                 self.clip.sent.set(Some(clip));
                 self.run_steps("clip", steps);
             }
-            _ => self.clip.notify.set(clip_notify_index(saved.clip.notify)),
+            _ => set_changed(self.clip.notify, clip_notify_index(saved.clip.notify)),
         }
     }
 
