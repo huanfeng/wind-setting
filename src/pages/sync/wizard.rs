@@ -799,8 +799,12 @@ impl SyncUi {
         if self.wiz_step.get() != WizStep::Content {
             return;
         }
-        let text = if !self.wiz_remote_init.get() && self.wiz_content_first.get() {
+        let first = self.wiz_content_first.get();
+        let text = if first && !self.wiz_remote_init.get() {
             "云端还没有数据。".to_string()
+        } else if first && self.usage.borrow().is_none() {
+            // 已加入、没触发统计：没有现成数据就不显示，免得一直停在「正在统计」
+            String::new()
         } else {
             cloud_content_line(self.usage.borrow().as_ref(), self.usage_busy.get())
         };

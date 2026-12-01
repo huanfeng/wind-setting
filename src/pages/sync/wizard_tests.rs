@@ -1742,6 +1742,7 @@ fn already_joined_device_asks_content_then_identity() {
     let ui = connected(true, true);
     ui.wizard_next();
     assert_eq!(ui.wiz_step.get(), WizStep::Content);
+    assert_eq!(ui.wiz_content_hint.get(), "", "没有现成的云端用量就不提示");
     ui.on_wizard(WizOp::Content, Ok(vec![json!({ "ok": true })]));
     assert_eq!(ui.wiz_step.get(), WizStep::Identity);
 }
