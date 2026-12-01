@@ -701,7 +701,9 @@ pub fn build_tooltip_sections_dialog(
 
     Element::stack()
         .child(on_open)
-        .child(Element::dialog(visible, frame))
+        .child(Element::dialog_closable(visible, frame, move |_| {
+            visible.set(false)
+        }))
         .child(build_preset_picker(ui))
         .child(build_section_form_dialog(ui, dicts))
 }
