@@ -744,10 +744,11 @@ impl SyncUi {
         let text = s.error_text();
         let pick = |k: ErrorKind, t: String| if kind == k { t } else { String::new() };
         self.error.set(pick(ErrorKind::Danger, text.clone()));
-        self.notice.set(pick(
-            ErrorKind::Notice,
-            format!("{text}。会自动重试，无需处理"),
-        ));
+        self.notice.set(match kind {
+            ErrorKind::Notice => format!("{text}。会自动重试，无需处理"),
+            ErrorKind::Update => text.clone(),
+            _ => String::new(),
+        });
         self.mass_text.set(pick(ErrorKind::MassDelete, text));
         *self.last_status.borrow_mut() = s.clone();
         self.update_pending_line();

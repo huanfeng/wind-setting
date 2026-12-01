@@ -13,6 +13,7 @@ fn dev_in(id: &str, group: &str, gname: &str, platform: &str, ts: i64) -> Device
         readable: true,
         group: group.into(),
         group_name: gname.into(),
+        outdated: false,
     }
 }
 

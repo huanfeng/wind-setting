@@ -39,6 +39,8 @@ pub(crate) struct StatusView {
     pub phase: String,
     pub last_ok: Option<i64>,
     pub last_error: Option<String>,
+    /// 远端同步库已被新版本升级：需要更新程序（停下或只能接收）；旧版 core 没有这个字段。
+    pub update_notice: Option<String>,
     pub pending: u64,
     pub conflicts: u64,
     /// 冲突副本路径（相对用户目录，新到旧，core 最多给 50 条）；旧版 core 没有这个字段。
@@ -528,6 +530,11 @@ impl StatusView {
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
                 .map(String::from),
+            update_notice: v
+                .get("update_notice")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(String::from),
             pending: n("pending"),
             conflicts: n("conflicts"),
             local_changes: n("local_changes"),
@@ -621,10 +628,16 @@ impl StatusView {
     }
 
     pub fn error_text(&self) -> String {
-        self.last_error.clone().unwrap_or_default()
+        self.update_notice
+            .clone()
+            .or_else(|| self.last_error.clone())
+            .unwrap_or_default()
     }
 
     pub fn error_kind(&self) -> ErrorKind {
+        if self.update_notice.is_some() {
+            return ErrorKind::Update;
+        }
         match &self.last_error {
             Some(e) => classify_error(&self.phase, e),
             None => ErrorKind::None,
@@ -650,6 +663,8 @@ pub(crate) enum ErrorKind {
     Danger,
     Notice,
     MassDelete,
+    /// 需要更新程序才能继续（远端同步库由新版本升级过）。
+    Update,
 }
 
 pub(crate) fn classify_error(phase: &str, err: &str) -> ErrorKind {
@@ -1300,6 +1315,8 @@ pub(crate) fn status_value(s: &StatusView) -> String {
         "需要给本机改号".to_string()
     } else if s.error_kind() == ErrorKind::Notice {
         "稍后自动重试".to_string()
+    } else if s.error_kind() == ErrorKind::Update {
+        "需要更新清风输入法".to_string()
     } else {
         phase_text(&s.phase)
     }
@@ -1718,6 +1735,8 @@ pub(crate) struct DeviceView {
     /// 所在组号与组名（旧数据可空）。
     pub group: String,
     pub group_name: String,
+    /// 版本比本机旧，远端同步库的新格式要等它更新后才启用。
+    pub outdated: bool,
 }
 
 impl DeviceView {
@@ -1736,6 +1755,9 @@ impl DeviceView {
             parts.push(platform_text(&self.platform));
             if !self.app_version.is_empty() {
                 parts.push(format!("v{}", self.app_version.trim_start_matches('v')));
+            }
+            if self.outdated {
+                parts.push("需要更新".to_string());
             }
         }
         parts.push(last_seen_text(self.last_seen, today));
@@ -1772,6 +1794,7 @@ pub(crate) fn parse_devices(v: &Value) -> Vec<DeviceView> {
                     readable: d.get("readable").and_then(Value::as_bool).unwrap_or(true),
                     group: str_of(d, "group"),
                     group_name: str_of(d, "group_name"),
+                    outdated: d.get("outdated").and_then(Value::as_bool).unwrap_or(false),
                 })
                 .filter(|d| !d.id.is_empty())
                 .collect()

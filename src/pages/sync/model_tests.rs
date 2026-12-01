@@ -320,6 +320,7 @@ fn dev(id: &str, self_: bool, readable: bool, ts: i64) -> DeviceView {
         readable,
         group: "g1".into(),
         group_name: String::new(),
+        outdated: false,
     }
 }
 
@@ -1982,4 +1983,46 @@ fn needs_login_ignores_the_status_while_the_sync_process_is_starting() {
     // 同步进程报了阶段、确实没有令牌：照常要求登录
     let idle = StatusView::parse(&json!({ "phase": "needs_setup", "has_secret": false }));
     assert!(needs_login(&off, &idle));
+}
+
+#[test]
+fn update_notice_is_its_own_kind_and_wins_over_errors() {
+    let v = json!({
+        "installed": true, "phase": "error",
+        "last_error": "远端同步库已被新版本升级，请把清风输入法更新到最新版本后继续同步",
+        "update_notice": "远端同步库已被新版本升级，请把清风输入法更新到最新版本后继续同步",
+    });
+    let s = StatusView::parse(&v);
+    assert_eq!(s.error_kind(), ErrorKind::Update);
+    assert_eq!(status_value(&s), "需要更新清风输入法");
+    // 只拉取：本轮成功（没有错误），仍提示更新
+    let v = json!({
+        "installed": true, "phase": "idle",
+        "update_notice": "只能接收其他设备的改动；把清风输入法更新到最新版本后才能上传本机改动",
+    });
+    let s = StatusView::parse(&v);
+    assert_eq!(s.error_kind(), ErrorKind::Update);
+    assert!(s.error_text().starts_with("只能接收"));
+    // 旧版 core 没有这个字段
+    let s = StatusView::parse(&json!({"installed": true, "phase": "idle"}));
+    assert_eq!(s.update_notice, None);
+    assert_eq!(s.error_kind(), ErrorKind::None);
+}
+
+#[test]
+fn outdated_device_is_marked_in_detail() {
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 24).unwrap();
+    let v = json!({"devices": [
+        {"id": "a", "name": "旧电脑", "platform": "windows", "app_version": "0.135.0",
+         "last_seen": local_ts(2026, 11, 24, 9), "readable": true, "outdated": true},
+        {"id": "b", "name": "新电脑", "platform": "windows", "app_version": "0.136.0",
+         "last_seen": local_ts(2026, 11, 24, 9), "readable": true},
+    ]});
+    let devs = parse_devices(&v);
+    let get = |id: &str| devs.iter().find(|d| d.id == id).unwrap();
+    assert_eq!(
+        get("a").detail(today),
+        "Windows · v0.135.0 · 需要更新 · 今天 09:30"
+    );
+    assert!(!get("b").detail(today).contains("需要更新"));
 }

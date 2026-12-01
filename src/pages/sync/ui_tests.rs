@@ -168,6 +168,7 @@ fn dev(id: &str, self_: bool, readable: bool, ts: i64) -> DeviceView {
         readable,
         group: "g1".into(),
         group_name: String::new(),
+        outdated: false,
     }
 }
 
@@ -319,6 +320,7 @@ fn group_dialog_lists_other_same_class_groups() {
         readable: true,
         group: g.into(),
         group_name: n.into(),
+        outdated: false,
     };
     ui.devices.set(vec![
         mk("a", "g1", "家里"),

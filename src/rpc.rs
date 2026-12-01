@@ -2570,7 +2570,7 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
                     { "id": "desktop-7f3k", "name": "书房台式机", "platform": "windows", "app_version": "0.132.0",
                       "caps": ["files"], "last_seen": now, "is_self": true, "removable": false, "readable": true,
                       "group": "g-home", "group_name": "家里" },
-                    { "id": "mac-2m9q", "name": "MacBook Pro", "platform": "macos", "app_version": "0.131.0",
+                    { "id": "mac-2m9q", "name": "MacBook Pro", "platform": "macos", "app_version": "0.131.0", "outdated": true,
                       "caps": ["files"], "last_seen": now - 86_400, "is_self": false, "removable": true, "readable": true,
                       "group": "g-home", "group_name": "家里" },
                     { "id": "d-unk", "name": "", "platform": "", "app_version": "",
