@@ -302,9 +302,14 @@ fn status_card(ui: &SyncUi) -> Element {
     let (error, notice, mass) = (ui.error, ui.notice, ui.mass_text);
     let conflicts = ui.conflict_summary;
     let u_int = ui.clone();
-    let interval = ui.interval;
+    let (interval, mode) = (ui.interval, ui.mode);
     let interval_saver = crate::pages::dict::reactive::reactive_effect(
-        move || interval.version(),
+        move || {
+            interval
+                .version()
+                .wrapping_mul(31)
+                .wrapping_add(mode.version())
+        },
         move || u_int.save_interval(),
     );
     let (u_master, enabled) = (ui.clone(), ui.enabled);
@@ -390,16 +395,22 @@ fn status_card(ui: &SyncUi) -> Element {
                 vis(move || !conflicts.get().is_empty()),
             ),
             CardItem::Row(setting_row(
-                "同步间隔",
-                Some(INTERVAL_DESC),
+                "同步方式",
+                Some(MODE_DESC),
                 Element::row()
                     .cross(Align::Center)
-                    .child(
-                        Element::number_input(interval, 1.0, MAX_INTERVAL_MIN as f64, 1.0)
-                            .unit("分钟"),
-                    )
+                    .child(Element::segmented(SyncMode::LABELS.to_vec(), mode))
                     .child(interval_saver),
             )),
+            // 手动模式不按间隔跑，间隔没有意义
+            CardItem::RowWhen(
+                setting_row(
+                    "同步间隔",
+                    Some(INTERVAL_DESC),
+                    Element::number_input(interval, 1.0, MAX_INTERVAL_MIN as f64, 1.0).unit("分钟"),
+                ),
+                vis(move || SyncMode::from_index(mode.get()) != SyncMode::Manual),
+            ),
         ],
     )
 }

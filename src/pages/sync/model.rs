@@ -1219,11 +1219,12 @@ pub(crate) const CLEAR_WHAT: &str =
 pub(crate) const CLEAR_KEEP: &str =
     "本机词库与学习数据、远端存储里的数据都不会动；之后可重新配置或从配置文本导入。";
 
-/// 同步间隔改了才要保存：返回带新间隔的设置，其余原样。
-pub(crate) fn interval_change(saved: &Form, v: f64) -> Option<Form> {
+/// 同步间隔或同步方式改了才要保存：返回带新值的设置，其余原样。
+pub(crate) fn interval_change(saved: &Form, v: f64, mode: SyncMode) -> Option<Form> {
     let n = clamp_interval(v);
-    (n != saved.interval_min).then(|| Form {
+    (n != saved.interval_min || mode != saved.mode).then(|| Form {
         interval_min: n,
+        mode,
         ..saved.clone()
     })
 }
@@ -1255,8 +1256,8 @@ pub(crate) enum IntervalStep {
     Send(Form),
 }
 
-pub(crate) fn interval_step(saved: &Form, v: f64, busy: bool) -> IntervalStep {
-    match interval_change(saved, v) {
+pub(crate) fn interval_step(saved: &Form, v: f64, mode: SyncMode, busy: bool) -> IntervalStep {
+    match interval_change(saved, v, mode) {
         None => IntervalStep::Nothing,
         Some(_) if busy => IntervalStep::Defer,
         Some(f) => IntervalStep::Send(f),
@@ -1353,10 +1354,54 @@ pub(crate) struct Form {
     /// 不校验存储服务的 HTTPS 证书（自签名证书的自建服务）。不算换位置，不要求重填密码。
     pub skip_cert_verify: bool,
     pub interval_min: u32,
+    pub mode: SyncMode,
     /// 本机在「我的设备」里显示的名称；空 = 用计算机名。设备本地，不随同步传播。
     pub device_name: String,
     /// 各类内容是否参与同步（本机设置，不随同步传播）。
     pub content: Content,
+}
+
+/// 同步方式（`sync.getSettings` 的 `mode`）：什么时候自动跑一轮。三档都响应「立即同步」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum SyncMode {
+    /// 按间隔定时（含启动后、改设置后），不因文件变化触发。core 缺省。
+    #[default]
+    Periodic,
+    /// 在定时之外，本机文件一变就同步。
+    Realtime,
+    /// 只在点「立即同步」时同步。
+    Manual,
+}
+
+impl SyncMode {
+    /// 分段控件的顺序。
+    pub const ALL: [SyncMode; 3] = [SyncMode::Periodic, SyncMode::Realtime, SyncMode::Manual];
+    pub const LABELS: [&'static str; 3] = ["定时", "实时", "手动"];
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|m| *m == self).unwrap_or(0)
+    }
+
+    pub fn from_index(i: usize) -> SyncMode {
+        Self::ALL.get(i).copied().unwrap_or_default()
+    }
+
+    /// core 的取值名；不认识的按缺省（定时），与 core 的兜底一致。
+    pub fn from_name(s: &str) -> SyncMode {
+        match s {
+            "realtime" => SyncMode::Realtime,
+            "manual" => SyncMode::Manual,
+            _ => SyncMode::Periodic,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SyncMode::Periodic => "periodic",
+            SyncMode::Realtime => "realtime",
+            SyncMode::Manual => "manual",
+        }
+    }
 }
 
 /// 同步内容开关，缺省全开。
@@ -1420,6 +1465,7 @@ impl Default for Form {
             official_account: String::new(),
             skip_cert_verify: false,
             interval_min: 15,
+            mode: SyncMode::default(),
             device_name: String::new(),
             content: Content::default(),
         }
@@ -1439,6 +1485,10 @@ impl Form {
                 .get("interval_min")
                 .and_then(Value::as_u64)
                 .map_or(15, |n| n.min(u32::MAX as u64) as u32),
+            mode: s
+                .get("mode")
+                .and_then(Value::as_str)
+                .map_or_else(SyncMode::default, SyncMode::from_name),
             ..Form::default()
         };
         let str_of = |o: &Value, k: &str| {
@@ -1505,6 +1555,10 @@ impl Form {
         });
         if self.skip_cert_verify {
             out["skip_cert_verify"] = json!(true);
+        }
+        // 定时是缺省，不写；core 反序列化缺省即定时。
+        if self.mode != SyncMode::default() {
+            out["mode"] = json!(self.mode.name());
         }
         // 全开是缺省，不写；core 反序列化缺省即全开。
         if self.content != Content::default() {
@@ -1848,8 +1902,10 @@ pub(crate) const REMOVE_DEVICE_WARN: &str = "移除后该设备的同步记录�
 
 /// 同步间隔上限（分钟），与 core 的 `wind_sync_ipc::MAX_INTERVAL_MIN` 一致。
 pub(crate) const MAX_INTERVAL_MIN: u32 = 24 * 60;
-pub(crate) const INTERVAL_DESC: &str =
-    "1 到 1440 分钟（24 小时）；本机有改动时会很快同步；学习数据最多每 30 分钟同步一次";
+pub(crate) const INTERVAL_DESC: &str = "1 到 1440 分钟（24 小时）；学习数据最多每 30 分钟同步一次";
+
+/// 「同步方式」行的说明。
+pub(crate) const MODE_DESC: &str = "定时：按下面的间隔自动同步；实时：本机文件一变就同步（更耗流量）；手动：只在点「立即同步」时同步";
 
 /// 把输入框里的间隔数收成合法整数（1 分钟到 24 小时）。
 pub(crate) fn clamp_interval(v: f64) -> u32 {

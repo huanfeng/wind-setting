@@ -241,6 +241,27 @@ fn interval_change_while_busy_is_deferred_not_sent() {
 }
 
 #[test]
+fn sync_mode_change_is_saved_like_interval_and_follows_the_form() {
+    let ui = SyncUi::new();
+    assert_eq!(ui.mode.get(), SyncMode::Periodic.index(), "缺省定时");
+    ui.busy.set(true);
+    ui.mode.set(SyncMode::Manual.index());
+    ui.save_interval();
+    assert!(ui.interval_pending.get(), "有写入在途：等它结束再发");
+    assert_eq!(
+        ui.saved.borrow().mode,
+        SyncMode::Periodic,
+        "没发就不改已保存值"
+    );
+    // 从 core 读回设置：分段跟着变
+    ui.apply_form(&Form {
+        mode: SyncMode::Realtime,
+        ..Form::default()
+    });
+    assert_eq!(ui.mode.get(), SyncMode::Realtime.index());
+}
+
+#[test]
 fn rename_dialog_opens_with_current_values_and_rejects_bad_id() {
     let ui = SyncUi::new();
     ui.device.set("d1".into());

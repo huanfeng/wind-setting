@@ -173,6 +173,8 @@ pub struct SyncUi {
     s3_path_style: Signal<bool>,
     skip_cert_verify: Signal<bool>,
     interval: Signal<f64>,
+    /// 同步方式的分段索引（[`SyncMode::ALL`] 的顺序）。
+    mode: Signal<usize>,
     device_name: Signal<String>,
     /// 「同步内容」卡的三个开关。
     content_learned: Signal<bool>,
@@ -424,6 +426,7 @@ impl SyncUi {
             s3_path_style: signal(false),
             skip_cert_verify: signal(false),
             interval: signal(f.interval_min as f64),
+            mode: signal(f.mode.index()),
             device_name: s(),
             content_learned: signal(true),
             content_completion: signal(true),
@@ -854,6 +857,7 @@ impl SyncUi {
             self.reset_storage_form();
         }
         self.interval.set(f.interval_min as f64);
+        self.mode.set(f.mode.index());
         self.device_name.set(f.device_name.clone());
         self.update_name_line();
         self.content_learned.set(f.content.learned);
@@ -1093,10 +1097,11 @@ impl SyncUi {
         self.run_steps("sync_now", sync_now_steps());
     }
 
-    /// 同步间隔改了即存（成功不提示）；有写入在途就等它结束再发最新值。
+    /// 同步间隔或同步方式改了即存（成功不提示）；有写入在途就等它结束再发最新值。
     fn save_interval(&self) {
         let blocked = self.busy.get() || self.login_waiting();
-        let step = interval_step(&self.saved.borrow(), self.interval.get(), blocked);
+        let mode = SyncMode::from_index(self.mode.get());
+        let step = interval_step(&self.saved.borrow(), self.interval.get(), mode, blocked);
         self.interval_pending.set(step == IntervalStep::Defer);
         if let IntervalStep::Send(f) = step {
             let steps = vec![("sync.setSettings", json!({ "settings": f.to_settings() }))];

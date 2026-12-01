@@ -718,10 +718,38 @@ fn clear_config_outcome_texts() {
 #[test]
 fn interval_saves_only_when_changed() {
     let saved = webdav_form();
-    assert_eq!(interval_change(&saved, 15.0), None);
-    let f = interval_change(&saved, 30.4).unwrap();
+    assert_eq!(interval_change(&saved, 15.0, SyncMode::Periodic), None);
+    let f = interval_change(&saved, 30.4, SyncMode::Periodic).unwrap();
     assert_eq!(f.interval_min, 30);
     assert_eq!(f.wd_url, saved.wd_url, "其余设置原样");
+}
+
+#[test]
+fn sync_mode_saves_when_changed_and_round_trips() {
+    let saved = webdav_form();
+    assert_eq!(saved.mode, SyncMode::Periodic, "缺省定时");
+    let f = interval_change(&saved, 15.0, SyncMode::Manual).unwrap();
+    assert_eq!((f.mode, f.interval_min), (SyncMode::Manual, 15));
+    // 缺省不写出，其余两档写出；读回一致，不认识的值按定时
+    assert!(saved.to_settings().get("mode").is_none());
+    for m in [SyncMode::Realtime, SyncMode::Manual] {
+        let out = Form {
+            mode: m,
+            ..saved.clone()
+        }
+        .to_settings();
+        assert_eq!(out["mode"], m.name());
+        assert_eq!(Form::from_settings(&json!({ "settings": out })).mode, m);
+    }
+    assert_eq!(
+        Form::from_settings(&json!({ "mode": "turbo" })).mode,
+        SyncMode::Periodic
+    );
+    // 分段控件的索引互逆，越界落回缺省
+    for m in SyncMode::ALL {
+        assert_eq!(SyncMode::from_index(m.index()), m);
+    }
+    assert_eq!(SyncMode::from_index(9), SyncMode::Periodic);
 }
 
 #[test]
@@ -784,10 +812,11 @@ fn status_value_does_not_claim_up_to_date_when_blocked() {
 #[test]
 fn interval_waits_while_another_write_is_in_flight() {
     let saved = Form::default();
-    assert_eq!(interval_step(&saved, 15.0, false), IntervalStep::Nothing);
-    assert_eq!(interval_step(&saved, 15.0, true), IntervalStep::Nothing);
-    assert_eq!(interval_step(&saved, 30.0, true), IntervalStep::Defer);
-    match interval_step(&saved, 30.0, false) {
+    let p = SyncMode::Periodic;
+    assert_eq!(interval_step(&saved, 15.0, p, false), IntervalStep::Nothing);
+    assert_eq!(interval_step(&saved, 15.0, p, true), IntervalStep::Nothing);
+    assert_eq!(interval_step(&saved, 30.0, p, true), IntervalStep::Defer);
+    match interval_step(&saved, 30.0, p, false) {
         IntervalStep::Send(f) => assert_eq!(f.interval_min, 30),
         other => panic!("应发送：{other:?}"),
     }
