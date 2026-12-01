@@ -3058,7 +3058,7 @@ group = "keys"
 section = "按键行为"
 type = "toggle"
 label = "按光标位置出候选"
-hint = "拼音和双拼用：把光标移进编码中间（如 fang|xiang）时，候选只查光标前面那段，选完后面的编码留着继续打。光标在最前或最后时仍按整串查"
+hint = "拼音、双拼、混输和临时拼音都适用：把光标移进编码中间（如 fang|xiang）时，候选只查光标前面那段，选完后面的编码留着继续打。光标在最前或最后时仍按整串查"
 
 [[items]]
 key = "input.numpad_behavior"
