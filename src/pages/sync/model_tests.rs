@@ -1891,3 +1891,55 @@ fn mask_keeps_the_shape_but_hides_names() {
     assert_eq!(mask_url("s3.example.com"), "s3.example.com");
     assert!(!mask_url("https://u:pw@host.example.com/x?token=1").contains("pw"));
 }
+
+#[test]
+fn status_text_combines_upload_queue_and_local_changes() {
+    let st = |v: Value| StatusView::parse(&v);
+    assert_eq!(st(json!({})).pending_text(), "没有待上传的改动");
+    assert_eq!(st(json!({ "pending": 2 })).pending_text(), "2 项改动待上传");
+    assert_eq!(
+        st(json!({ "local_changes": 3 })).pending_text(),
+        "本机有 3 项改动还没同步"
+    );
+    assert_eq!(
+        st(json!({ "pending": 2, "local_changes": 3 })).pending_text(),
+        "2 项改动待上传；本机有 3 项改动还没同步"
+    );
+}
+
+#[test]
+fn stale_gap_hint_only_in_manual_mode_after_a_week() {
+    const DAY: i64 = 86_400;
+    let now = 100 * DAY;
+    // 手动：超过 7 天才提示，带天数
+    assert_eq!(
+        stale_gap_text(SyncMode::Manual, Some(now - 3 * DAY), now),
+        ""
+    );
+    assert_eq!(
+        stale_gap_text(SyncMode::Manual, Some(now - 9 * DAY), now),
+        "已 9 天没有同步，建议点「立即同步」"
+    );
+    // 从没成功过：不催（可能刚配好）
+    assert_eq!(stale_gap_text(SyncMode::Manual, None, now), "");
+    // 定时与实时会自己同步，不提醒
+    for m in [SyncMode::Periodic, SyncMode::Realtime] {
+        assert_eq!(stale_gap_text(m, Some(now - 30 * DAY), now), "");
+    }
+}
+
+#[test]
+fn resolve_conflict_commands_name_the_action() {
+    let keep = resolve_conflict_cmd("themes/a.conflict-d-2026-11-24.toml", false);
+    assert_eq!(keep.0, "resolve_conflict");
+    assert_eq!(keep.1["action"], "keep_current");
+    assert_eq!(keep.1["path"], "themes/a.conflict-d-2026-11-24.toml");
+    assert_eq!(resolve_conflict_cmd("p", true).1["action"], "use_copy");
+    let ok = outcome(
+        "resolve_conflict",
+        &Ok(json!({ "ok": true, "conflicts": 0 })),
+    );
+    assert!(ok.ok && ok.toast == "已处理这份冲突副本", "{ok:?}");
+    let err = outcome("resolve_conflict", &Err("这份冲突副本已经不在了".into()));
+    assert!(!err.ok && err.toast.contains("处理冲突副本"), "{err:?}");
+}

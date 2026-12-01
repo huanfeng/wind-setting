@@ -1151,3 +1151,50 @@ fn official_usage_row_falls_back_to_usage_stats_before_account_status() {
     }));
     assert_eq!(ui.usage_line.get(), "231.8 KB / 100.0 MB");
 }
+
+#[test]
+fn conflict_use_copy_asks_first_and_keep_current_does_not() {
+    let ui = SyncUi::new();
+    ui.apply_status(&json!({
+        "installed": true, "joined": true,
+        "conflicts": 1,
+        "conflict_paths": ["themes/t/a.conflict-pc-2026-11-24.toml"]
+    }));
+    assert_eq!(ui.conflict_paths.get().len(), 1);
+    // 保留当前版本：不弹确认
+    ui.resolve_conflict("themes/t/a.conflict-pc-2026-11-24.toml", false);
+    assert!(!ui.conflict_confirm_dialog.get());
+    // 采用副本会覆盖当前文件：先弹确认并记下是哪一条
+    ui.resolve_conflict("themes/t/a.conflict-pc-2026-11-24.toml", true);
+    assert!(ui.conflict_confirm_dialog.get());
+    assert_eq!(
+        ui.conflict_confirm.get(),
+        "themes/t/a.conflict-pc-2026-11-24.toml"
+    );
+    ui.confirm_use_copy();
+    assert!(!ui.conflict_confirm_dialog.get() && ui.conflict_confirm.get().is_empty());
+}
+
+#[test]
+fn status_line_shows_local_changes_and_stale_hint_in_manual_mode() {
+    let ui = SyncUi::new();
+    ui.apply_form(&Form {
+        mode: SyncMode::Manual,
+        ..Form::default()
+    });
+    let long_ago = chrono::Local::now().timestamp() - 10 * 86_400;
+    ui.apply_status(&json!({
+        "installed": true, "joined": true, "enabled": true,
+        "local_changes": 4, "last_ok": long_ago
+    }));
+    let line = ui.pending.get();
+    assert!(line.contains("本机有 4 项改动还没同步"), "{line}");
+    assert!(line.contains("已 10 天没有同步"), "{line}");
+    // 切回定时：不再催
+    ui.apply_form(&Form::default());
+    assert!(
+        !ui.pending.get().contains("没有同步"),
+        "{}",
+        ui.pending.get()
+    );
+}

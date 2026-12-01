@@ -284,6 +284,11 @@ pub struct SyncUi {
     usage_dialog: Signal<bool>,
 
     conflicts_dialog: Signal<bool>,
+    /// 冲突副本路径（状态里给的，新到旧），冲突对话框逐条列出。
+    conflict_paths: Signal<Vec<String>>,
+    /// 「采用此副本」等用户确认的那一条路径；空 = 没有在确认的。
+    conflict_confirm: Signal<String>,
+    conflict_confirm_dialog: Signal<bool>,
 
     /// 配置向导（见 [`wizard`]）。
     wizard: Signal<bool>,
@@ -492,6 +497,9 @@ impl SyncUi {
             usage_rows: signal(Vec::new()),
             usage_dialog: signal(false),
             conflicts_dialog: signal(false),
+            conflict_paths: signal(Vec::new()),
+            conflict_confirm: s(),
+            conflict_confirm_dialog: signal(false),
             wizard: signal(false),
             wiz_step: signal(WizStep::Storage),
             wiz_test_ok: signal(false),
@@ -713,8 +721,8 @@ impl SyncUi {
         let kind = s.error_kind();
         self.phase.set(status_value(&s));
         self.last_ok.set(s.last_ok_text());
-        self.pending.set(s.pending_text());
         self.conflicts.set(s.conflict_text());
+        self.conflict_paths.set(s.conflict_paths.clone());
         self.conflict_summary.set(s.conflict_summary());
         let text = s.error_text();
         let pick = |k: ErrorKind, t: String| if kind == k { t } else { String::new() };
@@ -725,6 +733,7 @@ impl SyncUi {
         ));
         self.mass_text.set(pick(ErrorKind::MassDelete, text));
         *self.last_status.borrow_mut() = s.clone();
+        self.update_pending_line();
         self.status_received.set(true);
         self.update_storage_rows();
         self.update_residue();
@@ -858,6 +867,7 @@ impl SyncUi {
         }
         self.interval.set(f.interval_min as f64);
         self.mode.set(f.mode.index());
+        self.update_pending_line();
         self.device_name.set(f.device_name.clone());
         self.update_name_line();
         self.content_learned.set(f.content.learned);
@@ -1091,6 +1101,42 @@ impl SyncUi {
             }
             let _ = tx.send(SyncMsg::Command { op, result });
         });
+    }
+
+    /// 状态行的说明：待上传、本机未同步的改动，手动模式下再加久未同步的提醒。
+    fn update_pending_line(&self) {
+        let st = self.last_status.borrow();
+        let mut text = st.pending_text();
+        let hint = stale_gap_text(
+            self.saved.borrow().mode,
+            st.last_ok,
+            chrono::Local::now().timestamp(),
+        );
+        if !hint.is_empty() {
+            text.push_str("；");
+            text.push_str(&hint);
+        }
+        self.pending.set(text);
+    }
+
+    /// 冲突对话框里点某一条：保留当前版本直接做；采用副本会覆盖当前文件，先确认。
+    fn resolve_conflict(&self, path: &str, use_copy: bool) {
+        if use_copy {
+            self.conflict_confirm.set(path.to_string());
+            self.conflict_confirm_dialog.set(true);
+        } else {
+            self.run("resolve_conflict", vec![resolve_conflict_cmd(path, false)]);
+        }
+    }
+
+    /// 确认框里点「采用副本」。
+    fn confirm_use_copy(&self) {
+        let path = self.conflict_confirm.get();
+        self.conflict_confirm.set(String::new());
+        self.conflict_confirm_dialog.set(false);
+        if !path.is_empty() {
+            self.run("resolve_conflict", vec![resolve_conflict_cmd(&path, true)]);
+        }
     }
 
     fn sync_now(&self) {

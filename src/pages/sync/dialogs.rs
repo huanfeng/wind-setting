@@ -14,6 +14,7 @@ pub(super) fn mount(ui: &SyncUi, state: &AppState) {
         link_export_dialog(ui),
         clear_dialog(ui),
         conflicts_dialog(ui),
+        conflict_confirm_dialog(ui),
         mass_delete_dialog(ui),
         reset_dialog(ui),
         remove_device_dialog(ui),
@@ -822,16 +823,56 @@ fn clear_dialog(ui: &SyncUi) -> Element {
     )
 }
 
-/// 冲突副本列表（同步进程给的路径，新到旧）。
+/// 冲突副本列表（同步进程给的路径，新到旧），每条可直接处理。
 fn conflicts_dialog(ui: &SyncUi) -> Element {
     let visible = ui.conflicts_dialog;
-    let body = Element::col().width_match().padding_xy(18, 14).child(
-        Element::label_signal(ui.conflicts)
-            .font_size(12.5)
-            .fg_role(Role::Text)
-            .width_match()
-            .max_lines(14),
-    );
+    let (u, busy) = (ui.clone(), ui.busy);
+    let rows = Element::switcher(ui.conflict_paths, move |paths: Vec<String>| {
+        let mut col = Element::col().width_match().spacing(10);
+        for path in paths {
+            let (u_keep, u_copy) = (u.clone(), u.clone());
+            let (p_keep, p_copy) = (path.clone(), path.clone());
+            col = col.child(
+                Element::col()
+                    .width_match()
+                    .spacing(4)
+                    .child(
+                        Element::label(path)
+                            .font_size(12.5)
+                            .fg_role(Role::Text)
+                            .width_match()
+                            .max_lines(2),
+                    )
+                    .child(
+                        Element::row()
+                            .spacing(8)
+                            .child(
+                                btn2("保留当前版本")
+                                    .enabled_when(move || !busy.get())
+                                    .on_click(move |_| u_keep.resolve_conflict(&p_keep, false)),
+                            )
+                            .child(
+                                btn2("采用此副本")
+                                    .enabled_when(move || !busy.get())
+                                    .on_click(move |_| u_copy.resolve_conflict(&p_copy, true)),
+                            ),
+                    ),
+            );
+        }
+        col
+    });
+    let body = Element::col()
+        .width_match()
+        .padding_xy(18, 14)
+        .spacing(10)
+        .child(
+            Element::label(CONFLICT_HELP)
+                .font_size(12.5)
+                .fg_role(Role::TextMuted)
+                .width_match()
+                .max_lines(4),
+        )
+        .child(rows);
     let footer = Element::row()
         .spacing(8)
         .child(btn2("打开用户目录").on_click(|ctx| {
@@ -841,4 +882,43 @@ fn conflicts_dialog(ui: &SyncUi) -> Element {
         }))
         .child(btn("关闭").on_click(move |_| visible.set(false)));
     Element::dialog(visible, dialog_frame("冲突副本", body, footer))
+}
+
+/// 「采用此副本」的二次确认：它会覆盖当前文件。
+fn conflict_confirm_dialog(ui: &SyncUi) -> Element {
+    let visible = ui.conflict_confirm_dialog;
+    let body = Element::col()
+        .width_match()
+        .padding_xy(18, 14)
+        .spacing(8)
+        .child(
+            Element::label_signal(ui.conflict_confirm)
+                .font_size(12.5)
+                .fg_role(Role::Text)
+                .width_match()
+                .max_lines(3),
+        )
+        .child(
+            Element::label(CONFLICT_USE_COPY_WARN)
+                .font_size(12.5)
+                .fg_role(Role::Warning)
+                .width_match()
+                .max_lines(4),
+        );
+    let (u, busy) = (ui.clone(), ui.busy);
+    let confirm = ui.conflict_confirm;
+    let footer = Element::row()
+        .spacing(8)
+        .child(btn2("取消").on_click(move |_| {
+            confirm.set(String::new());
+            visible.set(false);
+        }))
+        .child(
+            Element::button("采用副本")
+                .small()
+                .danger()
+                .enabled_when(move || !busy.get())
+                .on_click(move |_| u.confirm_use_copy()),
+        );
+    Element::dialog(visible, dialog_frame("采用冲突副本", body, footer))
 }

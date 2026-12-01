@@ -43,6 +43,8 @@ pub(crate) struct StatusView {
     pub conflicts: u64,
     /// 冲突副本路径（相对用户目录，新到旧，core 最多给 50 条）；旧版 core 没有这个字段。
     pub conflict_paths: Vec<String>,
+    /// 本机相对上次同步有变化的文件数（定时 / 手动模式下才有，实时恒为 0）；旧版 core 没有这个字段。
+    pub local_changes: u64,
     pub has_secret: bool,
     /// 官方同步的账号与用量；还没取到（重启后首轮之前）或不是官方同步时为空。
     pub official: Option<OfficialView>,
@@ -523,6 +525,7 @@ impl StatusView {
                 .map(String::from),
             pending: n("pending"),
             conflicts: n("conflicts"),
+            local_changes: n("local_changes"),
             conflict_paths: v
                 .get("conflict_paths")
                 .and_then(Value::as_array)
@@ -575,11 +578,19 @@ impl StatusView {
         }
     }
 
+    /// 状态行的说明：上传队列里的待传项，加上本机还没同步出去的改动。
     pub fn pending_text(&self) -> String {
-        if self.pending == 0 {
+        let mut parts = Vec::new();
+        if self.pending > 0 {
+            parts.push(format!("{} 项改动待上传", self.pending));
+        }
+        if self.local_changes > 0 {
+            parts.push(format!("本机有 {} 项改动还没同步", self.local_changes));
+        }
+        if parts.is_empty() {
             "没有待上传的改动".to_string()
         } else {
-            format!("{} 项改动待上传", self.pending)
+            parts.join("；")
         }
     }
 
@@ -591,7 +602,7 @@ impl StatusView {
         }
         let n = self.conflicts.max(self.conflict_paths.len() as u64);
         let mut out = format!(
-            "有 {n} 个冲突副本：两台设备改了同一个文件，另一份已另存为文件名含 .conflict- 的副本，请比对后手动保留需要的一份并删除另一份"
+            "有 {n} 个冲突副本：两台设备改了同一个文件，另一份已另存为文件名含 .conflict- 的副本，点「查看…」逐个选择保留哪一份"
         );
         for p in self.conflict_paths.iter().take(CONFLICT_SHOWN) {
             out.push_str("\n  ");
@@ -733,6 +744,32 @@ pub(crate) fn save_steps(settings: Value, cmds: Vec<(&'static str, Value)>) -> V
             .map(|(op, args)| ("sync.command", json!({ "op": op, "args": args }))),
     );
     steps
+}
+
+/// 冲突对话框顶部的说明。
+pub(crate) const CONFLICT_HELP: &str = "两台设备改了同一个文件：当前文件是同步进程选定的一份，另一份存成了下面的副本。「保留当前版本」删掉副本；「采用此副本」用副本内容覆盖当前文件，再删掉副本。想先比对，可以打开用户目录自己看。";
+pub(crate) const CONFLICT_USE_COPY_WARN: &str = "会用这份副本的内容覆盖当前文件，当前文件原有内容不会保留。覆盖后的内容作为本机改动，下次同步时传给其他设备。";
+
+/// 手动模式下多久没同步就提醒（秒）。
+pub(crate) const STALE_GAP_SECS: i64 = 7 * 86_400;
+
+/// 手动模式下很久没同步的提醒，附在状态行说明后面；其余模式会自己同步，不提醒。
+/// 从没成功过（可能刚配好）也不催。
+pub(crate) fn stale_gap_text(mode: SyncMode, last_ok: Option<i64>, now: i64) -> String {
+    match (mode, last_ok) {
+        (SyncMode::Manual, Some(t)) if now - t > STALE_GAP_SECS => {
+            format!("已 {} 天没有同步，建议点「立即同步」", (now - t) / 86_400)
+        }
+        _ => String::new(),
+    }
+}
+
+/// 处理一份冲突副本：保留当前文件（删副本）或用副本覆盖当前文件。
+pub(crate) fn resolve_conflict_cmd(path: &str, use_copy: bool) -> (&'static str, Value) {
+    (
+        "resolve_conflict",
+        json!({ "path": path, "action": if use_copy { "use_copy" } else { "keep_current" } }),
+    )
 }
 
 /// 「立即同步」走 core 的 `sync.now`：结果由 core 弹提示并经状态事件回到界面。
@@ -2010,6 +2047,7 @@ pub(crate) fn outcome(op: &str, r: &Result<Value, String>) -> Outcome {
         "refresh_usage" => "统计空间占用",
         "export_link" => "导出配置文本",
         "clear_config" => "清除同步配置",
+        "resolve_conflict" => "处理冲突副本",
         other => other,
     };
     match r {
@@ -2053,6 +2091,7 @@ pub(crate) fn outcome(op: &str, r: &Result<Value, String>) -> Outcome {
                 "remove_device" => "已移除该设备".to_string(),
                 "purge_devices" => "已清除".to_string(),
                 "clear_config" => "已清除同步配置".to_string(),
+                "resolve_conflict" => "已处理这份冲突副本".to_string(),
                 "confirm_mass_delete" => "已确认，将把这些删除同步到所有设备".to_string(),
                 _ => format!("{label}成功"),
             };
