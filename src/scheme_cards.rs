@@ -214,6 +214,7 @@ impl CardSettings {
     /// 没装双拼方案、或取不到它的设置时，镜像键也得在基线里有值——否则它们的写回器写出的
     /// 值与基线（缺键）对不上，界面就恒判「有未保存的更改」。
     pub fn overlay(&self, cfg: &mut Config) {
+        // fold-gate:allow 双拼镜像键只需出厂基线打底，生效值随后由方案快照覆盖
         if let Some(mut py) = cfg.get_object("schema.pinyin").cloned() {
             py.remove("shuangpin");
             let base = crate::manifest::SHUANGPIN_MIRROR_PREFIX.trim_end_matches('.');
