@@ -725,7 +725,7 @@ fn welcome_body() -> Element {
     body()
         .child(page_head(
             "欢迎使用清风输入法",
-            "花一分钟，按你的打字习惯配好最常用的设置。",
+            "按你的打字习惯，配好最常用的设置。",
         ))
         .child(
             Element::col()
