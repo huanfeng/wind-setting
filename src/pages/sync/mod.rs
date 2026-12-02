@@ -808,6 +808,7 @@ impl SyncUi {
                 true,
             )
         };
+        self.update_usage_rows();
         self.usage_line.set(line);
         self.usage_desc.set(desc);
         self.usage_warn.set(warn);
@@ -850,14 +851,20 @@ impl SyncUi {
         self.refresh_all();
     }
 
-    /// 明细各行；设备名取名册（名册没到时显示设备号）。
+    /// 明细各行；设备名取名册（名册没到时显示设备号）。官方同步取账号用量，与存储卡同源。
     fn update_usage_rows(&self) {
-        let rows = self
-            .usage
-            .borrow()
-            .as_ref()
-            .map(|u| usage_rows(u, &self.devices.get()))
-            .unwrap_or_default();
+        let official = (self.saved.borrow().kind == StorageKind::Official)
+            .then(|| self.last_status.borrow().official.clone())
+            .flatten();
+        let rows = match official {
+            Some(o) => official_usage_rows(&o),
+            None => self
+                .usage
+                .borrow()
+                .as_ref()
+                .map(|u| usage_rows(u, &self.devices.get()))
+                .unwrap_or_default(),
+        };
         self.usage_rows.set(rows);
     }
 

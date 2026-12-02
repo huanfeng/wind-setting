@@ -2026,3 +2026,21 @@ fn outdated_device_is_marked_in_detail() {
     );
     assert!(!get("b").detail(today).contains("需要更新"));
 }
+
+#[test]
+fn official_usage_rows_match_the_account_line() {
+    let o = OfficialView {
+        used: 3 * 1024 * 1024,
+        quota: 500 * 1024 * 1024,
+        ..Default::default()
+    };
+    assert_eq!(official_usage_line(&o), "3.0 MB / 500.0 MB");
+    assert_eq!(
+        official_usage_rows(&o),
+        [
+            ("已用".to_string(), "3.0 MB".to_string()),
+            ("剩余".to_string(), "497.0 MB".to_string()),
+            ("总容量".to_string(), "500.0 MB".to_string()),
+        ]
+    );
+}

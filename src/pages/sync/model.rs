@@ -274,6 +274,18 @@ pub(crate) fn usage_rows(u: &UsageView, roster: &[DeviceView]) -> Vec<(String, S
     rows
 }
 
+/// 官方同步的明细各行：与存储卡「已用 / 总量」同一份账号用量。服务端不给分项，不列文件数据等分类。
+pub(crate) fn official_usage_rows(o: &OfficialView) -> Vec<(String, String)> {
+    vec![
+        ("已用".to_string(), usage_size(o.used)),
+        (
+            "剩余".to_string(),
+            usage_size(o.quota.saturating_sub(o.used)),
+        ),
+        ("总容量".to_string(), usage_size(o.quota)),
+    ]
+}
+
 /// 内容步顶上一行：云端已有什么。统计中或还没统计过时提示等待。
 pub(crate) fn cloud_content_line(u: Option<&UsageView>, busy: bool) -> String {
     let Some(u) = u else {
