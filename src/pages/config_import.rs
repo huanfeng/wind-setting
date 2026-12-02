@@ -493,7 +493,9 @@ pub fn dispatch_import_path(
             }
             match crate::theme_import::preview_package(&path.to_string_lossy()) {
                 Ok(p) => {
-                    theme_import.msg.set(p.confirm_text());
+                    theme_import.msg.set(
+                        p.confirm_text(crate::theme_import::file_size(&path.to_string_lossy())),
+                    );
                     theme_import.path.set(path.to_string_lossy().into_owned());
                     theme_import.visible.set(true);
                 }

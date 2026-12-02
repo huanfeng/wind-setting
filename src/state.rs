@@ -704,6 +704,9 @@ pub struct AppState {
     pub pending_theme_import_url: Signal<String>,
     /// 待确认的主题导入名称。
     pub pending_theme_import_name: Signal<String>,
+    /// 协议链接带的市场条目 ID / 版本（老链接为空）；下载成主题包导入时作为来源记录。
+    pub pending_theme_import_id: Signal<String>,
+    pub pending_theme_import_version: Signal<String>,
     /// 主题导入确认对话框显示的来源文本，由 pending URL 统一派生。
     pub theme_import_url_display: Signal<String>,
     /// 主题导入确认对话框显示的名称提示文本，由 pending name 统一派生。
@@ -889,6 +892,9 @@ pub struct AppState {
     /// 链接下载来的主题包（私有临时文件，drop 即删）。确认框与随后的覆盖确认都只记路径，
     /// 文件得由这里撑到两个框都收起（见 [`Self::release_downloaded_theme_pkg_if_idle`]）。
     theme_downloaded_pkg: RefCell<Option<crate::schema_url_import::DownloadedPackage>>,
+    /// 链接下载来的包的市场来源，连同包路径存放：确认时只认路径对得上的那条，
+    /// 文件选择器等其它入口写的 `theme_pkg_confirm_path` 不会误带上次的来源。
+    theme_pkg_confirm_origin: RefCell<Option<(String, crate::theme_import::MarketOrigin)>>,
     /// 待覆盖导入的**来源**：撞上同名主题时暂存于此，用户确认后以 `force=true` 重推。
     ///
     /// 文本来源存的是全文而不是地址——URL 导入重下要多一次网络往返，且拿到的可能已不是
@@ -1276,6 +1282,8 @@ impl AppState {
             theme_editor_mode: signal(initial_mode),
             pending_theme_import_url: signal(String::new()),
             pending_theme_import_name: signal(String::new()),
+            pending_theme_import_id: signal(String::new()),
+            pending_theme_import_version: signal(String::new()),
             theme_import_url_display: signal("来源：".to_string()),
             theme_import_name_display: signal("名称提示：无".to_string()),
             theme_import_dialog_visible: signal(false),
@@ -1340,6 +1348,7 @@ impl AppState {
             theme_pkg_confirm_msg: signal(String::new()),
             theme_pkg_confirm_path: signal(String::new()),
             theme_downloaded_pkg: RefCell::new(None),
+            theme_pkg_confirm_origin: RefCell::new(None),
             theme_overwrite_source: signal(None),
             theme_overwrite_msg: signal(String::new()),
             theme_overwrite_visible: signal(false),
@@ -2319,6 +2328,7 @@ impl AppState {
         app: &Rc<RefCell<AppState>>,
         owner: ThemeDlOwner,
         url: String,
+        origin: Option<crate::theme_import::MarketOrigin>,
         dialog_visible: Signal<bool>,
         on_text: impl FnOnce(&Rc<RefCell<AppState>>, String) + 'static,
     ) {
@@ -2351,7 +2361,7 @@ impl AppState {
                         dialog_visible.set(false);
                         app_done
                             .borrow()
-                            .open_downloaded_theme_package(pkg, &preview);
+                            .open_downloaded_theme_package(pkg, &preview, origin);
                     }
                     Some(Err(e)) => app_done.borrow().notify_err(e.user_message()),
                     None => app_done.borrow().notify_err("下载线程异常中断"),
@@ -2368,6 +2378,7 @@ impl AppState {
         &self,
         pkg: crate::schema_url_import::DownloadedPackage,
         preview: &crate::theme_import::ThemePreview,
+        origin: Option<crate::theme_import::MarketOrigin>,
     ) {
         // 上一个包还在等用户拍板：不换掉它（用户正要点「导入 / 覆盖」时被换成另一个包，
         // 装上的就不是他看过的那个）。新包随 drop 删掉。
@@ -2375,9 +2386,11 @@ impl AppState {
             self.notify_err("上一个主题包还在等待确认，请先处理完再导入新的");
             return;
         }
-        self.theme_pkg_confirm_msg.set(preview.confirm_text());
-        self.theme_pkg_confirm_path
-            .set(pkg.path().to_string_lossy().into_owned());
+        let path = pkg.path().to_string_lossy().into_owned();
+        self.theme_pkg_confirm_msg
+            .set(preview.confirm_text(crate::theme_import::file_size(&path)));
+        *self.theme_pkg_confirm_origin.borrow_mut() = origin.map(|o| (path.clone(), o));
+        self.theme_pkg_confirm_path.set(path);
         // 换下的旧包（上一个没拍板的下载）随 drop 删掉。
         *self.theme_downloaded_pkg.borrow_mut() = Some(pkg);
         self.theme_pkg_confirm_visible.set(true);
@@ -2473,13 +2486,17 @@ impl AppState {
         st.schema_download_task.set(Some(task));
     }
 
-    pub fn set_pending_theme_import(&self, url: String, name: String) {
+    pub fn set_pending_theme_import(&self, url: String, name: String, id: String, version: String) {
         self.pending_theme_import_url.set(url);
         self.pending_theme_import_name.set(name);
+        self.pending_theme_import_id.set(id);
+        self.pending_theme_import_version.set(version);
         self.sync_theme_import_display();
     }
 
     pub fn clear_pending_theme_import(&self) {
+        self.pending_theme_import_id.set(String::new());
+        self.pending_theme_import_version.set(String::new());
         Self::clear_theme_import_signals(
             self.pending_theme_import_url,
             self.pending_theme_import_name,
@@ -2750,8 +2767,18 @@ impl AppState {
             return;
         }
         self.theme_pkg_confirm_path.set(String::new());
+        let origin = self
+            .theme_pkg_confirm_origin
+            .borrow_mut()
+            .take()
+            .filter(|(p, _)| *p == path)
+            .map(|(_, o)| o);
+        let source = match origin {
+            Some(o) => crate::theme_import::ThemeSource::MarketPackage(path, o),
+            None => crate::theme_import::ThemeSource::Package(path),
+        };
         let outcome = Self::try_import_theme(
-            crate::theme_import::ThemeSource::Package(path),
+            source,
             self.theme_overwrite_source,
             self.theme_overwrite_msg,
             self.theme_overwrite_visible,
@@ -4225,6 +4252,8 @@ fn load_theme_entries() -> Vec<ThemeEntry> {
                         skin: flag("skin"),
                         animated: flag("animated"),
                         skin_known: t.get("skin").is_some(),
+                        size_bytes: t.get("size_bytes").and_then(|v| v.as_u64()).unwrap_or(0),
+                        origin: text("origin"),
                     })
                 })
                 .collect()
@@ -5514,6 +5543,7 @@ mod tests {
             &st,
             ThemeDlOwner::Picker,
             "http://example.com/a.toml".to_string(),
+            None,
             visible,
             |_, _| panic!("下载失败不该进续体"),
         );
@@ -5538,6 +5568,7 @@ mod tests {
             &st,
             ThemeDlOwner::Picker,
             "http://example.com/a.toml".to_string(),
+            None,
             visible,
             |_, _| panic!("对话框已关，不该进续体"),
         );
@@ -5561,6 +5592,7 @@ mod tests {
             &st,
             ThemeDlOwner::Picker,
             "http://example.com/a.toml".to_string(),
+            None,
             signal(true),
             |_, _| panic!("已取消，不该进续体"),
         );
@@ -5582,6 +5614,7 @@ mod tests {
             &st,
             ThemeDlOwner::Picker,
             "http://example.com/a.toml".to_string(),
+            None,
             signal(true),
             |_, _| {},
         );
@@ -5669,10 +5702,11 @@ mod tests {
             version: "1.0".to_string(),
             author: "某人".to_string(),
             asset_count: 3,
+            unpacked_bytes: 0,
         };
 
         let st = AppState::empty();
-        st.open_downloaded_theme_package(pkg, &preview);
+        st.open_downloaded_theme_package(pkg, &preview, None);
         assert!(st.theme_pkg_confirm_visible.get());
         assert_eq!(st.theme_pkg_confirm_path.get(), path.to_string_lossy());
         assert!(st.theme_pkg_confirm_msg.get().contains("水墨"));
@@ -5713,14 +5747,15 @@ mod tests {
             version: String::new(),
             author: String::new(),
             asset_count: 0,
+            unpacked_bytes: 0,
         };
         let st = AppState::empty();
         let first = save();
         let first_path = first.path().to_string_lossy().into_owned();
-        st.open_downloaded_theme_package(first, &preview("甲"));
+        st.open_downloaded_theme_package(first, &preview("甲"), None);
         let second = save();
         let second_path = second.path().to_path_buf();
-        st.open_downloaded_theme_package(second, &preview("乙"));
+        st.open_downloaded_theme_package(second, &preview("乙"), None);
 
         assert_eq!(st.theme_pkg_confirm_path.get(), first_path);
         assert!(st.theme_pkg_confirm_msg.get().contains("甲"));
@@ -5831,6 +5866,8 @@ mod tests {
         st.set_pending_theme_import(
             "https://example.com/theme.toml".to_string(),
             "Night".to_string(),
+            String::new(),
+            String::new(),
         );
         assert_eq!(
             st.pending_theme_import_url.get(),
@@ -5845,6 +5882,8 @@ mod tests {
 
         st.set_pending_theme_import(
             "https://example.com/unnamed.toml".to_string(),
+            String::new(),
+            String::new(),
             String::new(),
         );
         assert_eq!(

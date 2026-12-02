@@ -1,11 +1,15 @@
 //! `windinput://` 协议解析 + 注册。
-//! 格式:`windinput://import/<kind>?url=<https>&name=<可选>`,kind∈theme/schema/dict/extdict。
+//! 格式:`windinput://import/<kind>?url=<https>&name=<可选>&id=<市场条目ID>&v=<版本号>`,kind∈theme/schema/dict/extdict。
 
 /// 协议导入请求(解析结果)。
 pub struct ProtocolRequest {
     pub kind: String,
     pub url: String,
     pub name: String,
+    /// 市场条目 ID（`id` 参数）；老链接没有，缺省为空。
+    pub id: String,
+    /// 市场条目版本号（`v` 参数）；缺省为空。
+    pub version: String,
 }
 
 const KINDS: &[&str] = &["theme", "schema", "dict", "extdict"];
@@ -36,12 +40,15 @@ pub fn parse_protocol_url(raw: &str) -> Result<ProtocolRequest, String> {
         return Err(format!("不支持的导入类型: {kind}"));
     }
     let (mut url, mut name) = (String::new(), String::new());
+    let (mut id, mut version) = (String::new(), String::new());
     for kv in query.split('&') {
         if let Some((k, v)) = kv.split_once('=') {
             let val = percent_decode(v);
             match k {
                 "url" => url = val,
                 "name" => name = val,
+                "id" => id = val,
+                "v" => version = val,
                 _ => {}
             }
         }
@@ -52,7 +59,13 @@ pub fn parse_protocol_url(raw: &str) -> Result<ProtocolRequest, String> {
     if !url.to_ascii_lowercase().starts_with("https://") {
         return Err("url 参数必须是 https 链接".into());
     }
-    Ok(ProtocolRequest { kind, url, name })
+    Ok(ProtocolRequest {
+        kind,
+        url,
+        name,
+        id,
+        version,
+    })
 }
 
 /// 最小百分号解码(`%XX` → 字节),非法序列原样保留。
@@ -356,6 +369,18 @@ mod tests {
         assert_eq!(r.kind, "theme");
         assert_eq!(r.url, "https://site.com/a.yaml");
         assert_eq!(r.name, "Dark");
+    }
+
+    #[test]
+    fn market_id_and_version_are_parsed_and_optional() {
+        let r = parse_protocol_url(
+            "windinput://import/theme?url=https%3A%2F%2Fa.com%2Fx.wtheme&name=N&id=ab12&v=1.2.0",
+        )
+        .unwrap();
+        assert_eq!((r.id.as_str(), r.version.as_str()), ("ab12", "1.2.0"));
+        let old =
+            parse_protocol_url("windinput://import/theme?url=https://a.com/x.wtheme").unwrap();
+        assert_eq!((old.id.as_str(), old.version.as_str()), ("", ""));
     }
 
     #[test]

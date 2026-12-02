@@ -871,7 +871,7 @@ fn route_protocol(raw: &str, state: &Rc<RefCell<state::AppState>>) {
                 // 分不清手里点的是哪一个（见 `AppState::open_downloaded_theme_package`）。
                 st.notify_err("上一个主题包还在等待确认，请先处理完再导入新的");
             } else if req.kind == "theme" {
-                st.set_pending_theme_import(req.url, req.name);
+                st.set_pending_theme_import(req.url, req.name, req.id, req.version);
                 st.theme_import_dialog_visible.set(true);
                 st.feedback.set(Some((
                     ToastKind::Info,

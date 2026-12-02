@@ -12,6 +12,8 @@ pub fn build_theme_import_dialog(app_state: &Rc<RefCell<AppState>>) -> Element {
     let visible = state.theme_import_dialog_visible;
     let url = state.pending_theme_import_url;
     let name = state.pending_theme_import_name;
+    let pending_id = state.pending_theme_import_id;
+    let pending_version = state.pending_theme_import_version;
     let url_display = state.theme_import_url_display;
     let name_display = state.theme_import_name_display;
     let ov_src = state.theme_overwrite_source;
@@ -105,10 +107,15 @@ pub fn build_theme_import_dialog(app_state: &Rc<RefCell<AppState>>) -> Element {
                             // 下载与导入分两步写（而非 and_then 串起来）：撞上同名主题时要拿
                             // **已下载的原文**去弹覆盖确认，串起来的话 text 就丢了，确认后只能
                             // 重下一次。
+                            let origin = crate::theme_import::MarketOrigin::from_protocol(
+                                &pending_id.get(),
+                                &pending_version.get(),
+                            );
                             AppState::start_theme_download(
                                 &import_state,
                                 crate::state::ThemeDlOwner::Protocol,
                                 u,
+                                origin,
                                 visible,
                                 move |app, text| {
                                     // 撞名不是「导入不了」而是「要不要更新」，那条判断几个入口

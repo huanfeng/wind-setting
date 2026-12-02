@@ -155,6 +155,7 @@ pub fn build_theme_import_picker(app_state: &Rc<RefCell<AppState>>) -> Element {
                                 &s_url,
                                 crate::state::ThemeDlOwner::Picker,
                                 u,
+                                None,
                                 visible,
                                 move |app, t| finish(app, ThemeSource::Text(t), sig),
                             );
@@ -235,7 +236,9 @@ fn import_picked_file(app: &Rc<RefCell<AppState>>, path: &std::path::Path, sig: 
     if is_theme_package(path) {
         match crate::theme_import::preview_package(&path.to_string_lossy()) {
             Ok(p) => {
-                sig.pkg.msg.set(p.confirm_text());
+                sig.pkg
+                    .msg
+                    .set(p.confirm_text(crate::theme_import::file_size(&path.to_string_lossy())));
                 sig.pkg.path.set(path.to_string_lossy().into_owned());
                 // 先收本框再弹确认框。**这是单向遮挡**：包确认框在根 stack 里排在
                 // 本框之前（见 `shell::build` 的 `.child()` 次序），两者同时可见时它会落在

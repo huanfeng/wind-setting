@@ -2870,6 +2870,7 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
             "author": "WindInput",
             "version": "1.0",
             "asset_count": 2,
+            "unpacked_bytes": 2097152,
             "has_preview": true
         }),
         "theme.importPackage" => {

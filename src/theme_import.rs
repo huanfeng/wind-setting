@@ -32,6 +32,49 @@ pub struct ThemePreview {
     pub author: String,
     /// 包内资源文件数（仅主题包预览有；URL/文本那条路恒 0）。
     pub asset_count: u64,
+    /// 解压后落盘字节数（core 的 `unpacked_bytes`；旧 core 不返回，缺省 0 = 未知）。
+    pub unpacked_bytes: u64,
+}
+
+/// 主题来自市场的来源记录（协议链接带的 `id` / `v`），导入时作为 `origin` 交给 core。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarketOrigin {
+    pub market_id: String,
+    pub version: String,
+}
+
+impl MarketOrigin {
+    /// 协议链接的 `id` / `v` → 来源；`id` 为空（老链接）= 来源未知，不记。
+    pub fn from_protocol(id: &str, version: &str) -> Option<Self> {
+        let id = id.trim();
+        (!id.is_empty()).then(|| Self {
+            market_id: id.to_string(),
+            version: version.trim().to_string(),
+        })
+    }
+}
+
+/// `theme.importPackage` 的参数。`origin` 为空不带该键（core 记为本地文件）。
+pub(crate) fn package_import_params(
+    path: &str,
+    slug: Option<&str>,
+    force: bool,
+    origin: Option<&MarketOrigin>,
+) -> Value {
+    let mut params = json!({ "path": path, "force": force });
+    if let Some(s) = slug {
+        params["slug"] = json!(s);
+    }
+    if let Some(o) = origin {
+        params["origin"] =
+            json!({ "kind": "market", "market_id": o.market_id, "version": o.version });
+    }
+    params
+}
+
+/// 本地文件字节数；读不到按 0（= 不显示）。
+pub fn file_size(path: &str) -> u64 {
+    std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,6 +140,7 @@ impl ThemePreview {
                 .unwrap_or("")
                 .to_string(),
             asset_count: v.get("asset_count").and_then(Value::as_u64).unwrap_or(0),
+            unpacked_bytes: v.get("unpacked_bytes").and_then(Value::as_u64).unwrap_or(0),
         })
     }
 }
@@ -145,6 +189,8 @@ pub enum ThemeSource {
     /// 主题包路径。包没法像文本那样揣在手里等用户确认，只能记路径、导入时再由 core
     /// 解包——这也是覆盖确认必须存「来源」而不是「原文」的原因。
     Package(String),
+    /// 从市场下载的主题包：同 `Package`，导入时多带来源记录。
+    MarketPackage(String, MarketOrigin),
 }
 
 impl ThemeSource {
@@ -153,6 +199,9 @@ impl ThemeSource {
         match self {
             Self::Text(text) => import_text(text, force, None),
             Self::Package(path) => import_package(path, force),
+            Self::MarketPackage(path, origin) => {
+                import_package_via(&crate::rpc::call_core, path, None, force, Some(origin))
+            }
         }
     }
 
@@ -160,21 +209,23 @@ impl ThemeSource {
     pub fn describe(&self) -> String {
         match self {
             Self::Text(_) => "新的主题文件".to_string(),
-            Self::Package(path) => match std::path::Path::new(path).file_name() {
-                // 链接下载的包落在随机名的临时文件里，那个名字对用户毫无意义。
-                Some(n) if n.to_string_lossy().starts_with(THEME_PKG.prefix) => {
-                    "下载的主题包".to_string()
+            Self::Package(path) | Self::MarketPackage(path, _) => {
+                match std::path::Path::new(path).file_name() {
+                    // 链接下载的包落在随机名的临时文件里，那个名字对用户毫无意义。
+                    Some(n) if n.to_string_lossy().starts_with(THEME_PKG.prefix) => {
+                        "下载的主题包".to_string()
+                    }
+                    Some(n) => n.to_string_lossy().into_owned(),
+                    None => "主题包".to_string(),
                 }
-                Some(n) => n.to_string_lossy().into_owned(),
-                None => "主题包".to_string(),
-            },
+            }
         }
     }
 }
 
 /// 导入主题包。响应形状与 [`import_text`] 一致，冲突同样走 `conflict` 字段。
 pub fn import_package(path: &str, force: bool) -> Result<ThemeImportResult, ThemeImportError> {
-    import_package_via(&crate::rpc::call_core, path, None, force)
+    import_package_via(&crate::rpc::call_core, path, None, force, None)
 }
 
 /// [`import_package`] 的可注入版：本机编辑器服务要带 `slug`（就地写回编辑器记住的那个
@@ -184,11 +235,9 @@ pub(crate) fn import_package_via(
     path: &str,
     slug: Option<&str>,
     force: bool,
+    origin: Option<&MarketOrigin>,
 ) -> Result<ThemeImportResult, ThemeImportError> {
-    let mut params = json!({ "path": path, "force": force });
-    if let Some(s) = slug {
-        params["slug"] = json!(s);
-    }
+    let params = package_import_params(path, slug, force, origin);
     let v = rpc("theme.importPackage", &params).map_err(classify_rpc_error)?;
     if v.get("conflict").and_then(Value::as_bool) == Some(true) {
         let msg = v
@@ -202,11 +251,26 @@ pub(crate) fn import_package_via(
 }
 
 impl ThemePreview {
+    /// 「包大小 X，解压后约 Y」；解压后未知（旧 core）只写包大小，两者都未知不写。
+    pub fn size_line(&self, package_bytes: u64) -> Option<String> {
+        use crate::log_tools::human_size;
+        match (package_bytes, self.unpacked_bytes) {
+            (0, 0) => None,
+            (p, 0) => Some(format!("包大小 {}", human_size(p))),
+            (0, u) => Some(format!("解压后约 {}", human_size(u))),
+            (p, u) => Some(format!(
+                "包大小 {}，解压后约 {}",
+                human_size(p),
+                human_size(u)
+            )),
+        }
+    }
+
     /// 确认框正文：装之前先说清这是什么。
     ///
     /// 主题包多半是从网上下回来的，双击就直接改掉当前外观不合适——方案包那边双击
     /// 同样是先预览再确认，两种包的双击体验不该一个有一个没有。
-    pub fn confirm_text(&self) -> String {
+    pub fn confirm_text(&self, package_bytes: u64) -> String {
         let mut s = format!("主题：{}", self.display_name);
         if !self.author.is_empty() {
             s.push_str(&format!("\n作者：{}", self.author));
@@ -215,6 +279,9 @@ impl ThemePreview {
             s.push_str(&format!("\n版本：{}", self.version));
         }
         s.push_str(&format!("\n资源：{} 个文件", self.asset_count));
+        if let Some(line) = self.size_line(package_bytes) {
+            s.push_str(&format!("\n{line}"));
+        }
         s.push_str("\n\n导入后可在「主题」里切换到它。");
         s
     }
@@ -497,11 +564,64 @@ mod tests {
             author: "某人".to_string(),
             version: "1.1".to_string(),
             asset_count: 2,
+            unpacked_bytes: 3 * 1024 * 1024,
         };
-        let t = p.confirm_text();
+        let t = p.confirm_text(1024 * 1024);
         for must in ["水墨风", "某人", "1.1", "2 个文件"] {
             assert!(t.contains(must), "确认框缺了「{must}」：{t}");
         }
+        assert!(t.contains("包大小 1.0 MB，解压后约 3.0 MB"), "{t}");
+    }
+
+    fn preview_with(unpacked_bytes: u64) -> ThemePreview {
+        ThemePreview {
+            slug: "a".into(),
+            display_name: "A".into(),
+            version: String::new(),
+            author: String::new(),
+            asset_count: 0,
+            unpacked_bytes,
+        }
+    }
+
+    #[test]
+    fn size_line_degrades_when_unpacked_unknown() {
+        assert_eq!(
+            preview_with(0).size_line(2 * 1024 * 1024).as_deref(),
+            Some("包大小 2.0 MB")
+        );
+        assert_eq!(preview_with(0).size_line(0), None);
+        assert!(!preview_with(0).confirm_text(0).contains("包大小"));
+    }
+
+    #[test]
+    fn preview_reads_unpacked_bytes_and_defaults_to_zero() {
+        let p = ThemePreview::from_value(json!({"display_name": "A", "unpacked_bytes": 12345}))
+            .unwrap();
+        assert_eq!(p.unpacked_bytes, 12345);
+        let old = ThemePreview::from_value(json!({"display_name": "A"})).unwrap();
+        assert_eq!(old.unpacked_bytes, 0);
+    }
+
+    #[test]
+    fn import_params_carry_origin_only_for_market() {
+        let none = package_import_params("/p.wtheme", None, false, None);
+        assert!(none.get("origin").is_none(), "{none}");
+        let o = MarketOrigin::from_protocol("abc", "1.2").unwrap();
+        let p = package_import_params("/p.wtheme", Some("s"), true, Some(&o));
+        assert_eq!(
+            p["origin"],
+            json!({"kind": "market", "market_id": "abc", "version": "1.2"})
+        );
+        assert_eq!(p["slug"], "s");
+        assert_eq!(p["force"], true);
+    }
+
+    #[test]
+    fn empty_market_id_means_no_origin() {
+        assert_eq!(MarketOrigin::from_protocol("", "1.0"), None);
+        assert_eq!(MarketOrigin::from_protocol("  ", ""), None);
+        assert_eq!(MarketOrigin::from_protocol("x", "").unwrap().version, "");
     }
 
     /// 覆盖确认要说清「要用什么覆盖」，两种来源的说法不同：文本来源手里只有一份原文，

@@ -797,6 +797,7 @@ fn handle_import_package(
             &pkg.path().to_string_lossy(),
             slug.as_deref(),
             force,
+            None,
         );
         import_reply(result, allow_origin)
     };

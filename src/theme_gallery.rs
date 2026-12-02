@@ -97,6 +97,10 @@ pub struct GalleryEntry {
     pub skin: bool,
     pub animated: bool,
     pub skin_known: bool,
+    /// 主题目录体积（`theme.list` 的 `size_bytes`；内置 / 旧 core 为 0 = 不显示）。
+    pub size_bytes: u64,
+    /// 安装来源：`market` / `file`，没有记录为空。
+    pub origin: String,
 }
 
 /// 一格的图。
@@ -913,6 +917,27 @@ fn meta_text(text: String) -> Element {
         .max_lines(1)
 }
 
+/// 来源标签：`market` →「市场」、`file` →「本地文件」，其余（无记录 / 未知）不显示。
+fn origin_label(origin: &str) -> Option<&'static str> {
+    match origin {
+        "market" => Some("市场"),
+        "file" => Some("本地文件"),
+        _ => None,
+    }
+}
+
+/// 格子名字行下的小字：「市场 · 12.3 MB」。体积 0（内置 / 旧 core）与无来源的部分不列。
+fn size_origin_line(e: &GalleryEntry) -> String {
+    let mut parts = Vec::new();
+    if let Some(l) = origin_label(&e.origin) {
+        parts.push(l.to_string());
+    }
+    if e.size_bytes > 0 {
+        parts.push(crate::log_tools::human_size(e.size_bytes));
+    }
+    parts.join(" · ")
+}
+
 /// 一格。选中与否**几何完全一致**：外环两圈恒占位（未选中时外圈透明、内圈是 1 px 描边色），
 /// 「使用中」角标叠在缩略图右上角、不进排版流，名字行内容也与选中无关——点选时格子一像素
 /// 都不动，只换颜色。
@@ -1005,6 +1030,10 @@ fn cell(ctx: &CellCtx, e: GalleryEntry) -> Element {
         })
         .child(image_area)
         .child(name);
+    let body = match size_origin_line(&e) {
+        l if l.is_empty() => body,
+        l => body.child(meta_text(l)),
+    };
     let inner = is_current.clone();
     let ring = Element::col()
         .width_match()
@@ -1120,6 +1149,18 @@ pub fn info_rows(e: &GalleryEntry) -> Vec<(&'static str, String)> {
         (
             "来源",
             if e.builtin { "内置" } else { "用户导入" }.to_string(),
+        ),
+        (
+            "安装来源",
+            origin_label(&e.origin).unwrap_or_default().to_string(),
+        ),
+        (
+            "体积",
+            if e.size_bytes > 0 {
+                crate::log_tools::human_size(e.size_bytes)
+            } else {
+                String::new()
+            },
         ),
         ("目录", e.dir.clone()),
         ("继承自", e.base.clone()),
@@ -1841,6 +1882,28 @@ mod tests {
             "没带皮肤键不当作「无皮肤」"
         );
         assert_eq!(parse_skin_reply(&v, "zzz"), None);
+    }
+
+    #[test]
+    fn size_and_origin_show_only_when_known() {
+        let mut e = mono();
+        assert_eq!(size_origin_line(&e), "");
+        e.origin = "market".into();
+        e.size_bytes = 3 * 1024 * 1024 / 2;
+        assert_eq!(size_origin_line(&e), "市场 · 1.5 MB");
+        e.origin = "file".into();
+        e.size_bytes = 0;
+        assert_eq!(size_origin_line(&e), "本地文件");
+        e.origin = "weird".into();
+        assert_eq!(size_origin_line(&e), "");
+        let rows = info_rows(&GalleryEntry {
+            origin: "market".into(),
+            size_bytes: 2 * 1024 * 1024,
+            ..mono()
+        });
+        let get = |k: &str| rows.iter().find(|(l, _)| *l == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("安装来源"), Some("市场"));
+        assert_eq!(get("体积"), Some("2.0 MB"));
     }
 
     #[test]
