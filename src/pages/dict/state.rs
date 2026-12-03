@@ -4258,6 +4258,8 @@ impl DictManagerState {
         schema: &str,
         words: &[String],
     ) -> Result<(Vec<super::wordlist::CodedRow>, usize), String> {
+        // 只有拼音类方案的多码是备选读音；码表的多码是等价构词码，全权重。
+        let alt_readings = self.schema_is_pinyin(schema);
         let mut rows: Vec<super::wordlist::CodedRow> = Vec::with_capacity(words.len());
         let mut unencodable = 0usize;
         for batch in super::wordlist::batches(words) {
@@ -4271,20 +4273,37 @@ impl DictManagerState {
                 }),
             )
             .map_err(|e| format!("出码失败: {e}"))?;
-            let (batch_rows, n) = Self::zip_codes(batch, &v)?;
+            let (batch_rows, n) = Self::zip_codes(batch, &v, alt_readings)?;
             rows.extend(batch_rows);
             unencodable += n;
         }
         Ok((rows, unencodable))
     }
 
+    /// 方案是否按拼音出码（与 core `dict.encodeWords` 同口径：engineType == "pinyin"；混输走码表构词）。
+    pub fn schema_is_pinyin(&self, id: &str) -> bool {
+        self.schemas
+            .borrow()
+            .iter()
+            .any(|s| s.id == id && s.kind == "pinyin")
+    }
+
+    /// 导入对话框的目标方案是否拼音类（决定出码选项是否显示）。
+    pub fn io_target_is_pinyin(&self) -> bool {
+        self.io_target_schema_id()
+            .is_some_and(|id| self.schema_is_pinyin(&id))
+    }
+
     /// 把一批出码结果配回词并剔除空码。返回 `(可入库行(码, 词, 是否首码), 空码数)`。纯函数，便于单测。
+    ///
+    /// `alt_readings` 为假（码表类）时，多个码都是等价构词码，全部标为首码。
     ///
     /// 契约是 **codes 与 texts 同序等长**。长度对不上宁可整体失败也不按下标硬配——
     /// 错位的结果是把 A 的码安到 B 的词上，静默写进词库，事后极难发现。
     fn zip_codes(
         words: &[String],
         v: &Value,
+        alt_readings: bool,
     ) -> Result<(Vec<super::wordlist::CodedRow>, usize), String> {
         // 新版 core 带 allCodes（每词全部构词码）；旧版没有则回退 codes。
         if let Some(all) = v.get("allCodes").and_then(|x| x.as_array()) {
@@ -4302,8 +4321,12 @@ impl DictManagerState {
                 for c in list.as_array().into_iter().flatten() {
                     match c.as_str().unwrap_or("") {
                         "" => {}
-                        // allCodes 首个非空码即主码
-                        c => rows.push((c.to_string(), word.clone(), rows.len() == before)),
+                        // 拼音类：allCodes 首个非空码即主码
+                        c => rows.push((
+                            c.to_string(),
+                            word.clone(),
+                            !alt_readings || rows.len() == before,
+                        )),
                     }
                 }
                 if rows.len() == before {
@@ -7256,7 +7279,8 @@ mod tests {
             .collect();
 
         // 少回一条 → 整体失败，不按下标硬配。
-        let err = DictManagerState::zip_codes(&words, &json!({ "codes": ["a", "b"] })).unwrap_err();
+        let err =
+            DictManagerState::zip_codes(&words, &json!({ "codes": ["a", "b"] }), true).unwrap_err();
         assert!(
             err.contains("条数不符") && err.contains("送 3 回 2"),
             "实际: {err}"
@@ -7264,15 +7288,17 @@ mod tests {
 
         // 多回一条同样拒绝。
         assert!(
-            DictManagerState::zip_codes(&words, &json!({ "codes": ["a", "b", "c", "d"] })).is_err()
+            DictManagerState::zip_codes(&words, &json!({ "codes": ["a", "b", "c", "d"] }), true)
+                .is_err()
         );
 
         // 缺 codes 字段。
-        assert!(DictManagerState::zip_codes(&words, &json!({})).is_err());
+        assert!(DictManagerState::zip_codes(&words, &json!({}), true).is_err());
 
         // 等长即通过；空码剔除但**不破坏其余词与码的对应**。
         let (rows, n) =
-            DictManagerState::zip_codes(&words, &json!({ "codes": ["khgo", "", "dpdb"] })).unwrap();
+            DictManagerState::zip_codes(&words, &json!({ "codes": ["khgo", "", "dpdb"] }), true)
+                .unwrap();
         assert_eq!(n, 1);
         assert_eq!(
             rows,
@@ -7289,7 +7315,7 @@ mod tests {
     fn zip_codes_expands_all_codes() {
         let words = vec!["班级".to_string(), "某".to_string()];
         let v = json!({"codes": ["pnji", ""], "allCodes": [["pnji", "npji"], []]});
-        let (rows, bad) = DictManagerState::zip_codes(&words, &v).unwrap();
+        let (rows, bad) = DictManagerState::zip_codes(&words, &v, true).unwrap();
         assert_eq!(
             rows,
             vec![
@@ -7299,7 +7325,7 @@ mod tests {
         );
         assert_eq!(bad, 1);
         // allCodes 长度不符同样整体报错。
-        assert!(DictManagerState::zip_codes(&words, &json!({"allCodes": [["a"]]})).is_err());
+        assert!(DictManagerState::zip_codes(&words, &json!({"allCodes": [["a"]]}), true).is_err());
     }
 
     /// 导入入口把两个开关原样带给 dict.encodeWords。
@@ -7337,9 +7363,41 @@ mod tests {
     fn zip_codes_marks_first_code_per_word() {
         let words = vec!["曾".to_string(), "单".to_string()];
         let v = json!({"allCodes": [["zeng", "ceng"], ["shan", "dan", "chan"]]});
-        let (rows, _) = DictManagerState::zip_codes(&words, &v).unwrap();
+        let (rows, _) = DictManagerState::zip_codes(&words, &v, true).unwrap();
         let flags: Vec<bool> = rows.iter().map(|r| r.2).collect();
         assert_eq!(flags, vec![true, false, true, false, false]);
+    }
+
+    /// 码表类方案的多码是等价构词码，全部按首码（全权重）。
+    #[test]
+    fn zip_codes_codetable_codes_are_all_primary() {
+        let words = vec!["班级".to_string()];
+        let v = json!({"allCodes": [["pnji", "npji"]]});
+        let (rows, _) = DictManagerState::zip_codes(&words, &v, false).unwrap();
+        assert_eq!(
+            rows.iter().map(|r| r.2).collect::<Vec<_>>(),
+            vec![true, true]
+        );
+        let tsv = super::super::wordlist::to_tsv(&rows, 1200);
+        assert_eq!(tsv, "pnji\t班级\t1200\nnpji\t班级\t1200\n");
+    }
+
+    /// 目标方案是否拼音类：拼音真，码表/混输假，未知假。
+    #[test]
+    fn schema_is_pinyin_matches_core_engine_check() {
+        let st = DictManagerState::new();
+        with_schemas(
+            &st,
+            vec![
+                schema("py", "拼音", "pinyin"),
+                schema("wb", "五笔", "codetable"),
+                schema("mx", "混输", "mixed"),
+            ],
+        );
+        assert!(st.schema_is_pinyin("py"));
+        assert!(!st.schema_is_pinyin("wb"));
+        assert!(!st.schema_is_pinyin("mx"));
+        assert!(!st.schema_is_pinyin("nope"));
     }
 
     /// 旧版 core 没有 allCodes 时回退 codes。
@@ -7348,7 +7406,7 @@ mod tests {
         let words = vec!["班级".to_string()];
         let v = json!({"codes": ["pnji"]});
         assert_eq!(
-            DictManagerState::zip_codes(&words, &v).unwrap().0,
+            DictManagerState::zip_codes(&words, &v, true).unwrap().0,
             vec![("pnji".to_string(), "班级".to_string(), true)]
         );
     }
