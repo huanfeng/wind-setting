@@ -442,7 +442,7 @@ impl VerbCategory {
 /// 表达式只 trim 首尾，大小写与内部空白原样保留（core 同判据）；空表达式无效。
 pub const COMMAND_PREFIX: &str = "command:";
 
-/// 「高级」分类里那一项的值：**光前缀**，表达式另由对话框的文本框提供。
+/// 「直通命令」分类里「自定义」那一项的值：**光前缀**，表达式另由对话框的文本框提供。
 ///
 /// 光前缀本身不是合法绑定（空表达式），故它只作选择器里的标记，出口
 /// [`KeyPicker::commit_value`] 把文本框内容拼上去；文本框为空则不可提交。
@@ -477,6 +477,9 @@ const COMMAND_LABEL_WIDTH: usize = 36;
 /// `command:` 值 → 「运行命令：<表达式>」（过长按显示宽度截断）。两张表共用。
 pub fn command_verb_label(value: &str) -> Option<String> {
     let expr = command_expr(value)?;
+    if let Some((_, label)) = preset_command(value) {
+        return Some((*label).to_string());
+    }
     Some(format!(
         "运行命令：{}",
         truncate_width(expr, COMMAND_LABEL_WIDTH)
@@ -505,15 +508,45 @@ fn truncate_width(s: &str, max: usize) -> String {
     out
 }
 
-/// 「高级」分类：调用直通命令。选中后对话框出现表达式输入框（见 [`KeyPicker`]）。
-fn advanced_category() -> VerbCategory {
-    VerbCategory::new(
-        "高级",
-        vec![Verb {
-            value: COMMAND_MARKER.to_string(),
-            label: "调用直通命令".to_string(),
-        }],
-    )
+/// 预置的直通命令：`(完整值, 中文名)`。两张表共用，选择器里直接点选，不必手写表达式。
+///
+/// 值就是落盘的完整 `command:` 串，core 只认字面表达式，故这里的写法要与 cmdbar 函数
+/// 签名逐字一致（`ime.set` 的 `cn-en` 目标 `on` = 中文、`fullshape` 目标 `on` = 全角）。
+/// 「修改」一条已有绑定时，表达式与某一项**逐字相同**才算预置项，否则按自定义回填输入框。
+pub const PRESET_COMMANDS: &[(&str, &str)] = &[
+    ("command:ime.set(\"cn-en\", \"on\")", "切换为中文"),
+    ("command:ime.set(\"cn-en\", \"off\")", "切换为英文"),
+    ("command:ime.set(\"fullshape\", \"on\")", "切换为全角"),
+    ("command:ime.set(\"fullshape\", \"off\")", "切换为半角"),
+    ("command:ime.undo_commit()", "撤销上次上屏"),
+];
+
+/// 分类名：预置直通命令 + 末尾「自定义」。
+const COMMAND_CATEGORY: &str = "直通命令";
+
+/// 预置项里与 `value`（trim 后的表达式部分）逐字相同的那一项。
+fn preset_command(value: &str) -> Option<&'static (&'static str, &'static str)> {
+    let expr = command_expr(value)?;
+    PRESET_COMMANDS
+        .iter()
+        .find(|(v, _)| command_expr(v) == Some(expr))
+}
+
+/// 「直通命令」分类：预置项在前，末尾「自定义」选中后对话框出现表达式输入框
+/// （见 [`KeyPicker`]）。
+fn command_category() -> VerbCategory {
+    let mut items: Vec<Verb> = PRESET_COMMANDS
+        .iter()
+        .map(|(v, l)| Verb {
+            value: (*v).to_string(),
+            label: (*l).to_string(),
+        })
+        .collect();
+    items.push(Verb {
+        value: COMMAND_MARKER.to_string(),
+        label: "自定义…".to_string(),
+    });
+    VerbCategory::new(COMMAND_CATEGORY, items)
 }
 
 /// 把扁平功能表按**值的形态**分类。
@@ -533,7 +566,7 @@ pub fn categorize_lead_verbs(verbs: &[Verb]) -> Vec<VerbCategory> {
             "open_settings" | "take_screenshot" | "softkeyboard" => &mut tools,
             s if s.starts_with("mix:") || s.starts_with("special:") => &mut modes,
             s if s.starts_with("toggle_schema:") || s.starts_with("switch_schema:") => &mut schemas,
-            // 命令不逐条进列表：「高级」类里那一项代表**所有**命令，表达式由输入框回填
+            // 命令不逐条进列表：「直通命令」类里「自定义」那一项代表**所有**命令，表达式由输入框回填
             // （`KeyPicker::select_verb`）。落「其它」的话，同一条绑定会在两处各出现一次。
             s if is_command(s) => continue,
             // 本版本不认识的动词（手写配置 / 更新前的旧配置）。不丢弃：丢弃等于用户
@@ -551,7 +584,7 @@ pub fn categorize_lead_verbs(verbs: &[Verb]) -> Vec<VerbCategory> {
         VerbCategory::new("其它", other),
     ];
     out.retain(|c| !c.items.is_empty());
-    out.push(advanced_category());
+    out.push(command_category());
     out
 }
 
@@ -704,7 +737,7 @@ pub fn session_verb_categories() -> Vec<VerbCategory> {
                 })
                 .collect(),
         ),
-        advanced_category(),
+        command_category(),
     ]
 }
 
@@ -1155,9 +1188,13 @@ impl KeyPicker {
 
     /// 把 `value` 选中（找不到则在「其它」类里补一条「当前值」，不丢配置）。
     ///
-    /// `command:<表达式>` 选中「高级」类的那一项并把表达式回填进输入框。
+    /// `command:<表达式>` 与预置项逐字相同则选中该预置项，否则选中「自定义」并把表达式回填进输入框。
     fn select_verb(&self, value: &str) {
         let value = match strip_command(value) {
+            // 与预置项逐字相同：选中那一项，输入框留空。
+            Some(_) if preset_command(value).is_some() => {
+                preset_command(value).map_or(value, |(v, _)| *v)
+            }
             Some(expr) => {
                 self.command_text.set(expr.trim().to_string());
                 COMMAND_MARKER
@@ -1178,7 +1215,7 @@ impl KeyPicker {
                     label,
                 }),
                 None => {
-                    // 「高级」恒为末类，「其它」插在它之前，保持分类顺序稳定。
+                    // 「直通命令」恒为末类，「其它」插在它之前，保持分类顺序稳定。
                     let at = all.len().saturating_sub(1);
                     all.insert(
                         at,
@@ -1280,7 +1317,7 @@ impl KeyPicker {
         let keep = self.current_verb();
         // 分类名也要记：换分类时 `item_idx` 还停在上一类的位置，多半已越界，于是
         // `current_verb()` 取不到值。只按值恢复的话这时会双双回落 (0,0)——表现是
-        // **点哪个分类都跳回第一个**，高级类那种单项分类尤其明显（永远打不开）。
+        // **点哪个分类都跳回第一个**，「直通命令」类尤其明显（永远打不开）。
         let keep_cat = self
             .data
             .view
@@ -2124,7 +2161,7 @@ mod tests {
         let cats = categorize_lead_verbs(&lead_verbs());
         let mut got: Vec<String> = cats
             .iter()
-            .filter(|c| c.name != "高级")
+            .filter(|c| c.name != COMMAND_CATEGORY)
             .flat_map(|c| c.items.iter())
             .map(|v| v.value.clone())
             .collect();
@@ -2150,29 +2187,70 @@ mod tests {
         let names: Vec<&str> = cats.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(
             names,
-            vec!["不启用", "高级"],
+            vec!["不启用", COMMAND_CATEGORY],
             "只有一个动词时不该出现空分类"
         );
     }
 
-    /// 「高级」恒为末类，两张表都有，且只有「调用直通命令」那一项。
+    /// 「直通命令」恒为末类，两张表都有：预置项在前，「自定义」恒为末项。
     #[test]
-    fn advanced_category_is_last_in_both_tables() {
+    fn command_category_is_last_in_both_tables() {
         for cats in [
             categorize_lead_verbs(&lead_verbs()),
             session_verb_categories(),
         ] {
-            let last = cats.last().expect("至少有高级类");
-            assert_eq!(last.name, "高级");
+            let last = cats.last().expect("至少有直通命令类");
+            assert_eq!(last.name, COMMAND_CATEGORY);
             let vals: Vec<&str> = last.items.iter().map(|v| v.value.as_str()).collect();
-            assert_eq!(vals, vec![COMMAND_MARKER]);
+            let mut want: Vec<&str> = PRESET_COMMANDS.iter().map(|(v, _)| *v).collect();
+            want.push(COMMAND_MARKER);
+            assert_eq!(vals, want);
         }
     }
 
-    /// 已有的 `command:` 绑定归「高级」那一项代表，不落「其它」——落了的话同一条绑定
+    /// 预置项的值必须是合法命令（非空表达式），否则选了也落不了盘。
+    #[test]
+    fn preset_commands_are_valid_and_unique() {
+        let mut seen = std::collections::HashSet::new();
+        for (v, l) in PRESET_COMMANDS {
+            assert!(command_expr(v).is_some(), "{v} 应是非空 command:");
+            assert!(!l.is_empty());
+            assert!(seen.insert(*v), "{v} 重复");
+        }
+    }
+
+    /// 已有绑定与预置项逐字相同 → 选中预置项、输入框留空；否则落「自定义」并回填。
+    /// 只读侧同理：预置项显示中文名，其余仍是「运行命令：…」。
+    #[test]
+    fn preset_commands_select_and_label_by_exact_match() {
+        let (preset, name) = PRESET_COMMANDS[0];
+        assert_eq!(command_verb_label(preset).as_deref(), Some(name));
+        // 首尾空白不影响（与 core 同判据）。
+        assert_eq!(
+            command_verb_label(&format!(" {preset} ")).as_deref(),
+            Some(name)
+        );
+        assert_eq!(
+            command_verb_label("command:ime.set(\"cn-en\",\"on\")").as_deref(),
+            Some("运行命令：ime.set(\"cn-en\",\"on\")"),
+            "内部空白不同就不是预置项，按自定义显示"
+        );
+        let p = lead_picker();
+        p.open_edit(1, "rshift", preset);
+        assert_eq!(p.current_verb(), preset);
+        assert!(!p.command_on.get());
+        assert_eq!(p.commit_value(), Some(("rshift".into(), preset.into())));
+        let custom = "command:ime.set(\"cn-en\",\"on\")";
+        p.open_edit(1, "rshift", custom);
+        assert_eq!(p.current_verb(), COMMAND_MARKER);
+        assert!(p.command_on.get());
+        assert_eq!(p.commit_value(), Some(("rshift".into(), custom.into())));
+    }
+
+    /// 已有的 `command:` 绑定归「直通命令」类（预置或自定义）代表，不落「其它」——落了的话同一条绑定
     /// 在选择器里出现两次，且「其它」里那条带着「当前值」字样，像是配坏了。
     #[test]
-    fn command_verbs_fold_into_advanced() {
+    fn command_verbs_fold_into_command_category() {
         let mut vs = lead_verbs();
         vs.push(Verb {
             value: "command:proc.run(\"charmap.exe\")".into(),
@@ -2187,7 +2265,10 @@ mod tests {
                 .all(|v| !v.value.starts_with(COMMAND_PREFIX)),
             "command: 不该落「其它」"
         );
-        assert_eq!(cats.last().expect("高级").items.len(), 1);
+        assert_eq!(
+            cats.last().expect("直通命令").items.len(),
+            PRESET_COMMANDS.len() + 1
+        );
     }
 
     /// 两个序号档的上限**不同**，两边都要钉住——一样的写法很容易在后续维护里被「统一」
@@ -2228,8 +2309,8 @@ mod tests {
     fn session_verb_values_match_core_domain() {
         for c in session_verb_categories() {
             for v in c.items {
-                if v.value == COMMAND_MARKER {
-                    continue; // 选择器标记，落盘时拼上表达式（见 `commit_value`）
+                if is_command(&v.value) {
+                    continue; // 「自定义」标记（落盘时拼表达式，见 `commit_value`）与预置命令
                 }
                 let ok = matches!(
                     v.value.as_str(),
@@ -2687,16 +2768,18 @@ mod tests {
         assert!(!p.can_confirm.get(), "此时「确定」必须不可点");
     }
 
-    /// 在当前 view 里选中「调用直通命令」（模拟用户点「高级」分类）。
+    /// 在当前 view 里选中「自定义」直通命令（模拟用户点「直通命令」分类的末项）。
     fn pick_command(p: &KeyPicker) -> usize {
         let adv = p
             .data
             .view
             .borrow()
             .iter()
-            .position(|c| c.name == "高级")
-            .expect("应有高级类");
+            .position(|c| c.name == COMMAND_CATEGORY)
+            .expect("应有直通命令类");
+        let last = p.data.view.borrow()[adv].items.len() - 1;
         p.cat_idx.set(adv);
+        p.item_idx.set(last);
         p.refresh();
         adv
     }
@@ -2714,7 +2797,7 @@ mod tests {
             assert_eq!(
                 p.cat_idx.get(),
                 adv,
-                "★ 选中高级类后不能被 refresh 弹回第一类——否则那一类点开就跳走"
+                "★ 选中直通命令类后不能被 refresh 弹回第一类——否则那一类点开就跳走"
             );
             assert!(p.command_on.get(), "选中命令时应显示表达式输入框");
             for blank in ["", "   "] {
@@ -2768,7 +2851,7 @@ mod tests {
         assert_eq!(p.command_text.get(), "proc.run(\"a.exe\")");
     }
 
-    /// 「修改」已有的命令绑定：选中「高级」并把表达式回填进输入框；原样确定不变形。
+    /// 「修改」已有的命令绑定：选中「直通命令 → 自定义」并把表达式回填进输入框；原样确定不变形。
     /// 随后打开一条非命令绑定，输入框不得残留上一条的表达式。
     #[test]
     fn command_binding_round_trips_on_edit() {
@@ -2911,9 +2994,11 @@ mod tests {
             .view
             .borrow()
             .iter()
-            .position(|c| c.name == "高级")
-            .expect("高级");
+            .position(|c| c.name == COMMAND_CATEGORY)
+            .expect("直通命令");
+        let last = p.data.view.borrow()[adv].items.len() - 1;
         p.cat_idx.set(adv); // 只动信号，不手调 refresh
+        p.item_idx.set(last);
         frame(&mut tree);
         assert!(p.command_on.get(), "effect 应随分类切换重算");
         assert!(!p.can_confirm.get(), "空表达式时确定应置灰");
