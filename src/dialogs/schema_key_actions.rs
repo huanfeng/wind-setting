@@ -229,6 +229,16 @@ impl KeyActionFields {
         self.rows.version()
     }
 
+    /// 某个键当前绑的功能值（供「常用按键功能」对话框读写全局表）。
+    pub fn binding(&self, key: &str) -> Option<String> {
+        super::key_binding::table_get(self.rows, key)
+    }
+
+    /// 设置（`Some`）或删除（`None`）某个键的绑定；落盘经 [`Self::rows_version`] 的同步 effect。
+    pub fn set_binding(&self, key: &str, verb: Option<&str>) {
+        super::key_binding::table_set(self.rows, &self.next_id, key, verb);
+    }
+
     /// 导出成裸 map（全局 `keys.key_actions` 用）。方案级走 [`Self::apply`]。
     pub fn to_map(&self) -> Map<String, Value> {
         self.current()

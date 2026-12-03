@@ -104,6 +104,21 @@ impl SessionActionFields {
         });
     }
 
+    /// 某个键当前绑的功能值（供「常用按键功能」对话框读写本表）。
+    pub fn binding(&self, key: &str) -> Option<String> {
+        super::key_binding::table_get(self.rows, key)
+    }
+
+    /// 设置（`Some`）或删除（`None`）某个键的绑定；落盘仍走本表自己的 writer。
+    pub fn set_binding(&self, key: &str, verb: Option<&str>) {
+        super::key_binding::table_set(self.rows, &self.next_id, key, verb);
+    }
+
+    /// 行数据的版本号，供调用方挂 `reactive_effect` 监听编辑。
+    pub fn rows_version(&self) -> u64 {
+        self.rows.version()
+    }
+
     /// 功能值 → 中文名。查不到显示原值——手写配置里可能有本版本设置页还不认识的动词，
     /// 显示「未知」会让用户以为配错了，而它在 core 里跑得好好的。
     fn verb_label(value: &str) -> String {

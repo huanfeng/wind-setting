@@ -231,6 +231,13 @@ pub struct FieldRegistry {
     ///
     /// ⚠️ 与 `punct_cells` 同一条纪律：**必须**在 [`FieldRegistry::reset`] 里清空。
     pub comment_ui: RefCell<Option<crate::dialogs::comment_settings::CommentSettingsUi>>,
+    /// 全局「自定义按键」「自定义输入中按键」两张表的工作态，供「常用按键功能」对话框读写。
+    /// 那两个编辑器在各自的构建器里登记，常用功能对话框在它们之后构建时取用；被定制版
+    /// 隐藏的那张为 `None`。
+    ///
+    /// ⚠️ 与 `comment_ui` 同一条纪律：**必须**在 [`FieldRegistry::reset`] 里清空。
+    pub global_key_table: RefCell<Option<crate::dialogs::schema_key_actions::KeyActionFields>>,
+    pub global_session_table: RefCell<Option<crate::dialogs::session_actions::SessionActionFields>>,
     /// 上一批「页面级注册」的记账,见 [`RegistryBatch`]。None = 尚未记账。
     page_batch: RefCell<Option<RegistryBatch>>,
     /// begin_page_batch 的快照,end_page_batch 求差集用。
@@ -271,6 +278,8 @@ impl FieldRegistry {
         self.dialog_opens.borrow_mut().clear();
         *self.punct_cells.borrow_mut() = None;
         *self.comment_ui.borrow_mut() = None;
+        *self.global_key_table.borrow_mut() = None;
+        *self.global_session_table.borrow_mut() = None;
         *self.page_batch.borrow_mut() = None;
         *self.batch_before.borrow_mut() = None;
         // ⛔ 不清 `system_baseline`：见其字段注释。

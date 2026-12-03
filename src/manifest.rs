@@ -1167,6 +1167,7 @@ pub(crate) const RENDERABLE_CONTROL_TYPES: &[&str] = &[
     "dialog_button_langbar_badges",
     "dialog_button_tooltip_sections",
     "dialog_button_langbar_text_colors",
+    "dialog_button_common_keys",
     "local_select",
     "log_level_select",
     "open_dirs",
@@ -1243,7 +1244,7 @@ fn build_control(state: &AppState, key: &str, item: &MItem, cfg: &Config) -> Ele
         | "dialog_button_emoji_modules"
         | "dialog_button_langbar_badges"
         | "dialog_button_tooltip_sections" => build_dialog_button(state, key, item, cfg),
-        "dialog_button_comment_templates" => {
+        "dialog_button_comment_templates" | "dialog_button_common_keys" => {
             let visible = build_dialog_body(state, key, item, cfg);
             Element::button("设置")
                 .small()
@@ -3920,6 +3921,9 @@ fn build_dialog_body_inner(
     } else if item.typ == "dialog_button_comment_templates" {
         // 注释模板库：与分配对话框共用一份草稿（见 dialogs::comment_settings::shared_ui）。
         crate::dialogs::comment_templates::build_dialog_button_templates(state, cfg)
+    } else if item.typ == "dialog_button_common_keys" {
+        // 常用按键功能：往上面两张自定义按键表里写绑定的快捷开关（见 dialogs::common_keys）。
+        build_dialog_button_common_keys(state)
     } else if item.typ == "dialog_button_emoji_modules" {
         // emoji 附加模块：条数不定（内置 + 用户放进 emoji\ 的文件），整张表读写。
         build_dialog_button_emoji_modules(state, key, cfg)
@@ -6047,6 +6051,7 @@ fn build_dialog_button_session_actions(state: &AppState, key: &str, cfg: &Config
     use crate::dialogs::session_actions::SessionActionFields;
 
     let fields = SessionActionFields::default();
+    *state.fields.global_session_table.borrow_mut() = Some(fields.clone());
     fields.seed(
         &cfg.get_path(key)
             .and_then(|v| v.as_object())
@@ -6258,6 +6263,7 @@ fn build_dialog_button_key_actions(state: &AppState, key: &str, cfg: &Config) ->
     use crate::dialogs::schema_key_actions::KeyActionFields;
 
     let fields = KeyActionFields::default();
+    *state.fields.global_key_table.borrow_mut() = Some(fields.clone());
     // ⚠️ 动词表要枚举方案（`special:` / `toggle_schema:` / `switch_schema:`），而方案列表
     // 是懒加载的——用户可能从没进过方案页。空表时先拉一次，否则下拉里只剩固定动词，
     // 看起来像「这个版本不支持切方案」。
@@ -6349,6 +6355,40 @@ fn build_dialog_button_key_actions(state: &AppState, key: &str, cfg: &Config) ->
     register_dialog(state, dlg);
     // 同上：选择浮层必须排在编辑器之后。
     register_dialog(state, fields.build_picker());
+    visible
+}
+
+/// dialog_button（local.common_keys）：「常用按键功能」。
+///
+/// 没有自己的配置键：开关读写的是上面两张自定义按键表的工作态（构建器按清单顺序先于本项
+/// 登记，见 `FieldRegistry::global_key_table`），保存走那两张表原有的 writer。
+fn build_dialog_button_common_keys(state: &AppState) -> Signal<bool> {
+    use crate::dialogs::common_keys::{CommonKeysEnv, build_dialog};
+
+    const GRID_EXPAND: &str = "ui.candidate.grid_expand";
+    // 展开开关此刻开没开：页面上的取值器优先（改了未保存也反映），没建那一行时退回已加载配置。
+    let reg = state.fields.clone();
+    let cfg_now = state.current_config.clone();
+    let grid_expand_on: Rc<dyn Fn() -> bool> = Rc::new(move || {
+        reg.getters
+            .borrow()
+            .get(GRID_EXPAND)
+            .map(|g| g())
+            .or_else(|| cfg_now.get_path(GRID_EXPAND).cloned())
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+    });
+    let env = CommonKeysEnv {
+        key_actions: state.fields.global_key_table.borrow().clone(),
+        session_actions: state.fields.global_session_table.borrow().clone(),
+        grid_expand_on,
+        grid_expand_where: foreign_sources(state)
+            .get(GRID_EXPAND)
+            .cloned()
+            .unwrap_or_else(|| "外观".to_string()),
+    };
+    let visible = signal(false);
+    register_dialog(state, build_dialog(visible, env));
     visible
 }
 

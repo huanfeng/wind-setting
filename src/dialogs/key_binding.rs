@@ -59,6 +59,57 @@ pub struct Binding {
 /// 行身份。见 [`Binding::id`]。
 pub type RowId = u64;
 
+/// 在一张表的行里查某个键当前绑的功能值（键名比较忽略大小写与首尾空白）。
+pub fn table_get(rows: Signal<Vec<Binding>>, key: &str) -> Option<String> {
+    let key = key.trim().to_ascii_lowercase();
+    rows.get()
+        .into_iter()
+        .rev() // 同键多行时后写覆盖先写，与落盘语义一致
+        .find(|r| r.key.trim().to_ascii_lowercase() == key)
+        .map(|r| r.verb)
+}
+
+/// 设置 / 删除一张表里某个键的绑定。`verb` 为 `None` 删除该键的所有行；否则保留第一行
+/// 改值、去掉同键的其余行，没有就新增。结果按键名排序，与两张表编辑器的落盘顺序一致。
+pub fn table_set(
+    rows: Signal<Vec<Binding>>,
+    next_id: &std::cell::Cell<u64>,
+    key: &str,
+    verb: Option<&str>,
+) {
+    let want = key.trim().to_ascii_lowercase();
+    let same = |r: &Binding| r.key.trim().to_ascii_lowercase() == want;
+    let mut v = rows.get();
+    match verb {
+        None => v.retain(|r| !same(r)),
+        Some(verb) => {
+            let mut seen = false;
+            v.retain_mut(|r| {
+                if !same(r) {
+                    return true;
+                }
+                if seen {
+                    return false;
+                }
+                seen = true;
+                r.verb = verb.to_string();
+                true
+            });
+            if !seen {
+                let id = next_id.get();
+                next_id.set(id + 1);
+                v.push(Binding {
+                    id,
+                    key: want.clone(),
+                    verb: verb.to_string(),
+                });
+            }
+        }
+    }
+    v.sort_by(|a, b| a.key.cmp(&b.key));
+    rows.set(v);
+}
+
 /// 绑定编辑器对话框的尺寸。比通用外壳的 460×380 宽一档。
 ///
 /// 本家族的行是 `[按键][功能][提示][修改][删除]` 五列，固定开销约 340px；460 下留给
@@ -522,12 +573,15 @@ fn truncate_width(s: &str, max: usize) -> String {
 /// 值就是落盘的完整 `command:` 串，core 只认字面表达式，故这里的写法要与 cmdbar 函数
 /// 签名逐字一致（`ime.set` 的 `cn-en` 目标 `on` = 中文、`fullshape` 目标 `on` = 全角）。
 /// 「修改」一条已有绑定时，表达式与某一项**逐字相同**才算预置项，否则按自定义回填输入框。
+/// 「撤销上次上屏」的命令值。预置项与「常用按键功能」共用同一份，写两遍迟早漂移。
+pub const CMD_UNDO_COMMIT: &str = "command:ime.undo_commit()";
+
 pub const PRESET_COMMANDS: &[(&str, &str)] = &[
     ("command:ime.set(\"cn-en\", \"on\")", "切换为中文"),
     ("command:ime.set(\"cn-en\", \"off\")", "切换为英文"),
     ("command:ime.set(\"fullshape\", \"on\")", "切换为全角"),
     ("command:ime.set(\"fullshape\", \"off\")", "切换为半角"),
-    ("command:ime.undo_commit()", "撤销上次上屏"),
+    (CMD_UNDO_COMMIT, "撤销上次上屏"),
 ];
 
 /// 分类名：预置直通命令 + 末尾「自定义」。
