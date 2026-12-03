@@ -261,6 +261,10 @@ pub struct DictManagerState {
     pub io_format_note: Signal<String>,
     /// 纯词列表入库权重（用户可改）。纯词列表没有权重列，只能由用户给一个。
     pub io_weight: Signal<String>,
+    /// 纯词列表导入：为多音字生成备选读音（拼音方案有效）。
+    pub io_polyphone: Signal<bool>,
+    /// 纯词列表导入：按人名处理（首字取姓氏读音，拼音方案有效）。
+    pub io_as_name: Signal<bool>,
     /// 已解析待导入的纯词列表；`Some` 即表示本次导入走纯词列表通道。
     ///
     /// 这里只存**词**，不存码：出码在点「导入」时才分批发生（刻意不做出码预览）。
@@ -709,6 +713,8 @@ impl DictManagerState {
             io_format: signal(0),
             io_format_note: signal(String::new()),
             io_weight: signal("1200".to_string()),
+            io_polyphone: signal(true),
+            io_as_name: signal(false),
             pending_wordlist: Rc::new(RefCell::new(None)),
             io_auto_at: Rc::new(Cell::new(None)),
             io_scope_note: signal(String::new()),
@@ -3762,6 +3768,8 @@ impl DictManagerState {
         self.import_boundary_rejected.set(0);
         self.io_format.set(0);
         self.io_format_note.set(String::new());
+        self.io_polyphone.set(true);
+        self.io_as_name.set(false);
         *self.pending_import.borrow_mut() = None;
         *self.pending_import_path.borrow_mut() = None;
         *self.pending_wordlist.borrow_mut() = None;
@@ -4249,13 +4257,18 @@ impl DictManagerState {
         &self,
         schema: &str,
         words: &[String],
-    ) -> Result<(Vec<(String, String)>, usize), String> {
-        let mut rows: Vec<(String, String)> = Vec::with_capacity(words.len());
+    ) -> Result<(Vec<(String, String, bool)>, usize), String> {
+        let mut rows: Vec<(String, String, bool)> = Vec::with_capacity(words.len());
         let mut unencodable = 0usize;
         for batch in super::wordlist::batches(words) {
             let v = rpc::call_core(
                 "dict.encodeWords",
-                &json!({ "schemaId": schema, "texts": batch }),
+                &json!({
+                    "schemaId": schema,
+                    "texts": batch,
+                    "polyphone": self.io_polyphone.get(),
+                    "asName": self.io_as_name.get(),
+                }),
             )
             .map_err(|e| format!("出码失败: {e}"))?;
             let (batch_rows, n) = Self::zip_codes(batch, &v)?;
@@ -4265,11 +4278,14 @@ impl DictManagerState {
         Ok((rows, unencodable))
     }
 
-    /// 把一批出码结果配回词并剔除空码。返回 `(可入库行, 空码数)`。纯函数，便于单测。
+    /// 把一批出码结果配回词并剔除空码。返回 `(可入库行(码, 词, 是否首码), 空码数)`。纯函数，便于单测。
     ///
     /// 契约是 **codes 与 texts 同序等长**。长度对不上宁可整体失败也不按下标硬配——
     /// 错位的结果是把 A 的码安到 B 的词上，静默写进词库，事后极难发现。
-    fn zip_codes(words: &[String], v: &Value) -> Result<(Vec<(String, String)>, usize), String> {
+    fn zip_codes(
+        words: &[String],
+        v: &Value,
+    ) -> Result<(Vec<(String, String, bool)>, usize), String> {
         // 新版 core 带 allCodes（每词全部构词码）；旧版没有则回退 codes。
         if let Some(all) = v.get("allCodes").and_then(|x| x.as_array()) {
             if all.len() != words.len() {
@@ -4286,7 +4302,8 @@ impl DictManagerState {
                 for c in list.as_array().into_iter().flatten() {
                     match c.as_str().unwrap_or("") {
                         "" => {}
-                        c => rows.push((c.to_string(), word.clone())),
+                        // allCodes 首个非空码即主码
+                        c => rows.push((c.to_string(), word.clone(), rows.len() == before)),
                     }
                 }
                 if rows.len() == before {
@@ -4311,7 +4328,7 @@ impl DictManagerState {
         for (word, code) in words.iter().zip(codes) {
             match code.as_str().unwrap_or("") {
                 "" => unencodable += 1,
-                c => rows.push((c.to_string(), word.clone())),
+                c => rows.push((c.to_string(), word.clone(), true)),
             }
         }
         Ok((rows, unencodable))
@@ -6899,8 +6916,8 @@ mod tests {
     #[test]
     fn import_batches_split_by_bytes_and_never_empty() {
         use super::super::wordlist::import_batches;
-        let rows: Vec<(String, String)> = (0..10)
-            .map(|i| ("abcd".to_string(), format!("词{i}")))
+        let rows: Vec<(String, String, bool)> = (0..10)
+            .map(|i| ("abcd".to_string(), format!("词{i}"), true))
             .collect();
         // 每行 = 4(code) + 6(text，3 字节/汉字 × 2) + 3(权重"100") + 3(两个\t一个\n) = 16
         let b = import_batches(&rows, 100, 32);
@@ -7225,7 +7242,7 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].1, "中国");
         assert_eq!(rows[1].1, "计算机");
-        assert!(rows.iter().all(|(c, _)| !c.is_empty()));
+        assert!(rows.iter().all(|(c, _, _)| !c.is_empty()));
         unsafe { std::env::remove_var("WIND_RPC_MOCK") };
     }
 
@@ -7260,8 +7277,8 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                ("khgo".to_string(), "中国".to_string()),
-                ("dpdb".to_string(), "人工智能".to_string()),
+                ("khgo".to_string(), "中国".to_string(), true),
+                ("dpdb".to_string(), "人工智能".to_string(), true),
             ],
             "剔除中间的空码后，第三个词必须仍配第三个码"
         );
@@ -7276,13 +7293,53 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                ("pnji".to_string(), "班级".to_string()),
-                ("npji".to_string(), "班级".to_string())
+                ("pnji".to_string(), "班级".to_string(), true),
+                ("npji".to_string(), "班级".to_string(), false)
             ]
         );
         assert_eq!(bad, 1);
         // allCodes 长度不符同样整体报错。
         assert!(DictManagerState::zip_codes(&words, &json!({"allCodes": [["a"]]})).is_err());
+    }
+
+    /// 导入入口把两个开关原样带给 dict.encodeWords。
+    #[test]
+    fn encode_words_passes_polyphone_and_as_name() {
+        let _g = crate::rpc::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        unsafe { std::env::set_var("WIND_RPC_MOCK", "1") };
+        let st = DictManagerState::new();
+        let words = vec!["曾毅".to_string()];
+        let sent = |st: &DictManagerState| {
+            crate::rpc::take_mock_calls();
+            st.encode_word_batches("py", &words).unwrap();
+            let calls = crate::rpc::take_mock_calls();
+            calls
+                .into_iter()
+                .find(|(m, _)| m == "dict.encodeWords")
+                .unwrap()
+                .1
+        };
+        let p = sent(&st);
+        assert_eq!(p["polyphone"], json!(true));
+        assert_eq!(p["asName"], json!(false));
+        st.io_as_name.set(true);
+        st.io_polyphone.set(false);
+        let p = sent(&st);
+        assert_eq!(p["polyphone"], json!(false));
+        assert_eq!(p["asName"], json!(true));
+        unsafe { std::env::remove_var("WIND_RPC_MOCK") };
+    }
+
+    /// 每词只有首个非空码标为主码。
+    #[test]
+    fn zip_codes_marks_first_code_per_word() {
+        let words = vec!["曾".to_string(), "单".to_string()];
+        let v = json!({"allCodes": [["zeng", "ceng"], ["shan", "dan", "chan"]]});
+        let (rows, _) = DictManagerState::zip_codes(&words, &v).unwrap();
+        let flags: Vec<bool> = rows.iter().map(|r| r.2).collect();
+        assert_eq!(flags, vec![true, false, true, false, false]);
     }
 
     /// 旧版 core 没有 allCodes 时回退 codes。
@@ -7292,7 +7349,7 @@ mod tests {
         let v = json!({"codes": ["pnji"]});
         assert_eq!(
             DictManagerState::zip_codes(&words, &v).unwrap().0,
-            vec![("pnji".to_string(), "班级".to_string())]
+            vec![("pnji".to_string(), "班级".to_string(), true)]
         );
     }
 
