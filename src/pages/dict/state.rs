@@ -4257,8 +4257,8 @@ impl DictManagerState {
         &self,
         schema: &str,
         words: &[String],
-    ) -> Result<(Vec<(String, String, bool)>, usize), String> {
-        let mut rows: Vec<(String, String, bool)> = Vec::with_capacity(words.len());
+    ) -> Result<(Vec<super::wordlist::CodedRow>, usize), String> {
+        let mut rows: Vec<super::wordlist::CodedRow> = Vec::with_capacity(words.len());
         let mut unencodable = 0usize;
         for batch in super::wordlist::batches(words) {
             let v = rpc::call_core(
@@ -4285,7 +4285,7 @@ impl DictManagerState {
     fn zip_codes(
         words: &[String],
         v: &Value,
-    ) -> Result<(Vec<(String, String, bool)>, usize), String> {
+    ) -> Result<(Vec<super::wordlist::CodedRow>, usize), String> {
         // 新版 core 带 allCodes（每词全部构词码）；旧版没有则回退 codes。
         if let Some(all) = v.get("allCodes").and_then(|x| x.as_array()) {
             if all.len() != words.len() {
