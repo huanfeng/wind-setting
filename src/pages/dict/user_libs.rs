@@ -682,6 +682,8 @@ impl DictManagerState {
                 return;
             }
         };
+        self.io_polyphone.set(true);
+        self.io_as_name.set(false);
         self.libs.file_label.set(
             path.file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -1454,6 +1456,9 @@ mod tests {
             assert!(params.get("path").is_none());
             let tsv = params["content"].as_str().unwrap();
             assert!(tsv.contains("\t中国\t1200\n"), "{tsv}");
+            let enc_params = &calls[enc].1;
+            assert_eq!(enc_params["polyphone"], json!(true));
+            assert_eq!(enc_params["asName"], json!(false));
             let _ = std::fs::remove_dir_all(p.parent().unwrap());
         });
     }

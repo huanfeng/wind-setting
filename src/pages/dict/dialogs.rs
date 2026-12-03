@@ -208,6 +208,31 @@ fn io_weight_row(mgr: &DictManagerState, visible: impl Fn() -> bool + 'static) -
         .visible_when(visible)
 }
 
+/// 纯词列表的两个出码选项（多音字备选读音 / 按人名处理）。可见性同权重行。
+fn io_encode_options_row(mgr: &DictManagerState, visible: impl Fn() -> bool + 'static) -> Element {
+    let cb = |label: &'static str, sig: Signal<bool>, tip: &'static str| {
+        Element::checkbox(label, sig)
+            .small()
+            .on_toggle(move |_| sig.set(!sig.get()))
+            .tooltip(tip)
+    };
+    Element::row()
+        .width_match()
+        .cross(Align::Center)
+        .spacing(18)
+        .child(cb(
+            "多音字生成备选读音",
+            mgr.io_polyphone,
+            "拼音方案有效；没法从词典确定读音的多音字，额外生成常用读音，权重减半",
+        ))
+        .child(cb(
+            "按人名处理",
+            mgr.io_as_name,
+            "拼音方案有效；首字按姓氏读音，如 曾→zeng、单→shan",
+        ))
+        .visible_when(visible)
+}
+
 /// 音节分隔补齐的二选一。**只在预览报出「可补齐」行时才出现**——没有这类词的导入
 /// （码表词库、本就带分隔的拼音词库）不该看到一行读不懂的选项。
 ///
@@ -356,6 +381,10 @@ fn build_import_dialog(mgr: &DictManagerState) -> Element {
         .child({
             let m = mgr.clone();
             io_weight_row(mgr, move || m.is_word_list_import())
+        })
+        .child({
+            let m = mgr.clone();
+            io_encode_options_row(mgr, move || m.is_word_list_import())
         })
         .child(io_type_row(mgr))
         .child(io_boundary_row(mgr))
@@ -1055,6 +1084,8 @@ fn build_lib_prompt_dialog(mgr: &DictManagerState) -> Element {
         .visible_when(move || importing.get());
     let m_wl = mgr.clone();
     let weight_row = io_weight_row(mgr, move || m_wl.lib_import_is_word_list());
+    let m_eo = mgr.clone();
+    let encode_options_row = io_encode_options_row(mgr, move || m_eo.lib_import_is_word_list());
 
     let (m_cancel, m_ok, m_ready) = (mgr.clone(), mgr.clone(), mgr.clone());
     let footer = dialog_footer()
@@ -1080,6 +1111,7 @@ fn build_lib_prompt_dialog(mgr: &DictManagerState) -> Element {
         .child(error)
         .child(format_row)
         .child(weight_row)
+        .child(encode_options_row)
         .child(encoding_note)
         .child(reactive_effect(
             move || name_v.version(),

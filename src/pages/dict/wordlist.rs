@@ -112,14 +112,17 @@ pub fn parse_word_list(text: &str) -> WordList {
 ///
 /// 空码行**必须由调用方先剔除**：TSV 解析器会把空 code 的行判为非法并计进它自己的
 /// skipped，那样统计口径就分裂成两处，界面上报的数字对不上。
-pub fn to_tsv(rows: &[(String, String)], weight: i64) -> String {
+///
+/// 每行第三项为「是否该词首码」：首码用 `weight`，备选读音行用 `max(1, weight / 2)`。
+pub fn to_tsv(rows: &[(String, String, bool)], weight: i64) -> String {
+    let alt = (weight / 2).max(1);
     let mut s = String::new();
-    for (code, text) in rows {
+    for (code, text, primary) in rows {
         s.push_str(code);
         s.push('\t');
         s.push_str(text);
         s.push('\t');
-        s.push_str(&weight.to_string());
+        s.push_str(&(if *primary { weight } else { alt }).to_string());
         s.push('\n');
     }
     s
@@ -147,14 +150,14 @@ pub const IMPORT_BATCH_BYTES: usize = 4 * 1024 * 1024;
 ///
 /// ⚠️ **每批至少一行**：单行就超上限时也照发（让 core 去报错），否则切批会原地死循环。
 pub fn import_batches(
-    rows: &[(String, String)],
+    rows: &[(String, String, bool)],
     weight: i64,
     max_bytes: usize,
-) -> Vec<&[(String, String)]> {
+) -> Vec<&[(String, String, bool)]> {
     let tail = weight.to_string().len() + 3; // 2 个 \t + 1 个 \n
     let mut out = Vec::new();
     let (mut start, mut bytes) = (0usize, 0usize);
-    for (i, (code, text)) in rows.iter().enumerate() {
+    for (i, (code, text, _)) in rows.iter().enumerate() {
         let line = code.len() + text.len() + tail;
         // i > start 保证批非空：单行超限时不在这里切，留给下一轮或收尾。
         if bytes + line > max_bytes && i > start {
@@ -266,11 +269,22 @@ mod tests {
     #[test]
     fn tsv_carries_code_text_and_weight() {
         let rows = vec![
-            ("khgo".to_string(), "中国".to_string()),
-            ("ni hao".to_string(), "你好".to_string()),
+            ("khgo".to_string(), "中国".to_string(), true),
+            ("ni hao".to_string(), "你好".to_string(), true),
         ];
         let tsv = to_tsv(&rows, 1200);
         assert_eq!(tsv, "khgo\t中国\t1200\nni hao\t你好\t1200\n");
+    }
+
+    #[test]
+    fn tsv_halves_weight_for_alternate_readings() {
+        let rows = vec![
+            ("zeng".to_string(), "曾".to_string(), true),
+            ("ceng".to_string(), "曾".to_string(), false),
+        ];
+        assert_eq!(to_tsv(&rows, 1200), "zeng\t曾\t1200\nceng\t曾\t600\n");
+        // 权重 1 时备选行不低于 1
+        assert!(to_tsv(&rows, 1).ends_with("ceng\t曾\t1\n"));
     }
 
     #[test]
