@@ -4270,6 +4270,31 @@ impl DictManagerState {
     /// 契约是 **codes 与 texts 同序等长**。长度对不上宁可整体失败也不按下标硬配——
     /// 错位的结果是把 A 的码安到 B 的词上，静默写进词库，事后极难发现。
     fn zip_codes(words: &[String], v: &Value) -> Result<(Vec<(String, String)>, usize), String> {
+        // 新版 core 带 allCodes（每词全部构词码）；旧版没有则回退 codes。
+        if let Some(all) = v.get("allCodes").and_then(|x| x.as_array()) {
+            if all.len() != words.len() {
+                return Err(format!(
+                    "出码返回条数不符（送 {} 回 {}），已中止",
+                    words.len(),
+                    all.len()
+                ));
+            }
+            let mut rows = Vec::with_capacity(words.len());
+            let mut unencodable = 0usize;
+            for (word, list) in words.iter().zip(all) {
+                let before = rows.len();
+                for c in list.as_array().into_iter().flatten() {
+                    match c.as_str().unwrap_or("") {
+                        "" => {}
+                        c => rows.push((c.to_string(), word.clone())),
+                    }
+                }
+                if rows.len() == before {
+                    unencodable += 1;
+                }
+            }
+            return Ok((rows, unencodable));
+        }
         let codes = v
             .get("codes")
             .and_then(|x| x.as_array())
@@ -7239,6 +7264,35 @@ mod tests {
                 ("dpdb".to_string(), "人工智能".to_string()),
             ],
             "剔除中间的空码后，第三个词必须仍配第三个码"
+        );
+    }
+
+    /// 有 allCodes 时每个非空码一行，空列表计入出不了码。
+    #[test]
+    fn zip_codes_expands_all_codes() {
+        let words = vec!["班级".to_string(), "某".to_string()];
+        let v = json!({"codes": ["pnji", ""], "allCodes": [["pnji", "npji"], []]});
+        let (rows, bad) = DictManagerState::zip_codes(&words, &v).unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                ("pnji".to_string(), "班级".to_string()),
+                ("npji".to_string(), "班级".to_string())
+            ]
+        );
+        assert_eq!(bad, 1);
+        // allCodes 长度不符同样整体报错。
+        assert!(DictManagerState::zip_codes(&words, &json!({"allCodes": [["a"]]})).is_err());
+    }
+
+    /// 旧版 core 没有 allCodes 时回退 codes。
+    #[test]
+    fn zip_codes_falls_back_without_all_codes() {
+        let words = vec!["班级".to_string()];
+        let v = json!({"codes": ["pnji"]});
+        assert_eq!(
+            DictManagerState::zip_codes(&words, &v).unwrap().0,
+            vec![("pnji".to_string(), "班级".to_string())]
         );
     }
 
