@@ -24,11 +24,23 @@ const MAX_NOTES_BYTES: usize = 256 * 1024;
 #[derive(Debug, Deserialize)]
 struct LatestJson {
     #[serde(default)]
+    channel: String,
+    /// 顶层即最新正式版（dev 通道则是最新 dev 版）的包字段。
+    #[serde(flatten)]
+    entry: EntryJson,
+    /// 最新测试版，字段同顶层（无 `channel`）。**刻意留作原始 JSON**：它的任何问题（类型错乱、
+    /// 字段缺失）都只许让测试版落选，不能让整份清单反序列化失败而拖垮正式版检查。
+    #[serde(default)]
+    beta: Option<serde_json::Value>,
+}
+
+/// 一个版本的包字段：顶层（正式版）与 `beta` 子对象共用同一份结构与同一套校验。
+#[derive(Debug, Default, Deserialize)]
+struct EntryJson {
+    #[serde(default)]
     version: String,
     #[serde(default)]
     tag: String,
-    #[serde(default)]
-    channel: String,
     #[serde(default, rename = "exeUrl")]
     exe_url: String,
     #[serde(default, rename = "pkgUrl")]
@@ -66,7 +78,7 @@ struct DebJson {
     size: u64,
 }
 
-/// 解析并校验更新元数据。
+/// 解析并校验更新元数据（不考虑测试版，等价于 `include_beta = false`）。
 ///
 /// `expected` 为本机变体对应的通道，`artifact` 为本机平台对应的安装包类型 —— 后者作参数
 /// 而非在函数里读 `cfg!`，是为了让这段纯逻辑在任一平台上都能把两种产物都测到。
@@ -75,22 +87,35 @@ pub fn parse_latest_json(
     expected: Channel,
     artifact: Artifact,
 ) -> Result<ReleaseInfo, UpdateError> {
+    parse_latest_json_with_beta(text, expected, artifact, false)
+}
+
+/// [`parse_latest_json`] + 可选择优测试版：`include_beta` 为真、通道为 Stable 且 `beta` 子对象
+/// 通过同一套校验并严格新于正式版时返回测试版，否则一律返回正式版。
+pub fn parse_latest_json_with_beta(
+    text: &str,
+    expected: Channel,
+    artifact: Artifact,
+    include_beta: bool,
+) -> Result<ReleaseInfo, UpdateError> {
     parse_latest_json_for_arch(
         text,
         expected,
         artifact,
         win_arch::detect_native_arch(),
         win_arch::running_pkg_arch(),
+        include_beta,
     )
 }
 
-/// [`parse_latest_json`] 的纯函数形态：原生架构与包架构由调用方给，仅 `Artifact::Exe` 用到。
+/// [`parse_latest_json_with_beta`] 的纯函数形态：原生架构与包架构由调用方给，仅 `Artifact::Exe` 用到。
 pub fn parse_latest_json_for_arch(
     text: &str,
     expected: Channel,
     artifact: Artifact,
     native: win_arch::NativeArch,
     pkg: win_arch::PkgArch,
+    include_beta: bool,
 ) -> Result<ReleaseInfo, UpdateError> {
     let raw: LatestJson = serde_json::from_str(text)
         .map_err(|e| UpdateError::InvalidMetadata(format!("解析失败：{e}")))?;
@@ -107,6 +132,57 @@ pub fn parse_latest_json_for_arch(
         });
     }
 
+    let stable = build_release(&raw.entry, &raw.channel, artifact, native, pkg)?;
+
+    if include_beta
+        && expected == Channel::Stable
+        && let Some(beta) = raw.beta.as_ref()
+    {
+        match pick_beta(beta, &stable, &raw.channel, artifact, native, pkg) {
+            Ok(info) => return Ok(info),
+            // 测试版的任何问题都只是落选，静默退回正式版
+            Err(why) => tracing::debug!("测试版不可用，退回正式版：{why}"),
+        }
+    }
+    Ok(stable)
+}
+
+/// 校验 `beta` 子对象并判断它是否值得取代 `stable`：能完整通过包字段校验、带预发布后缀、
+/// 且严格新于正式版。`Err` 里是落选原因，仅用于日志。
+fn pick_beta(
+    beta: &serde_json::Value,
+    stable: &ReleaseInfo,
+    channel: &str,
+    artifact: Artifact,
+    native: win_arch::NativeArch,
+    pkg: win_arch::PkgArch,
+) -> Result<ReleaseInfo, String> {
+    let entry: EntryJson =
+        serde_json::from_value(beta.clone()).map_err(|e| format!("beta 结构错误：{e}"))?;
+    let info =
+        build_release(&entry, channel, artifact, native, pkg).map_err(|e| e.user_message())?;
+    let v = super::version::parse(&info.version).ok_or("beta 版本号无法解析")?;
+    if v.pre.is_empty() {
+        return Err(format!("beta 版本 {} 不带预发布后缀", info.version));
+    }
+    let stable_v = super::version::parse(&stable.version).ok_or("正式版版本号无法解析")?;
+    if v <= stable_v {
+        return Err(format!(
+            "beta 版本 {} 不新于正式版 {}",
+            info.version, stable.version
+        ));
+    }
+    Ok(info)
+}
+
+/// 校验一份包字段（顶层或 `beta`）并取出本平台的安装包，组装成 [`ReleaseInfo`]。
+fn build_release(
+    raw: &EntryJson,
+    channel: &str,
+    artifact: Artifact,
+    native: win_arch::NativeArch,
+    pkg: win_arch::PkgArch,
+) -> Result<ReleaseInfo, UpdateError> {
     if super::version::parse(&raw.version).is_none() {
         return Err(UpdateError::InvalidMetadata(format!(
             "版本号无法解析：{}",
@@ -175,15 +251,15 @@ pub fn parse_latest_json_for_arch(
     };
 
     Ok(ReleaseInfo {
-        version: raw.version,
+        version: raw.version.clone(),
         tag,
         download_url: url.clone(),
-        channel: raw.channel,
+        channel: channel.to_string(),
         sha256,
         size,
-        release_notes_url: raw.release_notes_url,
-        published_at: raw.published_at,
-        min_upgradable_from: raw.min_upgradable_from,
+        release_notes_url: raw.release_notes_url.clone(),
+        published_at: raw.published_at.clone(),
+        min_upgradable_from: raw.min_upgradable_from.clone(),
     })
 }
 
@@ -199,7 +275,10 @@ fn is_sha256_hex(s: &str) -> bool {
 /// 200 加一坨首页 HTML 而不是 404，只看状态码会把那坨 HTML 当元数据交出去。同理，
 /// 通道/平台串档（`ChannelMismatch`、缺 `pkgUrl`）也算这一源不可用而继续退 ——
 /// 那种情况多半是某一边的 CDN 缓存串了档，另一源往往是好的。
-pub fn fetch_release_info(channel: Channel) -> Result<ReleaseInfo, UpdateError> {
+pub fn fetch_release_info(
+    channel: Channel,
+    include_beta: bool,
+) -> Result<ReleaseInfo, UpdateError> {
     let override_url = super::test_override_url();
     let override_slice;
     let urls: &[&str] = match &override_url {
@@ -213,7 +292,7 @@ pub fn fetch_release_info(channel: Channel) -> Result<ReleaseInfo, UpdateError> 
     let mut last_err: Option<UpdateError> = None;
 
     for (idx, url) in urls.iter().enumerate() {
-        match fetch_one(url, channel) {
+        match fetch_one(url, channel, include_beta) {
             Ok(info) => {
                 if idx > 0 {
                     tracing::info!("主更新源不可用，已回退到 {url}");
@@ -236,10 +315,10 @@ pub fn fetch_release_info(channel: Channel) -> Result<ReleaseInfo, UpdateError> 
 }
 
 /// 从单个地址取回并解析元数据。
-fn fetch_one(url: &str, channel: Channel) -> Result<ReleaseInfo, UpdateError> {
+fn fetch_one(url: &str, channel: Channel, include_beta: bool) -> Result<ReleaseInfo, UpdateError> {
     let text =
         http_get_text(url, METADATA_TIMEOUT, MAX_METADATA_BYTES).map_err(UpdateError::Network)?;
-    parse_latest_json(&text, channel, Artifact::current())
+    parse_latest_json_with_beta(&text, channel, Artifact::current(), include_beta)
 }
 
 /// 拉取并清洗发布说明。**失败静默返回空串** —— 说明拉不到不该挡住升级。
@@ -354,7 +433,7 @@ mod tests {
         native: win_arch::NativeArch,
         pkg: win_arch::PkgArch,
     ) -> Result<ReleaseInfo, UpdateError> {
-        parse_latest_json_for_arch(json, Channel::Stable, Artifact::Exe, native, pkg)
+        parse_latest_json_for_arch(json, Channel::Stable, Artifact::Exe, native, pkg, false)
     }
 
     /// ARM64 机器上的 ARM64 包：取 exes.arm64 的地址 / 校验值 / 大小，而不是顶层 x64 字段。
@@ -706,5 +785,191 @@ mod tests {
     fn http_get_rejects_non_https_before_request() {
         let err = http_get_text("http://example.com/a.json", METADATA_TIMEOUT, 1024).unwrap_err();
         assert!(err.contains("https"));
+    }
+
+    // ---- beta 子对象 ----
+
+    const BETA_SHA: &str = "b";
+
+    /// 带 `beta` 子对象的清单：三平台的正式版 0.135.0 + 任意 `beta`。
+    fn beta_manifest(channel: &str, beta: serde_json::Value) -> String {
+        let a = "a".repeat(64);
+        let mut v = serde_json::json!({
+            "version": "0.135.0", "tag": "v0.135.0", "channel": channel,
+            "exeUrl": "https://dl.windinput.com/stable.exe",
+            "pkgUrl": "https://dl.windinput.com/stable.pkg",
+            "debs": { "amd64": { "url": "https://dl.windinput.com/stable.deb", "sha256": a, "size": 10 } },
+            "sha256": a, "size": 100,
+            "releaseNotesUrl": "https://dl.windinput.com/stable.md",
+        });
+        v["beta"] = beta;
+        v.to_string()
+    }
+
+    fn beta_entry(version: &str) -> serde_json::Value {
+        let b = BETA_SHA.repeat(64);
+        serde_json::json!({
+            "version": version, "tag": format!("v{version}"),
+            "exeUrl": "https://dl.windinput.com/beta.exe",
+            "pkgUrl": "https://dl.windinput.com/beta.pkg",
+            "debs": { "amd64": { "url": "https://dl.windinput.com/beta.deb", "sha256": b, "size": 20 } },
+            "exes": { "arm64": { "url": "https://dl.windinput.com/beta-arm64.exe", "sha256": b, "size": 21 } },
+            "sha256": b, "size": 200,
+            "releaseNotesUrl": "https://dl.windinput.com/beta.md",
+        })
+    }
+
+    fn parse_beta(
+        json: &str,
+        channel: Channel,
+        artifact: Artifact,
+        include_beta: bool,
+    ) -> ReleaseInfo {
+        parse_latest_json_with_beta(json, channel, artifact, include_beta).unwrap()
+    }
+
+    #[test]
+    fn beta_chosen_when_enabled_and_newer() {
+        let json = beta_manifest("stable", beta_entry("0.136.0-beta.2"));
+        let exe = parse_beta(&json, Channel::Stable, Artifact::Exe, true);
+        assert_eq!(exe.version, "0.136.0-beta.2");
+        assert_eq!(exe.download_url, "https://dl.windinput.com/beta.exe");
+        assert_eq!(exe.channel, "stable");
+        assert_eq!(exe.size, 200);
+        assert_eq!(exe.tag, "v0.136.0-beta.2");
+        assert_eq!(exe.release_notes_url, "https://dl.windinput.com/beta.md");
+        let pkg = parse_beta(&json, Channel::Stable, Artifact::Pkg, true);
+        assert_eq!(pkg.download_url, "https://dl.windinput.com/beta.pkg");
+        let deb = parse_beta(&json, Channel::Stable, Artifact::Deb("amd64"), true);
+        assert_eq!(deb.download_url, "https://dl.windinput.com/beta.deb");
+        assert_eq!(deb.size, 20);
+    }
+
+    #[test]
+    fn beta_ignored_when_disabled() {
+        let json = beta_manifest("stable", beta_entry("0.136.0-beta.2"));
+        for artifact in [Artifact::Exe, Artifact::Pkg, Artifact::Deb("amd64")] {
+            let info = parse_beta(&json, Channel::Stable, artifact, false);
+            assert_eq!(info.version, "0.135.0");
+        }
+    }
+
+    #[test]
+    fn beta_not_newer_than_stable_ignored() {
+        for v in ["0.135.0-beta.1", "0.134.0-beta.9"] {
+            let json = beta_manifest("stable", beta_entry(v));
+            let info = parse_beta(&json, Channel::Stable, Artifact::Exe, true);
+            assert_eq!(info.version, "0.135.0", "beta {v} 不新于正式版，应取正式版");
+        }
+    }
+
+    #[test]
+    fn broken_beta_falls_back_to_stable() {
+        let mut cases: Vec<(&str, serde_json::Value)> = Vec::new();
+        let mut bad_sha = beta_entry("0.136.0-beta.2");
+        bad_sha["sha256"] = "xyz".into();
+        cases.push(("sha256 非法", bad_sha));
+        let mut no_url = beta_entry("0.136.0-beta.2");
+        no_url.as_object_mut().unwrap().remove("exeUrl");
+        cases.push(("缺下载地址", no_url));
+        cases.push(("版本不带后缀", beta_entry("0.136.0")));
+        cases.push(("版本无法解析", beta_entry("不是版本")));
+        let mut zero_size = beta_entry("0.136.0-beta.2");
+        zero_size["size"] = 0.into();
+        cases.push(("size 为 0", zero_size));
+        let mut http = beta_entry("0.136.0-beta.2");
+        http["exeUrl"] = "http://dl.windinput.com/beta.exe".into();
+        cases.push(("非 https", http));
+        cases.push(("beta 不是对象", serde_json::json!("oops")));
+        cases.push((
+            "beta 字段类型错",
+            serde_json::json!({"version": 5, "size": "x"}),
+        ));
+        cases.push(("beta 为 null", serde_json::Value::Null));
+        for (why, beta) in cases {
+            let json = beta_manifest("stable", beta);
+            let info = parse_latest_json_with_beta(&json, Channel::Stable, Artifact::Exe, true)
+                .unwrap_or_else(|e| panic!("{why}：不应报错，得到 {e:?}"));
+            assert_eq!(info.version, "0.135.0", "{why}：应静默退回正式版");
+        }
+    }
+
+    /// beta 只给了别的平台的键：本平台退回正式版。
+    #[test]
+    fn beta_for_other_platform_falls_back() {
+        let mut only_pkg = beta_entry("0.136.0-beta.2");
+        only_pkg.as_object_mut().unwrap().remove("exeUrl");
+        only_pkg.as_object_mut().unwrap().remove("debs");
+        let json = beta_manifest("stable", only_pkg);
+        let exe = parse_beta(&json, Channel::Stable, Artifact::Exe, true);
+        assert_eq!(exe.version, "0.135.0");
+        let deb = parse_beta(&json, Channel::Stable, Artifact::Deb("amd64"), true);
+        assert_eq!(deb.version, "0.135.0");
+        let pkg = parse_beta(&json, Channel::Stable, Artifact::Pkg, true);
+        assert_eq!(pkg.version, "0.136.0-beta.2");
+    }
+
+    #[test]
+    fn dev_channel_ignores_beta() {
+        let json = beta_manifest("dev", beta_entry("0.136.0-beta.2"));
+        let info = parse_beta(&json, Channel::Dev, Artifact::Exe, true);
+        assert_eq!(info.version, "0.135.0");
+        assert_eq!(info.channel, "dev");
+    }
+
+    #[test]
+    fn beta_arm64_picked_on_arm64() {
+        let mut v: serde_json::Value =
+            serde_json::from_str(&beta_manifest("stable", beta_entry("0.136.0-beta.2"))).unwrap();
+        v["exes"] = serde_json::json!({ "arm64": {
+            "url": "https://dl.windinput.com/stable-arm64.exe",
+            "sha256": "a".repeat(64), "size": 5 } });
+        let info = parse_latest_json_for_arch(
+            &v.to_string(),
+            Channel::Stable,
+            Artifact::Exe,
+            win_arch::NativeArch::Arm64,
+            win_arch::PkgArch::Arm64,
+            true,
+        )
+        .unwrap();
+        assert_eq!(info.version, "0.136.0-beta.2");
+        assert_eq!(info.download_url, "https://dl.windinput.com/beta-arm64.exe");
+        assert_eq!(info.size, 21);
+    }
+
+    /// 正式版有 arm64 资产但 beta 没有：ARM64 用户不能拿到 x64 的 beta，退回正式版。
+    #[test]
+    fn beta_without_arm64_asset_falls_back_on_arm64() {
+        let mut beta = beta_entry("0.136.0-beta.2");
+        beta.as_object_mut().unwrap().remove("exes");
+        let mut v: serde_json::Value =
+            serde_json::from_str(&beta_manifest("stable", beta)).unwrap();
+        v["exes"] = serde_json::json!({ "arm64": {
+            "url": "https://dl.windinput.com/stable-arm64.exe",
+            "sha256": "a".repeat(64), "size": 5 } });
+        let info = parse_latest_json_for_arch(
+            &v.to_string(),
+            Channel::Stable,
+            Artifact::Exe,
+            win_arch::NativeArch::Arm64,
+            win_arch::PkgArch::Arm64,
+            true,
+        )
+        .unwrap();
+        assert_eq!(info.version, "0.135.0");
+        assert_eq!(info.size, 5);
+    }
+
+    /// 正式版自己有问题时照旧报错，beta 不能掩盖它。
+    #[test]
+    fn invalid_stable_still_errors_even_with_good_beta() {
+        let mut v: serde_json::Value =
+            serde_json::from_str(&beta_manifest("stable", beta_entry("0.136.0-beta.2"))).unwrap();
+        v["size"] = 0.into();
+        assert!(
+            parse_latest_json_with_beta(&v.to_string(), Channel::Stable, Artifact::Exe, true)
+                .is_err()
+        );
     }
 }

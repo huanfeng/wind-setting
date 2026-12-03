@@ -1583,10 +1583,12 @@ impl AppState {
         // 请求号自增：这一刻起，之前发出的检查结果一律作废（见 `update_check_seq`）。
         let seq = self.update_check_seq.get().wrapping_add(1);
         self.update_check_seq.set(seq);
+        let include_beta = self.setting_config.update.include_beta;
         // 网络请求绝不能在 UI 线程做；结果经 channel 回到 UI 线程写 Signal。
         std::thread::spawn(move || {
             // 有更新时必拉说明；「已是最新」时只有手动检查才拉（静默那条不弹界面）。
-            let result = crate::update::check_update(!silent).map_err(|e| e.user_message());
+            let result =
+                crate::update::check_update(!silent, include_beta).map_err(|e| e.user_message());
             let _ = tx.send(crate::update::UpdateMsg::CheckDone {
                 result,
                 silent,

@@ -142,6 +142,13 @@ mod tests {
         assert!(compose(&es, &v("0.127.0-beta.1"), &v("0.127.0")).is_some());
     }
 
+    /// 升到 beta：更新记录合集里没有 beta 版本，必须退回单版说明（返回 None）。
+    #[test]
+    fn beta_remote_not_in_collection_falls_back() {
+        let es = vec![entry("0.135.0", &["a"]), entry("0.134.0", &["b"])];
+        assert!(compose(&es, &v("0.135.0"), &v("0.136.0-beta.1")).is_none());
+    }
+
     #[test]
     fn missing_remote_entry_falls_back() {
         let es = vec![entry("0.132.0", &["b"])];

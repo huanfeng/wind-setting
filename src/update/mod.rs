@@ -527,9 +527,12 @@ fn scheme_ok_for(url: &str, http_allowed: bool) -> bool {
 /// 省掉即可。
 ///
 /// **不得在 UI 线程调用** —— 含两次网络请求。结果经 [`UpdateMsg::CheckDone`] 回传。
-pub fn check_update(notes_when_up_to_date: bool) -> Result<CheckResult, UpdateError> {
+pub fn check_update(
+    notes_when_up_to_date: bool,
+    include_beta: bool,
+) -> Result<CheckResult, UpdateError> {
     let channel = Channel::current();
-    let info = source::fetch_release_info(channel)?;
+    let info = source::fetch_release_info(channel, include_beta)?;
     let local = test_override_local();
     let mut result = decide(&info, local.as_deref().unwrap_or(version::local_raw()))?;
     if result.has_update || notes_when_up_to_date {
@@ -702,6 +705,27 @@ mod tests {
     fn dev_prerelease_upgrade_is_detected() {
         let r = decide(&info("0.107.0-dev.4"), "v0.107.0-dev.3").unwrap();
         assert!(r.has_update);
+    }
+
+    #[test]
+    fn local_beta_with_switch_off_is_up_to_date_not_downgrade() {
+        let r = decide(&info("0.135.0"), "v0.136.0-beta.2").unwrap();
+        assert!(
+            !r.has_update,
+            "关开关后远端只剩正式版，本地 beta 不得被「升级」回旧版"
+        );
+    }
+
+    #[test]
+    fn local_beta_upgrades_to_stable_same_base() {
+        let r = decide(&info("0.136.0"), "v0.136.0-beta.3").unwrap();
+        assert!(r.has_update);
+    }
+
+    #[test]
+    fn local_beta_upgrades_to_next_beta() {
+        let r = decide(&info("0.136.0-beta.10"), "v0.136.0-beta.2").unwrap();
+        assert!(r.has_update, "beta.10 按数值大于 beta.2");
     }
 
     const DAY: i64 = 24 * 60 * 60;

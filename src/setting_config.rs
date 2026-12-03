@@ -134,6 +134,9 @@ pub struct UpdateConfig {
     /// 用户点「跳过此版本」记下的版本号；该版本不再提示。
     #[serde(default)]
     pub skipped_version: String,
+    /// 接收测试版：开启后，有比正式版更新的测试版时优先提示它。本机偏好，不随设备组同步。
+    #[serde(default)]
+    pub include_beta: bool,
     /// 旧版存在这里的上次检查 Unix 秒：只读不写，新值见 [`crate::local_state`]
     /// （本机状态，不随设备组同步）。下次保存本文件时该键自然消失。
     #[serde(default, skip_serializing)]
@@ -180,6 +183,7 @@ impl Default for UpdateConfig {
         Self {
             network_consent: false,
             auto_check: true,
+            include_beta: false,
             skipped_version: String::new(),
             last_check_at: 0,
         }
@@ -530,12 +534,20 @@ mod tests {
     }
 
     #[test]
+    fn legacy_config_without_include_beta_defaults_false() {
+        let cfg: SettingConfig = toml::from_str("[update]\nnetwork_consent = true\n").unwrap();
+        assert!(!cfg.update.include_beta);
+        assert!(!UpdateConfig::default().include_beta);
+    }
+
+    #[test]
     fn update_config_survives_roundtrip() {
         let cfg = SettingConfig {
             theme_editor: ThemeEditorConfig { auto_start: false },
             update: UpdateConfig {
                 network_consent: true,
                 auto_check: false,
+                include_beta: true,
                 skipped_version: "0.107.0-dev.3".to_string(),
                 last_check_at: 0,
             },
