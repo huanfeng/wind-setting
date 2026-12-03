@@ -866,25 +866,8 @@ fn shell_with_title(
 /// 看完只能被迫接受自己途中的每一次误点。
 ///
 /// `confirm_enabled` 控制「确定」是否可点（如键与功能不合法时）。
-pub fn build_confirm_dialog_shell(
-    visible: Signal<bool>,
-    title: Signal<String>,
-    content: Element,
-    confirm_enabled: Signal<bool>,
-    on_confirm: impl Fn() + 'static,
-) -> Element {
-    build_confirm_dialog_shell_sized(
-        visible,
-        title,
-        content,
-        confirm_enabled,
-        on_confirm,
-        "确定",
-        400,
-    )
-}
-
-/// 同 [`build_confirm_dialog_shell`]，可换确认键文字与外壳高度（内容少的小框不必撑到 400）。
+///
+/// 可换确认键文字与外壳高度（内容少的小框不必撑到 400）。
 pub fn build_confirm_dialog_shell_sized(
     visible: Signal<bool>,
     title: Signal<String>,

@@ -36,6 +36,7 @@ use std::rc::Rc;
 
 use windui::core::EventCtx;
 use windui::prelude::*;
+use windui::ui::list::ListRow;
 
 /// 功能选项：`value` 落盘、`label` 给人看。
 #[derive(Clone)]
@@ -67,6 +68,14 @@ pub type RowId = u64;
 /// 设置用的，内容本来就多；本家族多数时候只有三五行，撑到那么大只剩留白。
 const DIALOG_W: i32 = 560;
 const DIALOG_H: i32 = 420;
+
+/// 按键选择对话框的尺寸与两栏功能列表的尺寸。比通用的 460×400 宽：左栏分类、右栏功能
+/// 并排，右栏要放得下「上一页（翻不动时上屏并继续输入）」这类长标签。
+const PICKER_W: i32 = 680;
+const PICKER_H: i32 = 560;
+const CAT_W: i32 = 150;
+const LIST_H: i32 = 250;
+const LIST_ROW_H: i32 = 28;
 
 /// 内容区内边距。**全家族只在 [`build_binding_dialog`] 里加这一次**。
 const PAD_X: i32 = 16;
@@ -1007,6 +1016,9 @@ struct PickerData {
     /// 「修改」打开时的原功能值（「添加」为空）。命令表达式没改就原样交回它，
     /// 见 [`KeyPicker::commit_value`]。
     orig_verb: RefCell<String>,
+    /// 上一次 `refresh` 看到的分类下标。用户点了另一个分类（`cat_idx` 与它不同）时，
+    /// 功能列表回到该类第一项，而不是沿用上一类里的行号。
+    last_cat: Cell<usize>,
     on_commit: RefCell<Option<CommitFn>>,
 }
 
@@ -1077,6 +1089,7 @@ impl KeyPicker {
                 editing: Cell::new(None),
                 combo_allowed: Cell::new(true),
                 orig_verb: RefCell::new(String::new()),
+                last_cat: Cell::new(0),
                 on_commit: RefCell::new(None),
             }),
         };
@@ -1147,6 +1160,7 @@ impl KeyPicker {
         self.combo_idx.set(0);
         self.cat_idx.set(0);
         self.item_idx.set(0);
+        self.data.last_cat.set(0);
         self.command_text.set(String::new());
         self.refresh();
         self.visible.set(true);
@@ -1204,6 +1218,7 @@ impl KeyPicker {
         if let Some((c, i)) = find_verb(&self.data.view.borrow(), value) {
             self.cat_idx.set(c);
             self.item_idx.set(i);
+            self.data.last_cat.set(c);
             return;
         }
         if find_verb(&self.data.all.borrow(), value).is_none() && !value.is_empty() {
@@ -1313,6 +1328,11 @@ impl KeyPicker {
     /// 幂等：第二次跑不会再改任何信号（选中项此时已合法），故挂在 `reactive_effect` 上
     /// 不会自激——effect 比对的是各信号版本，而稳定后版本不再变。
     fn refresh(&self) {
+        // 用户点了另一个分类：功能回到该类第一项（行号是上一类里的，沿用没有意义）。
+        if self.cat_idx.get() != self.data.last_cat.get() {
+            self.data.last_cat.set(self.cat_idx.get());
+            set_if_changed(self.item_idx, 0);
+        }
         let key = self.current_key();
         let keep = self.current_verb();
         // 分类名也要记：换分类时 `item_idx` 还停在上一类的位置，多半已越界，于是
@@ -1364,6 +1384,7 @@ impl KeyPicker {
         });
         set_if_changed(self.cat_idx, c);
         set_if_changed(self.item_idx, i);
+        self.data.last_cat.set(c);
 
         let cats: Vec<String> = self
             .data
@@ -1483,12 +1504,8 @@ impl KeyPicker {
         // 不给组合键的实例（方案级）平时隐藏形态切换；正在编辑一条已有组合键时才露出来，
         // 让用户看得见它、切得回单键。
         let data = self.data.clone();
-        let mode_row = Element::row()
-            .width_match()
-            .child(
-                Element::segmented(vec!["单个按键".to_string(), "组合键".to_string()], mode)
-                    .weight(1.0),
-            )
+        let mode_seg = Element::segmented(vec!["单个按键".to_string(), "组合键".to_string()], mode)
+            .width(180)
             .visible_when(move || data.combo_allowed.get() || mode.get() == 1);
 
         // Session 表只认 `shift+` 前缀（core `session_key_to_vk` 只剥这一种），故 Ctrl/Alt/Win
@@ -1507,27 +1524,28 @@ impl KeyPicker {
                 .child(Element::checkbox("Win", mw).small().fg_role(Role::Text));
         }
 
+        // 按键区压成两行：[形态][键下拉][当前按键]，组合键时下面多一行修饰键。
+        // 竖向空间留给下面两栏功能列表。
         let key_col = Element::col()
             .width_match()
             .spacing(8)
             .child(section_title("按键"))
-            .child(mode_row)
-            .child(mod_row)
-            .child(
-                Element::dropdown_signal(self.single_labels, self.single_idx)
-                    .width(200)
-                    .visible_when(move || mode.get() == 0),
-            )
-            .child(
-                Element::dropdown_signal(self.combo_labels, self.combo_idx)
-                    .width(200)
-                    .visible_when(move || mode.get() == 1),
-            )
             .child(
                 Element::row()
                     .width_match()
                     .cross(Align::Center)
-                    .spacing(8)
+                    .spacing(12)
+                    .child(mode_seg)
+                    .child(
+                        Element::dropdown_signal(self.single_labels, self.single_idx)
+                            .width(220)
+                            .visible_when(move || mode.get() == 0),
+                    )
+                    .child(
+                        Element::dropdown_signal(self.combo_labels, self.combo_idx)
+                            .width(220)
+                            .visible_when(move || mode.get() == 1),
+                    )
                     .child(
                         Element::label("当前按键")
                             .font_size(12.0)
@@ -1540,20 +1558,49 @@ impl KeyPicker {
                             .fg_role(Role::Text)
                             .max_lines(1),
                     ),
-            );
+            )
+            .child(mod_row);
 
-        // 选中「调用直通命令」时，功能项下拉换成表达式输入框：那一类只有一项，
-        // 下拉留着也选不出别的，占的位置正好给输入框。
+        // 功能区：左栏分类、右栏该类的功能，两栏都是纵向列表，点一下就选中，不必开下拉。
+        // 选中「自定义」时表达式输入框出现在两栏下方（宽度占满，写得下长命令）。
         let command_on = self.command_on;
+        let (cat_idx, item_idx) = (self.cat_idx, self.item_idx);
+        let indexed = |sig: Signal<Vec<String>>| -> Signal<Vec<(usize, String)>> {
+            sig.map(|v| v.iter().cloned().enumerate().collect())
+        };
+        let cat_list =
+            Element::host_signal(indexed(self.cat_labels), move |(i, l): (usize, String)| {
+                Element::leaf()
+                    .widget(ListRow::new(l, cat_idx, i).pill())
+                    .width_match()
+                    .height(LIST_ROW_H)
+            });
+        let item_list =
+            Element::host_signal(indexed(self.item_labels), move |(i, l): (usize, String)| {
+                Element::leaf()
+                    .widget(ListRow::new(l, item_idx, i).pill())
+                    .width_match()
+                    .height(LIST_ROW_H)
+            });
+        let panel = |list: Element| {
+            Element::scroll()
+                .height(LIST_H)
+                .bg_role(Role::SurfaceAlt)
+                .border_role(Role::Border, 1)
+                .corner(8.0)
+                .padding_xy(4, 4)
+                .child(list)
+        };
         let verb_col = Element::col()
             .width_match()
             .spacing(8)
             .child(section_title("功能"))
-            .child(Element::dropdown_signal(self.cat_labels, self.cat_idx).width(200))
             .child(
-                Element::dropdown_signal(self.item_labels, self.item_idx)
-                    .width(280)
-                    .visible_when(move || !command_on.get()),
+                Element::row()
+                    .width_match()
+                    .spacing(10)
+                    .child(panel(cat_list).width(CAT_W))
+                    .child(panel(item_list).weight(1.0)),
             )
             .child(
                 Element::text_input(self.command_text, "如 proc.run(\"charmap.exe\")")
@@ -1580,7 +1627,13 @@ impl KeyPicker {
         // 任一控件动了就重算可选功能与提示。用 effect 而不是给每个控件挂 on_change：
         // 挂七处等于赌自己数全了，漏一处的表现是「换了键、功能列表没跟着变」。
         let eff_me = self.clone();
-        let (mi, si, ci, ki) = (self.mode, self.single_idx, self.combo_idx, self.cat_idx);
+        let (mi, si, ci, ki, ii) = (
+            self.mode,
+            self.single_idx,
+            self.combo_idx,
+            self.cat_idx,
+            self.item_idx,
+        );
         let ct = self.command_text;
         let effect = crate::pages::dict::reactive::reactive_effect(
             move || {
@@ -1588,6 +1641,7 @@ impl KeyPicker {
                     .wrapping_add(si.version())
                     .wrapping_add(ci.version())
                     .wrapping_add(ki.version())
+                    .wrapping_add(ii.version())
                     .wrapping_add(ct.version())
                     .wrapping_add(mc.version())
                     .wrapping_add(ms.version())
@@ -1607,7 +1661,7 @@ impl KeyPicker {
             .child(notice_row)
             .child(effect);
 
-        crate::dialogs::field_dialogs::build_confirm_dialog_shell(
+        crate::dialogs::field_dialogs::build_confirm_dialog_shell_dims(
             self.visible,
             self.title,
             content,
@@ -1620,6 +1674,9 @@ impl KeyPicker {
                     f(me.data.editing.get(), key, verb);
                 }
             },
+            "确定",
+            PICKER_W,
+            PICKER_H,
         )
     }
 }
@@ -2777,8 +2834,9 @@ mod tests {
             .iter()
             .position(|c| c.name == COMMAND_CATEGORY)
             .expect("应有直通命令类");
-        let last = p.data.view.borrow()[adv].items.len() - 1;
         p.cat_idx.set(adv);
+        p.refresh(); // 换分类后功能回到首项，再点末项「自定义」
+        let last = p.data.view.borrow()[adv].items.len() - 1;
         p.item_idx.set(last);
         p.refresh();
         adv
@@ -2998,6 +3056,7 @@ mod tests {
             .expect("直通命令");
         let last = p.data.view.borrow()[adv].items.len() - 1;
         p.cat_idx.set(adv); // 只动信号，不手调 refresh
+        frame(&mut tree);
         p.item_idx.set(last);
         frame(&mut tree);
         assert!(p.command_on.get(), "effect 应随分类切换重算");
