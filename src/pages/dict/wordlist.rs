@@ -108,13 +108,16 @@ pub fn parse_word_list(text: &str) -> WordList {
     out
 }
 
+/// 出好码的行：`(码, 词, 是否该词首码)`。
+pub type CodedRow = (String, String, bool);
+
 /// 出好码的行 → TSV 文本（`code<TAB>text<TAB>weight`），交给既有的 TSV 导入通道。
 ///
 /// 空码行**必须由调用方先剔除**：TSV 解析器会把空 code 的行判为非法并计进它自己的
 /// skipped，那样统计口径就分裂成两处，界面上报的数字对不上。
 ///
 /// 每行第三项为「是否该词首码」：首码用 `weight`，备选读音行用 `max(1, weight / 2)`。
-pub fn to_tsv(rows: &[(String, String, bool)], weight: i64) -> String {
+pub fn to_tsv(rows: &[CodedRow], weight: i64) -> String {
     let alt = (weight / 2).max(1);
     let mut s = String::new();
     for (code, text, primary) in rows {
@@ -149,11 +152,7 @@ pub const IMPORT_BATCH_BYTES: usize = 4 * 1024 * 1024;
 /// 按条数切等于用一个跟约束无关的量去逼近它。
 ///
 /// ⚠️ **每批至少一行**：单行就超上限时也照发（让 core 去报错），否则切批会原地死循环。
-pub fn import_batches(
-    rows: &[(String, String, bool)],
-    weight: i64,
-    max_bytes: usize,
-) -> Vec<&[(String, String, bool)]> {
+pub fn import_batches(rows: &[CodedRow], weight: i64, max_bytes: usize) -> Vec<&[CodedRow]> {
     let tail = weight.to_string().len() + 3; // 2 个 \t + 1 个 \n
     let mut out = Vec::new();
     let (mut start, mut bytes) = (0usize, 0usize);
