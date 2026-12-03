@@ -1540,6 +1540,7 @@ impl AppState {
         self.update_notes.set(String::new());
         self.update_progress.set(0.0);
         self.update_progress_text.set(String::new());
+        self.update_beta_confirm_sig.set(false);
         if self.setting_config.update.network_consent {
             self.begin_update_check();
         } else {
@@ -1823,7 +1824,8 @@ impl AppState {
         }
     }
 
-    /// 「接收测试版」勾选框变更。关 → 直接落盘；由关到开 → 先退回勾选并弹确认条，不落盘。
+    /// 「接收测试版」勾选框变更。由关到开 → 先退回勾选并弹确认条，不落盘；
+    /// 关 → 直接落盘，对话框正摆着测试版时按新口径重查。
     pub fn on_update_include_beta_toggled(&mut self, want: bool) {
         if want == self.update_include_beta {
             return;
@@ -1831,8 +1833,16 @@ impl AppState {
         if want {
             self.update_include_beta_sig.set(false);
             self.update_beta_confirm_sig.set(true);
-        } else {
-            self.set_update_include_beta(false);
+            return;
+        }
+        self.set_update_include_beta(false);
+        let offered = self
+            .update_check
+            .borrow()
+            .as_ref()
+            .map(|r| r.remote_version.clone());
+        if crate::update::recheck_after_beta_off(self.update_phase.get(), offered.as_deref()) {
+            self.begin_update_check();
         }
     }
 
@@ -6168,6 +6178,57 @@ mod tests {
             size: 1024,
             local_unparsable: false,
         }
+    }
+
+    /// 对话框正摆着测试版的「发现新版本」时关掉「接收测试版」：必须重查，不能留着
+    /// 「立即更新」去装那个 beta。重查在测试里没有升级通道，落到 Error，离开 HasUpdate 即可。
+    #[test]
+    fn beta_switch_off_while_offering_beta_rechecks() {
+        use crate::update::UpdatePhase;
+        let mut st = AppState::empty();
+        st.update_include_beta = true;
+        st.update_include_beta_sig.set(true);
+        st.update_phase.set(UpdatePhase::HasUpdate);
+        *st.update_check.borrow_mut() = Some(check_result("2.0.0-beta.1"));
+        st.on_update_include_beta_toggled(false);
+        assert!(!st.update_include_beta);
+        assert_ne!(st.update_phase.get(), UpdatePhase::HasUpdate);
+    }
+
+    #[test]
+    fn beta_switch_off_while_offering_stable_keeps_offer() {
+        use crate::update::UpdatePhase;
+        let mut st = AppState::empty();
+        st.update_include_beta = true;
+        st.update_include_beta_sig.set(true);
+        st.update_phase.set(UpdatePhase::HasUpdate);
+        *st.update_check.borrow_mut() = Some(check_result("2.0.0"));
+        st.on_update_include_beta_toggled(false);
+        assert!(!st.update_include_beta);
+        assert_eq!(st.update_phase.get(), UpdatePhase::HasUpdate);
+    }
+
+    /// 由关到开仍只弹确认条，不落盘、不重查。
+    #[test]
+    fn beta_switch_on_only_asks_for_confirmation() {
+        use crate::update::UpdatePhase;
+        let mut st = AppState::empty();
+        st.update_phase.set(UpdatePhase::HasUpdate);
+        *st.update_check.borrow_mut() = Some(check_result("2.0.0"));
+        st.on_update_include_beta_toggled(true);
+        assert!(!st.update_include_beta);
+        assert!(st.update_beta_confirm_sig.get());
+        assert!(!st.update_include_beta_sig.get());
+        assert_eq!(st.update_phase.get(), UpdatePhase::HasUpdate);
+    }
+
+    /// 确认条显示着就关掉对话框，下次打开不该还挂着它。
+    #[test]
+    fn open_update_dialog_resets_beta_confirm_bar() {
+        let st = AppState::empty();
+        st.update_beta_confirm_sig.set(true);
+        st.open_update_dialog();
+        assert!(!st.update_beta_confirm_sig.get());
     }
 
     /// 过期的检查结果不许覆盖当前状态。

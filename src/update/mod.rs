@@ -560,6 +560,15 @@ pub fn show_beta_hint(channel: Channel, local_raw: &str, include_beta: bool) -> 
         && version::parse(local_raw).is_some_and(|v| !v.pre.is_empty())
 }
 
+/// 关掉「接收测试版」时要不要重查：对话框正摆着测试版的「发现新版本」时要，
+/// 否则「立即更新」仍会装上它，与退出测试版矛盾。
+pub fn recheck_after_beta_off(phase: UpdatePhase, offered_version: Option<&str>) -> bool {
+    phase == UpdatePhase::HasUpdate
+        && offered_version
+            .and_then(version::parse)
+            .is_some_and(|v| !v.pre.is_empty())
+}
+
 /// 版本判定（纯函数，不联网）。发布说明留空，由调用方按需填充。
 fn decide(info: &ReleaseInfo, local_raw: &str) -> Result<CheckResult, UpdateError> {
     // parse_latest_json 已校验过，此处再解析一次纯属防御，避免 unwrap。
@@ -722,6 +731,34 @@ mod tests {
         assert!(!show_beta_hint(Channel::Stable, "v0.136.0", false));
         assert!(!show_beta_hint(Channel::Stable, "a1b2c3d", false));
         assert!(!show_beta_hint(Channel::Dev, "v0.136.0-dev.3", false));
+    }
+
+    #[test]
+    fn beta_off_rechecks_only_when_dialog_offers_a_beta() {
+        assert!(recheck_after_beta_off(
+            UpdatePhase::HasUpdate,
+            Some("0.136.0-beta.2")
+        ));
+        assert!(!recheck_after_beta_off(
+            UpdatePhase::HasUpdate,
+            Some("0.135.1")
+        ));
+        assert!(!recheck_after_beta_off(UpdatePhase::HasUpdate, None));
+        for phase in [
+            UpdatePhase::Consent,
+            UpdatePhase::Checking,
+            UpdatePhase::NoUpdate,
+            UpdatePhase::Downloading,
+            UpdatePhase::Ready,
+            UpdatePhase::Installing,
+            UpdatePhase::Installed,
+            UpdatePhase::Error,
+        ] {
+            assert!(
+                !recheck_after_beta_off(phase, Some("0.136.0-beta.2")),
+                "{phase:?} 不该重查"
+            );
+        }
     }
 
     #[test]
