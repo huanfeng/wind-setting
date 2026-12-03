@@ -208,7 +208,7 @@ fn io_weight_row(mgr: &DictManagerState, visible: impl Fn() -> bool + 'static) -
         .visible_when(visible)
 }
 
-/// 纯词列表的两个出码选项（多音字备选读音 / 按人名处理）。可见性同权重行。
+/// 纯词列表的两个出码选项（多音字备选读音 / 按人名处理）。调用方限定为拼音类目标。
 fn io_encode_options_row(mgr: &DictManagerState, visible: impl Fn() -> bool + 'static) -> Element {
     let cb = |label: &'static str, sig: Signal<bool>, tip: &'static str| {
         Element::checkbox(label, sig)
@@ -384,7 +384,9 @@ fn build_import_dialog(mgr: &DictManagerState) -> Element {
         })
         .child({
             let m = mgr.clone();
-            io_encode_options_row(mgr, move || m.is_word_list_import())
+            io_encode_options_row(mgr, move || {
+                m.is_word_list_import() && m.io_target_is_pinyin()
+            })
         })
         .child(io_type_row(mgr))
         .child(io_boundary_row(mgr))
@@ -1085,7 +1087,12 @@ fn build_lib_prompt_dialog(mgr: &DictManagerState) -> Element {
     let m_wl = mgr.clone();
     let weight_row = io_weight_row(mgr, move || m_wl.lib_import_is_word_list());
     let m_eo = mgr.clone();
-    let encode_options_row = io_encode_options_row(mgr, move || m_eo.lib_import_is_word_list());
+    let encode_options_row = io_encode_options_row(mgr, move || {
+        m_eo.lib_import_is_word_list()
+            && m_eo
+                .current_schema_id()
+                .is_some_and(|id| m_eo.schema_is_pinyin(&id))
+    });
 
     let (m_cancel, m_ok, m_ready) = (mgr.clone(), mgr.clone(), mgr.clone());
     let footer = dialog_footer()

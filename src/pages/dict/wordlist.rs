@@ -116,9 +116,9 @@ pub type CodedRow = (String, String, bool);
 /// 空码行**必须由调用方先剔除**：TSV 解析器会把空 code 的行判为非法并计进它自己的
 /// skipped，那样统计口径就分裂成两处，界面上报的数字对不上。
 ///
-/// 每行第三项为「是否该词首码」：首码用 `weight`，备选读音行用 `max(1, weight / 2)`。
+/// 每行第三项为「是否该词首码」：首码用 `weight`，备选行用 `weight / 2`（权重 ≤ 1 时不再减，保证不高于首码）。
 pub fn to_tsv(rows: &[CodedRow], weight: i64) -> String {
-    let alt = (weight / 2).max(1);
+    let alt = if weight <= 1 { weight } else { weight / 2 };
     let mut s = String::new();
     for (code, text, primary) in rows {
         s.push_str(code);
@@ -284,6 +284,25 @@ mod tests {
         assert_eq!(to_tsv(&rows, 1200), "zeng\t曾\t1200\nceng\t曾\t600\n");
         // 权重 1 时备选行不低于 1
         assert!(to_tsv(&rows, 1).ends_with("ceng\t曾\t1\n"));
+    }
+
+    /// 备选行权重恒不高于首码行，含 0 与负数。
+    #[test]
+    fn tsv_alternate_weight_never_exceeds_primary() {
+        let rows = vec![
+            ("a".to_string(), "x".to_string(), true),
+            ("b".to_string(), "x".to_string(), false),
+        ];
+        for w in [-5i64, -1, 0, 1, 2, 3, 1200] {
+            let tsv = to_tsv(&rows, w);
+            let ws: Vec<i64> = tsv
+                .lines()
+                .map(|l| l.rsplit('\t').next().unwrap().parse().unwrap())
+                .collect();
+            assert!(ws[1] <= ws[0], "weight={w} 得 {ws:?}");
+        }
+        assert!(to_tsv(&rows, 0).ends_with("b\tx\t0\n"));
+        assert!(to_tsv(&rows, -4).ends_with("b\tx\t-4\n"));
     }
 
     #[test]
