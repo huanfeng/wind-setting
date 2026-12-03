@@ -552,6 +552,14 @@ pub fn check_update(
     Ok(result)
 }
 
+/// 「已是最新」旁是否要标注「当前为测试版」：正式通道下本地版本带预发布后缀、而接收测试版的开关
+/// 关着 —— 此时远端只有正式版可比，用户会疑惑「我在 beta 上怎么没更新」。
+pub fn show_beta_hint(channel: Channel, local_raw: &str, include_beta: bool) -> bool {
+    channel == Channel::Stable
+        && !include_beta
+        && version::parse(local_raw).is_some_and(|v| !v.pre.is_empty())
+}
+
 /// 版本判定（纯函数，不联网）。发布说明留空，由调用方按需填充。
 fn decide(info: &ReleaseInfo, local_raw: &str) -> Result<CheckResult, UpdateError> {
     // parse_latest_json 已校验过，此处再解析一次纯属防御，避免 unwrap。
@@ -705,6 +713,15 @@ mod tests {
     fn dev_prerelease_upgrade_is_detected() {
         let r = decide(&info("0.107.0-dev.4"), "v0.107.0-dev.3").unwrap();
         assert!(r.has_update);
+    }
+
+    #[test]
+    fn beta_hint_only_for_prerelease_local_on_stable_with_switch_off() {
+        assert!(show_beta_hint(Channel::Stable, "v0.136.0-beta.2", false));
+        assert!(!show_beta_hint(Channel::Stable, "v0.136.0-beta.2", true));
+        assert!(!show_beta_hint(Channel::Stable, "v0.136.0", false));
+        assert!(!show_beta_hint(Channel::Stable, "a1b2c3d", false));
+        assert!(!show_beta_hint(Channel::Dev, "v0.136.0-dev.3", false));
     }
 
     #[test]

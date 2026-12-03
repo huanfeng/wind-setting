@@ -957,6 +957,11 @@ pub struct AppState {
     /// 「打开设置时自动检查更新」勾选框的绑定信号，初值取自 `setting_config.update.auto_check`。
     /// windui 的 checkbox 只写信号无回调，故由对话框挂一个 `reactive_effect` 节点落盘。
     pub update_auto_check_sig: Signal<bool>,
+    /// 「接收测试版」勾选框的绑定信号。由关到开要先过确认（见 `update_beta_confirm_sig`），
+    /// 故信号被勾上后，持久化节点会先把它退回去，等用户确认才真正写入。
+    pub update_include_beta_sig: Signal<bool>,
+    /// 「开启接收测试版」确认条是否展示。
+    pub update_beta_confirm_sig: Signal<bool>,
     /// 发布说明（已清洗）。
     pub update_notes: Signal<String>,
     /// 后台线程 → UI 线程的消息发送端，由 `main()` 在 App 构建期注入。
@@ -1203,6 +1208,7 @@ impl AppState {
         let setting_load = setting_config::load();
         // 先取出，下面 setting_load.config 会被移动进结构体
         let setting_load_update_auto_check = setting_load.config.update.auto_check;
+        let setting_load_update_include_beta = setting_load.config.update.include_beta;
         let setting_load_wizard_dismissed = setting_load.config.ui.wizard_dismissed;
         // 定制版隐藏的设置项（`[settings] hide`）与用户自己的精简清单。页面与搜索索引必须用
         // 同一份清单：各折各的，就会搜到一项、点过去却什么都没有。
@@ -1373,6 +1379,8 @@ impl AppState {
             update_message: signal(String::new()),
             update_size_text: signal(String::new()),
             update_auto_check_sig: signal(setting_load_update_auto_check),
+            update_include_beta_sig: signal(setting_load_update_include_beta),
+            update_beta_confirm_sig: signal(false),
             update_notes: signal(String::new()),
             update_tx: RefCell::new(None),
             update_cancel: Arc::new(AtomicBool::new(false)),
@@ -1812,6 +1820,35 @@ impl AppState {
         }
     }
 
+    /// 「接收测试版」勾选框变更。关 → 直接落盘；由关到开 → 先退回勾选并弹确认条，不落盘。
+    pub fn on_update_include_beta_toggled(&mut self, want: bool) {
+        if want == self.setting_config.update.include_beta {
+            return;
+        }
+        if want {
+            self.update_include_beta_sig.set(false);
+            self.update_beta_confirm_sig.set(true);
+        } else {
+            self.set_update_include_beta(false);
+        }
+    }
+
+    /// 确认条上点「开启」。
+    pub fn confirm_update_include_beta(&mut self) {
+        self.update_beta_confirm_sig.set(false);
+        self.update_include_beta_sig.set(true);
+        self.set_update_include_beta(true);
+        // 开关刚变，立刻按新口径重查一次，用户不必再手点
+        self.begin_update_check();
+    }
+
+    fn set_update_include_beta(&mut self, enabled: bool) {
+        self.setting_config.update.include_beta = enabled;
+        if let Err(e) = crate::setting_config::save(&self.setting_config) {
+            self.notify_err(e);
+        }
+    }
+
     /// 「跳过此版本」：记下版本号，该版本不再自动提示（手动检查仍会显示）。
     pub fn skip_update_version(&mut self, version: String) {
         self.setting_config.update.skipped_version = version;
@@ -2219,8 +2256,20 @@ impl AppState {
                     self.update_notes.set(result.release_notes.clone());
                     self.update_phase.set(UpdatePhase::NoUpdate);
                 } else {
-                    self.update_message
-                        .set(format!("已是最新版本（{}）", result.remote_version));
+                    let beta_hint = crate::update::show_beta_hint(
+                        crate::update::Channel::current(),
+                        &result.local_version,
+                        self.setting_config.update.include_beta,
+                    );
+                    self.update_message.set(format!(
+                        "已是最新版本（{}）{}",
+                        result.remote_version,
+                        if beta_hint {
+                            "（当前为测试版）"
+                        } else {
+                            ""
+                        }
+                    ));
                     // 已是最新也展示最新版的更新记录——用户点开检查更新，多半也想知道
                     // 自己手上这个版本都带了什么。
                     self.update_notes.set(result.release_notes.clone());

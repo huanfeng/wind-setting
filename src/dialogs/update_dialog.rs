@@ -58,9 +58,11 @@ pub fn build_update_dialog(app_state: &Rc<RefCell<AppState>>) -> Element {
         .child(simple_body(message).visible_when(is(UpdatePhase::Installed)))
         .child(error_body(message).visible_when(is(UpdatePhase::Error)))
         .child(Element::divider())
+        .child(beta_section(app_state, phase))
         .child(footer(app_state, phase, visible))
         // 不可见叶子：checkbox 只写信号无回调，靠它把变更落盘
-        .child(auto_check_persister(app_state));
+        .child(auto_check_persister(app_state))
+        .child(include_beta_persister(app_state));
 
     Element::dialog(visible, frame)
 }
@@ -77,6 +79,64 @@ fn auto_check_persister(app_state: &Rc<RefCell<AppState>>) -> Element {
         move || sig.version(),
         move || st.borrow_mut().save_update_auto_check(sig.get()),
     )
+}
+
+/// 把「接收测试版」勾选框的变更交给 `AppState` 处理（关 → 落盘，开 → 先确认）。机制同上。
+fn include_beta_persister(app_state: &Rc<RefCell<AppState>>) -> Element {
+    let sig = app_state.borrow().update_include_beta_sig;
+    let st = app_state.clone();
+    crate::pages::dict::reactive::reactive_effect(
+        move || sig.version(),
+        move || st.borrow_mut().on_update_include_beta_toggled(sig.get()),
+    )
+}
+
+/// 「接收测试版」设置区：开关 + 一行说明，开启前的确认条。仅在有结论的两个阶段展示（同「自动检查」）。
+fn beta_section(app_state: &Rc<RefCell<AppState>>, phase: Signal<UpdatePhase>) -> Element {
+    let (beta, confirm) = {
+        let st = app_state.borrow();
+        (st.update_include_beta_sig, st.update_beta_confirm_sig)
+    };
+    let shown = move || matches!(phase.get(), UpdatePhase::HasUpdate | UpdatePhase::NoUpdate);
+    let ok_state = app_state.clone();
+    Element::col()
+        .width_match()
+        .spacing(4)
+        .padding_xy(16, 0)
+        .child(Element::checkbox("接收测试版", beta).font_size(12.0))
+        .child(
+            Element::label("测试版可能不稳定；关闭后不会降级，会在下一个正式版发布时升上来")
+                .font_size(11.0)
+                .fg_role(Role::TextMuted)
+                .width_match()
+                .max_lines(2),
+        )
+        .child(
+            Element::row()
+                .width_match()
+                .cross(Align::Center)
+                .spacing(8)
+                .child(
+                    Element::label("开启后会优先提示比正式版更新的测试版，确认开启？")
+                        .font_size(12.0)
+                        .fg_role(Role::Text)
+                        .max_lines(2),
+                )
+                .child(Element::leaf().weight(1.0))
+                .child(
+                    Element::button("开启")
+                        .small()
+                        .on_click(move |_| ok_state.borrow_mut().confirm_update_include_beta()),
+                )
+                .child(
+                    Element::button("取消")
+                        .small()
+                        .outline_soft()
+                        .on_click(move |_| confirm.set(false)),
+                )
+                .visible_when(move || confirm.get()),
+        )
+        .visible_when(shown)
 }
 
 /// 标题行。Dev 变体加徽章 —— 用户须一眼看出自己在升级哪条产品线。
