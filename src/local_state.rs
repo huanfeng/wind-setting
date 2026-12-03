@@ -1,7 +1,9 @@
 //! 本机状态文件 `wind_setting_state.toml`：只放「这台机器自己的」运行状态，不随设备组同步。
 //!
-//! 目前只有 `[update] last_check_at`（检查更新节流时间）。它每次检查都变，放进会同步的
+//! 目前有 `[update] last_check_at`（检查更新节流时间）：它每次检查都变，放进会同步的
 //! `wind_setting.toml` 会让各设备不停互相覆盖。
+//! 与 `[update] include_beta`（接收测试版）：这是各机自己的选择、且开启要在本机确认过，
+//! 放进会同步的 `wind_setting.toml` 会让别的设备绕过确认直接开启。
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,6 +22,15 @@ struct StateFile {
 struct UpdateState {
     #[serde(default)]
     last_check_at: i64,
+    #[serde(default)]
+    include_beta: bool,
+}
+
+fn load_in(dir: &Path) -> StateFile {
+    fs::read_to_string(state_path_in_dir(dir))
+        .ok()
+        .and_then(|t| toml::from_str(&t).ok())
+        .unwrap_or_default()
 }
 
 fn state_path_in_dir(dir: &Path) -> PathBuf {
@@ -33,13 +44,16 @@ fn read_in(dir: &Path) -> Option<i64> {
     (file.update.last_check_at > 0).then_some(file.update.last_check_at)
 }
 
-/// 原子写（临时文件 + 改名）。
+/// 读改写（保留另一个字段），原子落盘（临时文件 + 改名）。
 fn write_in(dir: &Path, now: i64) -> Result<(), String> {
+    let mut file = load_in(dir);
+    file.update.last_check_at = now;
+    save_in(dir, &file)
+}
+
+fn save_in(dir: &Path, file: &StateFile) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|e| format!("创建本机状态目录失败：{e}"))?;
-    let text = toml::to_string_pretty(&StateFile {
-        update: UpdateState { last_check_at: now },
-    })
-    .map_err(|e| format!("序列化本机状态失败：{e}"))?;
+    let text = toml::to_string_pretty(file).map_err(|e| format!("序列化本机状态失败：{e}"))?;
     let path = state_path_in_dir(dir);
     let tmp = path.with_extension("toml.tmp");
     fs::write(&tmp, text).map_err(|e| format!("写入本机状态临时文件失败：{e}"))?;
@@ -57,6 +71,19 @@ fn local_dir() -> Option<PathBuf> {
 /// 上次检查时间：优先本机状态文件，没有时退回 `wind_setting.toml` 里的旧值。
 pub fn last_check_at(legacy: i64) -> i64 {
     effective_in(local_dir().as_deref(), legacy)
+}
+
+/// 是否接收测试版；缺文件、损坏或无该键都是 false。
+pub fn include_beta() -> bool {
+    local_dir().is_some_and(|d| load_in(&d).update.include_beta)
+}
+
+/// 保存「接收测试版」。
+pub fn set_include_beta(enabled: bool) -> Result<(), String> {
+    let dir = local_dir().ok_or("无法定位本机状态目录")?;
+    let mut file = load_in(&dir);
+    file.update.include_beta = enabled;
+    save_in(&dir, &file)
 }
 
 /// 记录检查时间。失败只记日志（只影响节流精度）。
@@ -122,5 +149,28 @@ mod tests {
         fs::write(dir.join(FILE_NAME), "this is [not toml").unwrap();
         assert_eq!(read_in(&dir), None);
         assert_eq!(effective_in(Some(&dir), 100), 100);
+    }
+
+    #[test]
+    fn legacy_state_without_include_beta_is_false() {
+        let dir = tmp("nobeta");
+        fs::write(dir.join(FILE_NAME), "[update]\nlast_check_at = 5\n").unwrap();
+        assert!(!load_in(&dir).update.include_beta);
+        assert!(!load_in(&tmp("empty")).update.include_beta);
+    }
+
+    #[test]
+    fn include_beta_round_trips_and_keeps_last_check() {
+        let dir = tmp("beta_rt");
+        write_in(&dir, 77).unwrap();
+        let mut f = load_in(&dir);
+        f.update.include_beta = true;
+        save_in(&dir, &f).unwrap();
+        let back = load_in(&dir);
+        assert!(back.update.include_beta);
+        assert_eq!(back.update.last_check_at, 77);
+        // 之后写检查时间不丢开关
+        write_in(&dir, 88).unwrap();
+        assert!(load_in(&dir).update.include_beta);
     }
 }

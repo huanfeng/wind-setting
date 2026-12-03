@@ -960,6 +960,8 @@ pub struct AppState {
     /// 「接收测试版」勾选框的绑定信号。由关到开要先过确认（见 `update_beta_confirm_sig`），
     /// 故信号被勾上后，持久化节点会先把它退回去，等用户确认才真正写入。
     pub update_include_beta_sig: Signal<bool>,
+    /// 已落盘的「接收测试版」值（本机状态文件，不随设备组同步）。
+    pub update_include_beta: bool,
     /// 「开启接收测试版」确认条是否展示。
     pub update_beta_confirm_sig: Signal<bool>,
     /// 发布说明（已清洗）。
@@ -1208,7 +1210,7 @@ impl AppState {
         let setting_load = setting_config::load();
         // 先取出，下面 setting_load.config 会被移动进结构体
         let setting_load_update_auto_check = setting_load.config.update.auto_check;
-        let setting_load_update_include_beta = setting_load.config.update.include_beta;
+        let setting_load_update_include_beta = crate::local_state::include_beta();
         let setting_load_wizard_dismissed = setting_load.config.ui.wizard_dismissed;
         // 定制版隐藏的设置项（`[settings] hide`）与用户自己的精简清单。页面与搜索索引必须用
         // 同一份清单：各折各的，就会搜到一项、点过去却什么都没有。
@@ -1380,6 +1382,7 @@ impl AppState {
             update_size_text: signal(String::new()),
             update_auto_check_sig: signal(setting_load_update_auto_check),
             update_include_beta_sig: signal(setting_load_update_include_beta),
+            update_include_beta: setting_load_update_include_beta,
             update_beta_confirm_sig: signal(false),
             update_notes: signal(String::new()),
             update_tx: RefCell::new(None),
@@ -1591,7 +1594,7 @@ impl AppState {
         // 请求号自增：这一刻起，之前发出的检查结果一律作废（见 `update_check_seq`）。
         let seq = self.update_check_seq.get().wrapping_add(1);
         self.update_check_seq.set(seq);
-        let include_beta = self.setting_config.update.include_beta;
+        let include_beta = self.update_include_beta;
         // 网络请求绝不能在 UI 线程做；结果经 channel 回到 UI 线程写 Signal。
         std::thread::spawn(move || {
             // 有更新时必拉说明；「已是最新」时只有手动检查才拉（静默那条不弹界面）。
@@ -1822,7 +1825,7 @@ impl AppState {
 
     /// 「接收测试版」勾选框变更。关 → 直接落盘；由关到开 → 先退回勾选并弹确认条，不落盘。
     pub fn on_update_include_beta_toggled(&mut self, want: bool) {
-        if want == self.setting_config.update.include_beta {
+        if want == self.update_include_beta {
             return;
         }
         if want {
@@ -1843,8 +1846,11 @@ impl AppState {
     }
 
     fn set_update_include_beta(&mut self, enabled: bool) {
-        self.setting_config.update.include_beta = enabled;
-        if let Err(e) = crate::setting_config::save(&self.setting_config) {
+        self.update_include_beta = enabled;
+        if cfg!(test) {
+            return;
+        }
+        if let Err(e) = crate::local_state::set_include_beta(enabled) {
             self.notify_err(e);
         }
     }
@@ -2259,7 +2265,7 @@ impl AppState {
                     let beta_hint = crate::update::show_beta_hint(
                         crate::update::Channel::current(),
                         &result.local_version,
-                        self.setting_config.update.include_beta,
+                        self.update_include_beta,
                     );
                     self.update_message.set(format!(
                         "已是最新版本（{}）{}",
