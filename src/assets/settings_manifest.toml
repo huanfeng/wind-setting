@@ -3025,9 +3025,10 @@ group = "keys"
 section = "按键行为"
 type = "select"
 label = "空码时空格键功能"
-hint = "无候选词时按空格键的处理方式"
+hint = "无候选词时按空格键的处理方式；「上屏编码，并输出空格」适合在中文状态下直接打英文"
 options = [
   { value = "commit", label = "上屏编码" },
+  { value = "commit_space", label = "上屏编码，并输出空格" },
   { value = "clear", label = "清空编码" },
 ]
 

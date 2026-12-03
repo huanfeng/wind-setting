@@ -919,6 +919,7 @@
       "type": "enum",
       "values": [
         "commit",
+        "commit_space",
         "clear"
       ]
     },
