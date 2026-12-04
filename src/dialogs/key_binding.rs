@@ -123,9 +123,9 @@ const DIALOG_H: i32 = 420;
 /// 按键选择对话框的尺寸与两栏功能列表的尺寸。比通用的 460×400 宽：左栏分类、右栏功能
 /// 并排，右栏要放得下「上一页（翻不动时上屏并继续输入）」这类长标签。
 const PICKER_W: i32 = 680;
-const PICKER_H: i32 = 560;
+const PICKER_H: i32 = 440;
 const CAT_W: i32 = 150;
-const LIST_H: i32 = 250;
+const LIST_H: i32 = 190;
 const LIST_ROW_H: i32 = 28;
 
 /// 内容区内边距。**全家族只在 [`build_binding_dialog`] 里加这一次**。
@@ -1094,6 +1094,8 @@ pub struct KeyPicker {
     combo_idx: Signal<usize>,
     cat_idx: Signal<usize>,
     item_idx: Signal<usize>,
+    /// 右栏列表的滚动位置：换分类时归零，否则新分类会停在上一类滚到的位置。
+    item_scroll: Signal<i32>,
     single_labels: Signal<Vec<String>>,
     combo_labels: Signal<Vec<String>>,
     cat_labels: Signal<Vec<String>>,
@@ -1124,6 +1126,7 @@ impl KeyPicker {
             combo_idx: signal(0),
             cat_idx: signal(0),
             item_idx: signal(0),
+            item_scroll: signal(0),
             single_labels: signal(single.iter().map(|(_, l)| l.clone()).collect()),
             combo_labels: signal(combo.iter().map(|(_, l)| l.clone()).collect()),
             cat_labels: signal(Vec::new()),
@@ -1214,6 +1217,7 @@ impl KeyPicker {
         self.combo_idx.set(0);
         self.cat_idx.set(0);
         self.item_idx.set(0);
+        self.item_scroll.set(0);
         self.data.last_cat.set(0);
         self.command_text.set(String::new());
         self.refresh();
@@ -1272,6 +1276,7 @@ impl KeyPicker {
         if let Some((c, i)) = find_verb(&self.data.view.borrow(), value) {
             self.cat_idx.set(c);
             self.item_idx.set(i);
+            self.item_scroll.set(0);
             self.data.last_cat.set(c);
             return;
         }
@@ -1386,6 +1391,7 @@ impl KeyPicker {
         if self.cat_idx.get() != self.data.last_cat.get() {
             self.data.last_cat.set(self.cat_idx.get());
             set_if_changed(self.item_idx, 0);
+            self.item_scroll.set(0);
         }
         let key = self.current_key();
         let keep = self.current_verb();
@@ -1573,9 +1579,18 @@ impl KeyPicker {
         }
         mod_row = mod_row.child(Element::checkbox("Shift", ms).small().fg_role(Role::Text));
         if table == BindingTable::Lead {
+            // Win 不再提供新勾选：TSF 的热键匹配只认 Shift/Ctrl/Alt（`CHotkeyManager::
+            // GetCurrentModifiers` 不读 Win），`win+x` 在按键路径上永远对不上；Windows 自己
+            // 也占着绝大多数 Win 组合。只有手写配置里已经带 Win 的旧条目才露出复选框，
+            // 让用户看得见、取消得掉。
             mod_row = mod_row
                 .child(Element::checkbox("Alt", ma).small().fg_role(Role::Text))
-                .child(Element::checkbox("Win", mw).small().fg_role(Role::Text));
+                .child(
+                    Element::checkbox("Win", mw)
+                        .small()
+                        .fg_role(Role::Text)
+                        .visible_when(move || mw.get()),
+                );
         }
 
         // 按键区压成两行：[形态][键下拉][当前按键]，组合键时下面多一行修饰键。
@@ -1636,9 +1651,14 @@ impl KeyPicker {
                     .width_match()
                     .height(LIST_ROW_H)
             });
-        let panel = |list: Element| {
-            Element::scroll()
-                .height(LIST_H)
+        let item_scroll = self.item_scroll;
+        let panel = |list: Element, pos: Option<Signal<i32>>| {
+            let sc = Element::scroll();
+            let sc = match pos {
+                Some(p) => sc.scroll_position(p),
+                None => sc,
+            };
+            sc.height(LIST_H)
                 .bg_role(Role::SurfaceAlt)
                 .border_role(Role::Border, 1)
                 .corner(8.0)
@@ -1653,8 +1673,8 @@ impl KeyPicker {
                 Element::row()
                     .width_match()
                     .spacing(10)
-                    .child(panel(cat_list).width(CAT_W))
-                    .child(panel(item_list).weight(1.0)),
+                    .child(panel(cat_list, None).width(CAT_W))
+                    .child(panel(item_list, Some(item_scroll)).weight(1.0)),
             )
             .child(
                 Element::text_input(self.command_text, "如 proc.run(\"charmap.exe\")")

@@ -27,7 +27,7 @@ use super::schema_key_actions::KeyActionFields;
 use super::session_actions::SessionActionFields;
 
 const DIALOG_W: i32 = 640;
-const DIALOG_H: i32 = 440;
+const DIALOG_H: i32 = 330;
 
 /// 顶部说明。⛔ 单行字面量。
 const INTRO: &str = "此页的配置只是辅助生成自定义按键的配置，具体的细节请在「全局自定义按键」「全局自定义输入中按键」中设置。";
@@ -84,28 +84,18 @@ pub const FEATURES: &[Feature] = &[
         needs_grid_expand: false,
     },
     Feature {
-        title: "方向下键进入展开模式",
-        desc: "候选不止一页时按 ↓ 把候选窗展开成多行；仅横排有效。会替掉 ↓ 原有的高亮移动。",
-        slots: &[Slot {
-            table: Table::Session,
-            key: "down",
-            verb: "page_next",
-        }],
-        needs_grid_expand: true,
-    },
-    Feature {
-        title: "Ctrl 键切换候选说明",
-        desc: "单按一下 Ctrl（左右都行）在候选注释的默认与详细之间切换，只影响当前这次候选窗。",
+        title: "Ctrl 键显示 / 收起高亮项提示",
+        desc: "输入时单按一下 Ctrl（左右都行），显示或收起当前高亮候选的悬停提示。",
         slots: &[
             Slot {
                 table: Table::Session,
                 key: "lctrl",
-                verb: "comment_state:session",
+                verb: "toggle_tip",
             },
             Slot {
                 table: Table::Session,
                 key: "rctrl",
-                verb: "comment_state:session",
+                verb: "toggle_tip",
             },
         ],
         needs_grid_expand: false,
@@ -395,11 +385,11 @@ mod tests {
         apply_feature(f, true, &g, &s);
         assert_eq!(
             fake.get(Table::Session, "lctrl").as_deref(),
-            Some("comment_state:session")
+            Some("toggle_tip")
         );
         assert_eq!(
             fake.get(Table::Session, "rctrl").as_deref(),
-            Some("comment_state:session")
+            Some("toggle_tip")
         );
         assert_eq!(feature_state(f, &g), FeatureState::On);
         apply_feature(f, false, &g, &s);
@@ -436,7 +426,7 @@ mod tests {
     fn half_configured_feature_is_off() {
         let fake = Fake::default();
         let f = feature("Ctrl 键");
-        fake.set(Table::Session, "lctrl", Some("comment_state:session"));
+        fake.set(Table::Session, "lctrl", Some("toggle_tip"));
         let g = |t: Table, k: &str| fake.get(t, k);
         assert_eq!(feature_state(f, &g), FeatureState::Off);
     }
