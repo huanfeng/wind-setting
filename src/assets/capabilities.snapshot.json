@@ -1,5 +1,5 @@
 {
-  "appVersion": "0.134.0",
+  "appVersion": "0.136.0",
   "configKeys": [
     {
       "default": "wubi86",
@@ -2230,6 +2230,27 @@
       "default": true,
       "key": "ui.tooltip.enabled",
       "type": "bool"
+    },
+    {
+      "default": true,
+      "key": "ui.tooltip.hover",
+      "type": "bool"
+    },
+    {
+      "default": "none",
+      "key": "ui.tooltip.key",
+      "type": "enum",
+      "values": [
+        "none",
+        "ctrl",
+        "lctrl",
+        "rctrl",
+        "tab",
+        "f1",
+        "f2",
+        "f3",
+        "f4"
+      ]
     },
     {
       "default": 200,

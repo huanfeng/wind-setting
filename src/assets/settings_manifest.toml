@@ -4026,15 +4026,25 @@ label = "命令栏候选前缀"
 hint = "命令候选前的提示符号"
 
 # ── 候选项提示 ──
-# 总开关置于卡片首行，其余各行随它置灰。
+# 总开关置于卡片首行，其余各行随它置灰；悬停相关细项收在「扩展设置」对话框里。
 [[items]]
 key = "ui.tooltip.enabled"
 group = "ui"
 section = "候选项提示"
 opens_dialog = "tooltip"
 type = "toggle"
+label = "候选项提示"
+hint = "为候选显示编码、拼音等提示气泡（鼠标悬停或按键弹出）；用不到可关掉以省内存"
+
+[[items]]
+key = "ui.tooltip.hover"
+group = "ui"
+section = "候选项提示"
+dialog_group = "tooltip"
+type = "toggle"
 label = "悬停提示"
-hint = "鼠标停在候选上时弹出的编码、拼音等提示；用不到可关掉以省内存"
+hint = "鼠标停在候选上时弹出提示；关闭后鼠标只高亮候选，提示只能用下面的按键弹出"
+enabled_when = "ui.tooltip.enabled == true"
 
 [[items]]
 key = "ui.tooltip.delay"
@@ -4043,12 +4053,33 @@ section = "候选项提示"
 dialog_group = "tooltip"
 type = "number"
 label = "悬停延时"
-hint = "鼠标停留在候选上多久后弹出提示框（毫秒）；越大越不易误触"
-enabled_when = "ui.tooltip.enabled == true"
+hint = "鼠标停留在候选上多久后弹出提示框（毫秒）；越大越不易误触。展开候选时按住 Ctrl 可把提示固定住"
+enabled_when = "ui.tooltip.enabled == true && ui.tooltip.hover == true"
 min = 0
 max = 2000
 step = 50
 unit = "ms"
+
+[[items]]
+key = "ui.tooltip.key"
+group = "ui"
+section = "候选项提示"
+dialog_group = "tooltip"
+type = "select"
+label = "提示按键"
+hint = "输入时按它显示或收起高亮候选的提示，再按一次收起；Ctrl 只认单按一下。选 Tab 会让 Tab 不再向下移动高亮"
+enabled_when = "ui.tooltip.enabled == true"
+options = [
+  { value = "none", label = "无" },
+  { value = "ctrl", label = "任一 Ctrl" },
+  { value = "lctrl", label = "左 Ctrl" },
+  { value = "rctrl", label = "右 Ctrl" },
+  { value = "tab", label = "Tab" },
+  { value = "f1", label = "F1" },
+  { value = "f2", label = "F2" },
+  { value = "f3", label = "F3" },
+  { value = "f4", label = "F4" },
+]
 
 # 提示内容：有序段列表（StructList），每段 = 段名 + 内容模板，整表读写走专用对话框。
 # 取代了旧的 code_enabled / pinyin_enabled / pinyin_heteronyms / pinyin_max_readings /
