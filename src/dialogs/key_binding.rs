@@ -1593,8 +1593,8 @@ impl KeyPicker {
                 );
         }
 
-        // 按键区压成两行：[形态][键下拉][当前按键]，组合键时下面多一行修饰键。
-        // 竖向空间留给下面两栏功能列表。
+        // 按键区两行：[形态][键下拉][修饰键]，下一行是「当前按键」预览。修饰键放在键之后、
+        // 只在组合键时出现在行尾，下面的内容不会因形态切换而位移；预览单独一行，长键名不会溢出。
         let key_col = Element::col()
             .width_match()
             .spacing(8)
@@ -1615,6 +1615,13 @@ impl KeyPicker {
                             .width(220)
                             .visible_when(move || mode.get() == 1),
                     )
+                    .child(mod_row),
+            )
+            .child(
+                Element::row()
+                    .width_match()
+                    .cross(Align::Center)
+                    .spacing(8)
                     .child(
                         Element::label("当前按键")
                             .font_size(12.0)
@@ -1625,10 +1632,10 @@ impl KeyPicker {
                             .font_size(13.0)
                             .font_weight(600)
                             .fg_role(Role::Text)
+                            .weight(1.0)
                             .max_lines(1),
                     ),
-            )
-            .child(mod_row);
+            );
 
         // 功能区：左栏分类、右栏该类的功能，两栏都是纵向列表，点一下就选中，不必开下拉。
         // 选中「自定义」时表达式输入框出现在两栏下方（宽度占满，写得下长命令）。

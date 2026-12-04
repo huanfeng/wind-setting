@@ -264,7 +264,6 @@ pub fn build_dialog(visible: Signal<bool>, env: CommonKeysEnv) -> Element {
                 .cross(Align::Start)
                 .spacing(14)
                 .padding_xy(4, 10)
-                .child(switch)
                 .child(
                     Element::col()
                         .weight(1.0)
@@ -291,7 +290,8 @@ pub fn build_dialog(visible: Signal<bool>, env: CommonKeysEnv) -> Element {
                                 .max_lines(3)
                                 .visible_when(move || !note.get().is_empty()),
                         ),
-                ),
+                )
+                .child(Element::col().cross(Align::Center).child(switch)),
         );
     }
 
