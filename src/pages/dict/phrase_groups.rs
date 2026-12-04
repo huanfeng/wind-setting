@@ -58,7 +58,8 @@ impl PGroupInfo {
             v.sort();
             v
         };
-        self.enabled != self.default_enabled
+        // 用户层组的开关是装的时候定的，恢复默认不动它
+        (!self.user && self.enabled != self.default_enabled)
             || sorted(&self.off_schemas) != sorted(&self.default_off_schemas)
     }
 }
@@ -438,6 +439,7 @@ impl DictManagerState {
         let changed = list != self.pgroups.list.get() || next != cur;
         self.pgroups.list.set(list);
         if next != cur {
+            self.clear_selection();
             self.pgroups.current.set(next);
             self.refresh_pane_titles();
         }
@@ -462,6 +464,8 @@ impl DictManagerState {
         {
             self.sub_tab.set(i);
         }
+        // 多选不跨组：别组勾着的行在过滤后看不见，批量会作用到它们
+        self.clear_selection();
         self.pgroups.current.set(Some(id.to_string()));
         self.bump_pgroup_card();
         self.refresh_pane_titles();
@@ -473,6 +477,7 @@ impl DictManagerState {
         if self.pgroups.current.get().is_none() {
             return false;
         }
+        self.clear_selection();
         self.pgroups.current.set(None);
         self.bump_pgroup_card();
         true

@@ -86,6 +86,11 @@ fn deviates_compares_switch_and_scope_ignoring_order() {
     assert!(!g(true, &["a", "b"], &["b", "a"]).deviates());
     assert!(g(false, &[], &[]).deviates());
     assert!(g(true, &["a"], &[]).deviates());
+    let user = |enabled| PGroupInfo {
+        user: true,
+        ..g(enabled, &[], &[])
+    };
+    assert!(!user(false).deviates(), "用户层组的开关不算偏离");
 }
 
 #[test]
@@ -482,8 +487,12 @@ fn selecting_a_group_stays_on_system_phrases_and_filters_the_table() {
         assert!(st.is_nav_selected(&NavNode::PhraseGroup("datetime".into())));
         assert!(!st.is_nav_selected(&NavNode::PhraseRoot(0)));
 
+        let rq = st.visible_rows()[0].clone();
+        st.toggle_selected(&rq);
+        assert_eq!(st.selected_count.get(), 1);
         st.select_nav(&NavNode::PhraseGroup("symbols".into()));
         assert_eq!(codes(&st), ["dd"]);
+        assert_eq!(st.selected_count.get(), 0, "切组清多选");
 
         st.select_nav(&NavNode::PhraseRoot(0));
         assert!(!st.pgroup_open());
