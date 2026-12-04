@@ -4061,25 +4061,25 @@ step = 50
 unit = "ms"
 
 [[items]]
-key = "ui.tooltip.key"
+key = "ui.tooltip.pin_hint"
 group = "ui"
 section = "候选项提示"
 dialog_group = "tooltip"
-type = "select"
-label = "提示按键"
-hint = "输入时按它显示或收起高亮候选的提示，再按一次收起；Ctrl 只认单按一下。选 Tab 会让 Tab 不再向下移动高亮"
+type = "toggle"
+label = "固定提示行"
+hint = "展开候选时，提示末尾显示“按住 Ctrl 键固定此窗口”；用熟了可以关掉"
 enabled_when = "ui.tooltip.enabled == true"
-options = [
-  { value = "none", label = "无" },
-  { value = "ctrl", label = "任一 Ctrl" },
-  { value = "lctrl", label = "左 Ctrl" },
-  { value = "rctrl", label = "右 Ctrl" },
-  { value = "tab", label = "Tab" },
-  { value = "f1", label = "F1" },
-  { value = "f2", label = "F2" },
-  { value = "f3", label = "F3" },
-  { value = "f4", label = "F4" },
-]
+
+# 不绑配置键：读写「自定义输入中按键」（keys.session_actions）里值为 toggle_tip 的条目。
+[[items]]
+key = "local.tooltip_key"
+group = "ui"
+section = "候选项提示"
+dialog_group = "tooltip"
+type = "select_session_tip_key"
+label = "提示按键"
+hint = "输入时按它显示或收起高亮候选的提示，再按一次收起；Ctrl 只认单按一下。选 Tab 会让 Tab 不再向下移动高亮。更多按键请到「自定义输入中按键」中配置"
+enabled_when = "ui.tooltip.enabled == true"
 
 # 提示内容：有序段列表（StructList），每段 = 段名 + 内容模板，整表读写走专用对话框。
 # 取代了旧的 code_enabled / pinyin_enabled / pinyin_heteronyms / pinyin_max_readings /

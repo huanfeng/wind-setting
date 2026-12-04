@@ -2237,20 +2237,9 @@
       "type": "bool"
     },
     {
-      "default": "none",
-      "key": "ui.tooltip.key",
-      "type": "enum",
-      "values": [
-        "none",
-        "ctrl",
-        "lctrl",
-        "rctrl",
-        "tab",
-        "f1",
-        "f2",
-        "f3",
-        "f4"
-      ]
+      "default": true,
+      "key": "ui.tooltip.pin_hint",
+      "type": "bool"
     },
     {
       "default": 200,

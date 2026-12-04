@@ -694,8 +694,8 @@
    "delay": 200,
    "enabled": true,
    "hover": true,
-   "key": "none",
    "max_chars": 200,
+   "pin_hint": true,
    "sections": [
     {
      "each": "",

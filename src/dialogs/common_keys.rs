@@ -102,6 +102,127 @@ pub const FEATURES: &[Feature] = &[
     },
 ];
 
+/// 「提示按键」下拉的一档：选中时要写进「自定义输入中按键」的按键槽位（动词恒为 `toggle_tip`）。
+pub struct TipKeyOption {
+    pub label: &'static str,
+    pub slots: &'static [&'static str],
+}
+
+/// 提示按键的动词。
+pub const TIP_VERB: &str = "toggle_tip";
+
+/// 提示按键下拉的选项，首项「无」。⚠️ 顺序即匹配优先级：「任一 Ctrl」在「左 Ctrl」之前，
+/// 两键都绑了时才显示为「任一 Ctrl」。
+pub const TIP_KEY_OPTIONS: &[TipKeyOption] = &[
+    TipKeyOption {
+        label: "无",
+        slots: &[],
+    },
+    TipKeyOption {
+        label: "任一 Ctrl",
+        slots: &["lctrl", "rctrl"],
+    },
+    TipKeyOption {
+        label: "左 Ctrl",
+        slots: &["lctrl"],
+    },
+    TipKeyOption {
+        label: "右 Ctrl",
+        slots: &["rctrl"],
+    },
+    TipKeyOption {
+        label: "Tab",
+        slots: &["tab"],
+    },
+    TipKeyOption {
+        label: "F1",
+        slots: &["f1"],
+    },
+    TipKeyOption {
+        label: "F2",
+        slots: &["f2"],
+    },
+    TipKeyOption {
+        label: "F3",
+        slots: &["f3"],
+    },
+    TipKeyOption {
+        label: "F4",
+        slots: &["f4"],
+    },
+];
+
+/// 按表里当前绑定算出下拉选中哪档：某档全部槽位都是 `toggle_tip` 才算，都不满足为「无」（0）。
+pub fn tip_key_index(get: &dyn Fn(&str) -> Option<String>) -> usize {
+    TIP_KEY_OPTIONS
+        .iter()
+        .position(|o| {
+            !o.slots.is_empty() && o.slots.iter().all(|k| get(k).as_deref() == Some(TIP_VERB))
+        })
+        .unwrap_or(0)
+}
+
+/// 选中某档：先删掉所有候选键里值恰为 `toggle_tip` 的条目（绑成别的功能的不动），再写新档槽位。
+pub fn apply_tip_key(
+    idx: usize,
+    get: &dyn Fn(&str) -> Option<String>,
+    set: &dyn Fn(&str, Option<&str>),
+) {
+    for k in TIP_KEY_OPTIONS.iter().flat_map(|o| o.slots) {
+        if get(k).as_deref() == Some(TIP_VERB) {
+            set(k, None);
+        }
+    }
+    if let Some(o) = TIP_KEY_OPTIONS.get(idx) {
+        for k in o.slots {
+            set(k, Some(TIP_VERB));
+        }
+    }
+}
+
+/// 「提示按键」下拉：不绑配置键，直接读写「自定义输入中按键」表的工作态，保存走那张表的 writer。
+/// 表变化（含在别的对话框里改）时按表重算；用户选了新值时写回表。
+pub fn build_tip_key_select(table: SessionActionFields) -> Element {
+    use std::cell::Cell;
+
+    let labels: Vec<&str> = TIP_KEY_OPTIONS.iter().map(|o| o.label).collect();
+    let read = {
+        let t = table.clone();
+        move || tip_key_index(&|k| t.binding(k))
+    };
+    let init = read();
+    let sig = signal(init);
+    // 下拉信号与表已对齐的那一档：信号偏离它 = 用户刚选了新值；否则偏离的是表，信号要跟表走。
+    let synced = Rc::new(Cell::new(init));
+
+    let t = table.clone();
+    let effect = crate::pages::dict::reactive::reactive_effect(
+        move || {
+            t.rows_version()
+                .wrapping_mul(1_000_003)
+                .wrapping_add(sig.version())
+        },
+        move || {
+            if sig.get() != synced.get() {
+                apply_tip_key(sig.get(), &|k| table.binding(k), &|k, v| {
+                    table.set_binding(k, v)
+                });
+                synced.set(sig.get());
+            } else {
+                let want = read();
+                if sig.get() != want {
+                    sig.set(want);
+                }
+                synced.set(want);
+            }
+        },
+    );
+    Element::row()
+        .cross(Align::Center)
+        .child(Element::dropdown(labels, sig).min_width(crate::manifest::CTRL_W))
+        .child(effect)
+}
+
 /// 一个功能此刻的状态。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FeatureState {
@@ -432,5 +553,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// 提示按键：选任一 Ctrl 写两条；换档先清掉旧的 toggle_tip，别的功能的绑定不动。
+    #[test]
+    fn tip_key_select_writes_and_clears_only_toggle_tip() {
+        let fake = Fake::default();
+        let g = |k: &str| fake.get(Table::Session, k);
+        let s = |k: &str, v: Option<&str>| fake.set(Table::Session, k, v);
+        let idx = |label: &str| {
+            TIP_KEY_OPTIONS
+                .iter()
+                .position(|o| o.label == label)
+                .unwrap()
+        };
+        assert_eq!(tip_key_index(&g), 0);
+        fake.set(Table::Session, "tab", Some("page_next"));
+        apply_tip_key(idx("任一 Ctrl"), &g, &s);
+        assert_eq!(tip_key_index(&g), idx("任一 Ctrl"));
+        apply_tip_key(idx("右 Ctrl"), &g, &s);
+        assert_eq!(fake.get(Table::Session, "lctrl"), None);
+        assert_eq!(tip_key_index(&g), idx("右 Ctrl"));
+        // 目标键被别的功能占着：覆盖；选「无」只删 toggle_tip。
+        apply_tip_key(idx("Tab"), &g, &s);
+        assert_eq!(fake.get(Table::Session, "rctrl"), None);
+        assert_eq!(tip_key_index(&g), idx("Tab"));
+        apply_tip_key(0, &g, &s);
+        assert_eq!(tip_key_index(&g), 0);
+        assert!(fake.get(Table::Session, "tab").is_none());
+        // 半配（仅 lctrl）= 左 Ctrl；别的功能绑在 f1 上不算。
+        fake.set(Table::Session, "lctrl", Some(TIP_VERB));
+        fake.set(Table::Session, "f1", Some("cancel"));
+        assert_eq!(tip_key_index(&g), idx("左 Ctrl"));
+        apply_tip_key(0, &g, &s);
+        assert_eq!(fake.get(Table::Session, "f1").as_deref(), Some("cancel"));
     }
 }
