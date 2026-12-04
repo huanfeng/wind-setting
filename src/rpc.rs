@@ -160,6 +160,11 @@ fn is_bulk_method(method: &str) -> bool {
             | "universal.import"
             | "universal.update"
             | "universal.saveEntries"
+            | "universal.entries"
+            // 短语集：整份解析预览 / 整写
+            | "phraseSets.import"
+            | "phraseSets.update"
+            | "phraseSets.preview"
             | "backup.create"
             | "backup.inspect"
             | "backup.restore"
@@ -412,6 +417,19 @@ pub fn listen_events(mut on_event: impl FnMut(CoreEvent)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn universal_and_phrase_set_bulk_methods_use_long_timeout() {
+        for m in [
+            "universal.entries",
+            "phraseSets.import",
+            "phraseSets.update",
+            "phraseSets.preview",
+        ] {
+            assert_eq!(timeout_for(m), BULK_TIMEOUT, "{m}");
+        }
+        assert_eq!(timeout_for("phraseSets.list"), CALL_TIMEOUT);
+    }
 
     #[test]
     fn sync_command_outlasts_core_link_wait_and_command_timeout() {

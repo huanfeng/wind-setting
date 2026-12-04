@@ -237,10 +237,15 @@ pub(crate) fn update_params(id: &str, pkg: &MarketPkg, content: &str) -> Value {
     json!({ "id": id, "content": content, "origin": origin_json(pkg) })
 }
 
-/// 已装的短语集里与这个市场条目对应的那个。
+/// 已装的短语集里由这个市场条目装来的那个（只认市场来源）。
 pub(crate) fn installed_of<'a>(list: &'a [PSetInfo], market_id: &str) -> Option<&'a PSetInfo> {
     list.iter()
-        .find(|d| d.id == market_id || d.market().is_some_and(|o| o.market_id == market_id))
+        .find(|d| d.market().is_some_and(|o| o.market_id == market_id))
+}
+
+/// id 撞上的非市场来源短语集（本地导入的），装进来会覆盖它。
+pub(crate) fn local_conflict<'a>(list: &'a [PSetInfo], id: &str) -> Option<&'a PSetInfo> {
+    list.iter().find(|d| d.id == id && d.market().is_none())
 }
 
 /// 这次确认是哪一种。
@@ -550,6 +555,13 @@ impl DictManagerState {
         };
         self.navigate_to(DOMAIN_PHRASE, None);
         self.reload();
+        if let Some(l) = local_conflict(&self.psets.list.get(), &pkg.id) {
+            self.notify_err(&format!(
+                "已有同名的本地短语集「{}」，请先改名或删除",
+                l.label
+            ));
+            return;
+        }
         let (mode, source) = match installed_of(&self.psets.list.get(), &pkg.id) {
             Some(old) => (
                 PSetMode::Update(old.id.clone(), pkg.clone()),
@@ -578,13 +590,14 @@ impl DictManagerState {
     }
 
     pub(crate) fn open_pset_file(&self, path: &Path) {
-        let content = match crate::text_file::read_utf8(path) {
-            Ok(c) => c,
-            Err(e) => {
-                self.notify_err(&e);
-                return;
-            }
-        };
+        let content =
+            match crate::text_file::read_utf8_limited(path, crate::text_file::IMPORT_MAX_BYTES) {
+                Ok(c) => c,
+                Err(e) => {
+                    self.notify_err(&e);
+                    return;
+                }
+            };
         let p = match self.preview_pset(&content) {
             Ok(p) => p,
             Err(e) => {

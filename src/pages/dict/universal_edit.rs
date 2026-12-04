@@ -32,6 +32,11 @@ pub enum AckNext {
 /// 市场装的库首次编辑前的提醒。
 pub(crate) const MARKET_EDIT_WARN: &str = "这是下载的词库，在线更新时会覆盖你的修改。";
 
+/// 有坏行的库首次编辑前的提醒（整写会丢掉它们）。
+pub(crate) fn bad_lines_warn(n: u64) -> String {
+    format!("这个词库有 {n} 行格式不对，保存后这些行会被丢弃。")
+}
+
 /// 权重上限（与 §7 的相对档位一致）。
 const WEIGHT_MAX: i64 = 9999;
 
@@ -149,19 +154,29 @@ impl Default for EntryDialog {
 }
 
 impl DictManagerState {
-    /// 选中的库要不要先提醒（市场装的、本会话还没确认过）。
-    fn universal_needs_ack(&self) -> Option<String> {
+    /// 选中的库要不要先提醒（市场装的、或有坏行，且本会话还没确认过）：返回 (库 id, 提醒文案)。
+    fn universal_needs_ack(&self) -> Option<(String, String)> {
         let d = self.selected_universal()?;
-        (d.market().is_some() && !self.uni.edit.acked.borrow().contains(&d.id)).then_some(d.id)
+        if self.uni.edit.acked.borrow().contains(&d.id) {
+            return None;
+        }
+        let mut warn = String::new();
+        if d.market().is_some() {
+            warn.push_str(MARKET_EDIT_WARN);
+        }
+        if d.bad_lines > 0 {
+            warn.push_str(&bad_lines_warn(d.bad_lines));
+        }
+        (!warn.is_empty()).then_some((d.id, warn))
     }
 
     /// 需要提醒就弹确认框（`extra` 接在提醒之后）并返回 `true`。
     fn ask_ack(&self, next: AckNext, extra: &str) -> bool {
-        let Some(id) = self.universal_needs_ack() else {
+        let Some((id, warn)) = self.universal_needs_ack() else {
             return false;
         };
         *self.pending.borrow_mut() = Some(PendingAction::UniversalEditAck(id, next));
-        self.confirm_msg.set(format!("{MARKET_EDIT_WARN}{extra}"));
+        self.confirm_msg.set(format!("{warn}{extra}"));
         self.confirm_visible.set(true);
         true
     }
@@ -521,6 +536,31 @@ mod tests {
             st.cancel_universal_edit();
             let row = st.universal_row(0).unwrap();
             st.open_universal_edit(&row);
+            assert!(st.uni.edit.visible.get(), "同一会话不再提醒");
+        });
+    }
+
+    /// 有坏行的本地库：首次编辑先提醒会丢行，同会话只提醒一次。
+    #[test]
+    fn dict_with_bad_lines_warns_once_per_session() {
+        with_mock(|| {
+            let st = state();
+            let mut l = st.uni.list.get();
+            l.iter_mut()
+                .find(|d| d.id == "computer-terms")
+                .unwrap()
+                .bad_lines = 3;
+            st.uni.list.set(l);
+            st.open_universal_add();
+            assert!(!st.uni.edit.visible.get());
+            assert_eq!(
+                st.confirm_msg.get(),
+                "这个词库有 3 行格式不对，保存后这些行会被丢弃。仍要添加吗？"
+            );
+            st.confirm_pending();
+            assert!(st.uni.edit.visible.get(), "确认后打开对话框");
+            st.cancel_universal_edit();
+            st.open_universal_add();
             assert!(st.uni.edit.visible.get(), "同一会话不再提醒");
         });
     }

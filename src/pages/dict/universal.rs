@@ -404,7 +404,7 @@ impl DictManagerState {
 
     /// 进入该域与写操作之后（[`Self::reload`] 调用）：重取列表与当前页词条，按需开始轮询。
     pub(crate) fn reload_universal(&self) {
-        self.refresh_universal_list();
+        let _ = self.refresh_universal_list();
         self.load_universal_entries();
         self.uni.poll_left.set(if self.universal_needs_poll() {
             POLL_MAX
@@ -414,7 +414,8 @@ impl DictManagerState {
     }
 
     /// 重取列表；选中项没了就选第一个。列表或选中有变化时重建中栏与信息卡。
-    fn refresh_universal_list(&self) {
+    /// 取列表失败时保留旧列表与选中不动（只记错误）。返回选中项是否变了。
+    fn refresh_universal_list(&self) -> bool {
         let list = match rpc::call_core("universal.list", &json!({})) {
             Ok(v) => {
                 self.uni.error.set(String::new());
@@ -423,7 +424,7 @@ impl DictManagerState {
             Err(e) => {
                 tracing::debug!("取通用词库列表失败：{e}");
                 self.uni.error.set(format!("取通用词库列表失败：{e}"));
-                Vec::new()
+                return false;
             }
         };
         let cur = self.uni.current.get();
@@ -431,9 +432,10 @@ impl DictManagerState {
             Some(id) if list.iter().any(|d| &d.id == id) => cur.clone(),
             _ => list.first().map(|d| d.id.clone()),
         };
-        let changed = list != self.uni.list.get() || next != cur;
+        let moved = next != cur;
+        let changed = list != self.uni.list.get() || moved;
         self.uni.list.set(list);
-        if next != cur {
+        if moved {
             self.uni.current.set(next);
             self.uni.offset.set(0);
         }
@@ -441,6 +443,7 @@ impl DictManagerState {
             self.bump_nav_epoch();
             self.bump_uni_card();
         }
+        moved
     }
 
     fn universal_needs_poll(&self) -> bool {
@@ -459,7 +462,10 @@ impl DictManagerState {
             return;
         }
         self.uni.poll_left.set(left - 1);
-        self.refresh_universal_list();
+        // 选中项被换掉（原库没了）时词条要跟着重取。
+        if self.refresh_universal_list() {
+            self.load_universal_entries();
+        }
     }
 
     /// 取当前页词条（切换选中、翻页、搜索时只调这个）。

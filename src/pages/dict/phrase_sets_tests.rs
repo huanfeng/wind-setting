@@ -189,6 +189,18 @@ fn preview_failure_or_zero_entries_installs_nothing() {
     });
 }
 
+/// id 撞上本地导入的短语集：拒绝安装。
+#[test]
+fn id_colliding_with_a_local_set_is_refused() {
+    with_mock(|| {
+        let st = state();
+        st.open_pset_install(pkg("my-phrases", "2"), BODY.into());
+        assert!(!st.psets.dialog.visible.get());
+        let (_, msg) = st.feedback.get().unwrap();
+        assert_eq!(msg, "已有同名的本地短语集「我的短语」，请先改名或删除");
+    });
+}
+
 /// 同 id 已装：对话框变成更新，改过的提示会覆盖，确定走 phraseSets.update。
 #[test]
 fn same_id_becomes_an_update_and_warns_when_modified() {

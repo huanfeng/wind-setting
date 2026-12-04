@@ -370,6 +370,44 @@ fn polls_while_a_data_schema_has_no_status() {
     });
 }
 
+/// 轮询时 list 失败：旧列表与选中原样保留。
+#[test]
+fn failed_poll_keeps_list_and_selection() {
+    with_mock(|| {
+        let st = state();
+        let (list, cur) = (st.uni.list.get(), st.uni.current.get());
+        assert!(!list.is_empty() && cur.is_some());
+        crate::rpc::force_mock_error("universal.list", Some("boom"));
+        st.universal_poll_tick();
+        crate::rpc::force_mock_error("universal.list", None);
+        assert_eq!(st.uni.list.get(), list);
+        assert_eq!(st.uni.current.get(), cur);
+        assert!(st.uni.error.get().contains("boom"));
+    });
+}
+
+/// 轮询时选中的库没了：换到第一个，并重取词条。
+#[test]
+fn poll_reloads_entries_when_selection_moves() {
+    with_mock(|| {
+        let st = state();
+        crate::rpc::force_mock_reply(
+            "universal.list",
+            Some(json!([{ "id": "other", "label": "别的", "enabled": true }])),
+        );
+        crate::rpc::take_mock_calls();
+        st.universal_poll_tick();
+        crate::rpc::force_mock_reply("universal.list", None);
+        assert_eq!(st.uni.current.get().as_deref(), Some("other"));
+        assert_eq!(
+            calls_of("universal.entries")
+                .first()
+                .map(|p| p["id"].clone()),
+            Some(json!("other"))
+        );
+    });
+}
+
 #[test]
 fn polling_stops_once_every_status_arrives() {
     with_mock(|| {

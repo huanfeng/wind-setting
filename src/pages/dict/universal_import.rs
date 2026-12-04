@@ -188,13 +188,14 @@ impl DictManagerState {
 
     /// 读文件、填确认对话框。
     pub(crate) fn open_universal_import(&self, path: &Path) {
-        let content = match crate::text_file::read_utf8(path) {
-            Ok(c) => c,
-            Err(e) => {
-                self.notify_err(&e);
-                return;
-            }
-        };
+        let content =
+            match crate::text_file::read_utf8_limited(path, crate::text_file::IMPORT_MAX_BYTES) {
+                Ok(c) => c,
+                Err(e) => {
+                    self.notify_err(&e);
+                    return;
+                }
+            };
         let file_name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())

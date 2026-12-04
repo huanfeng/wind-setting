@@ -6,6 +6,17 @@ use std::path::Path;
 /// 界面上的固定提示，各导入导出入口共用一份措辞。
 pub(crate) const UTF8_ONLY: &str = "文件须为 UTF-8 编码";
 
+/// 词库类导入在 UI 线程读文件，超过这个大小的直接拒绝（RPC 帧也有上限）。
+pub(crate) const IMPORT_MAX_BYTES: u64 = 14 * 1024 * 1024;
+
+/// 先看 metadata 再读：超过 `max` 字节拒绝。
+pub(crate) fn read_utf8_limited(path: &Path, max: u64) -> Result<String, String> {
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > max) {
+        return Err("文件太大（超过 14 MB），请拆分后导入".into());
+    }
+    read_utf8(path)
+}
+
 /// 读整个文本文件；失败时返回给用户看的完整一句话。内容原样返回（BOM 留给各格式自己处理）。
 pub(crate) fn read_utf8(path: &Path) -> Result<String, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("读文件失败: {e}"))?;
@@ -51,6 +62,16 @@ mod tests {
         );
         let u16 = read_utf8(&write("u16.txt", b"\xff\xfe-N\x87e")).unwrap_err();
         assert!(u16.contains("UTF-16"), "{u16}");
+    }
+
+    #[test]
+    fn oversized_file_is_refused_before_reading() {
+        let p = write("big.txt", b"0123456789");
+        assert_eq!(read_utf8_limited(&p, 10).unwrap(), "0123456789");
+        assert_eq!(
+            read_utf8_limited(&p, 9).unwrap_err(),
+            "文件太大（超过 14 MB），请拆分后导入"
+        );
     }
 
     #[test]

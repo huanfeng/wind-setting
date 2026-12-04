@@ -48,12 +48,14 @@ fn install_and_update_payloads_carry_the_origin() {
 }
 
 #[test]
-fn installed_matches_id_or_market_id() {
+fn installed_matches_market_origin_only() {
     let list = super::super::universal::parse_list(&json!([
         { "id": "a" },
         { "id": "b", "origin": { "kind": "market", "marketId": "m-b" } },
     ]));
-    assert_eq!(installed_of(&list, "a").map(|d| d.id.as_str()), Some("a"));
+    assert!(installed_of(&list, "a").is_none(), "本地库不算市场已装");
+    assert_eq!(local_conflict(&list, "a").map(|d| d.id.as_str()), Some("a"));
+    assert!(local_conflict(&list, "b").is_none());
     assert_eq!(installed_of(&list, "m-b").map(|d| d.id.as_str()), Some("b"));
     assert!(installed_of(&list, "c").is_none());
 }
@@ -150,6 +152,19 @@ fn bad_package_is_refused_before_the_dialog() {
         st.open_market_install(pkg(" ", "1"), DICT.into());
         let (_, msg) = st.feedback.get().unwrap();
         assert_eq!(msg, "链接缺少词库 id，没有安装");
+    });
+}
+
+/// id 撞上本地导入的库：拒绝安装，不进更新流程。
+#[test]
+fn id_colliding_with_a_local_dict_is_refused() {
+    with_mock(|| {
+        let st = state();
+        st.open_market_install(pkg("computer-terms", "2"), DICT.into());
+        assert!(!st.uni.import.visible.get());
+        assert!(st.uni.import.pending.borrow().is_none());
+        let (_, msg) = st.feedback.get().unwrap();
+        assert_eq!(msg, "已有同名的本地词库「计算机术语」，请先改名或删除");
     });
 }
 
