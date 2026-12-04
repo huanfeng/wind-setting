@@ -510,6 +510,8 @@ pub(super) enum PendingAction {
     DeleteUserLib(String),
     /// 删除一个通用词库（id）。
     DeleteUniversal(String),
+    /// 首次编辑市场装的通用词库前的提醒（库 id，确认后要做的事）。
+    UniversalEditAck(String, super::universal_edit::AckNext),
     /// 删除一个方案的全部用户数据（方案 id）。
     PurgeSchema(String),
     /// 恢复默认（短语）。
@@ -2932,6 +2934,7 @@ impl DictManagerState {
             Some(PendingAction::Batch(act)) => self.run_batch(act),
             Some(PendingAction::DeleteUserLib(name)) => self.do_delete_user_lib(&name),
             Some(PendingAction::DeleteUniversal(id)) => self.do_delete_universal(&id),
+            Some(PendingAction::UniversalEditAck(id, next)) => self.ack_universal_edit(&id, next),
             Some(PendingAction::PurgeSchema(id)) => self.do_purge_schema(&id),
             Some(PendingAction::ResetDefault) => self.do_reset_default(),
             Some(PendingAction::CommonBulk { ch, common }) => {

@@ -307,7 +307,7 @@ impl UEntry {
     }
 
     /// 表格一行：文字、拼音、权重（缺省为空）。
-    fn cells(&self) -> Vec<String> {
+    pub(super) fn cells(&self) -> Vec<String> {
         vec![
             self.text.clone(),
             self.pinyin.clone().unwrap_or_default(),
@@ -350,6 +350,8 @@ pub struct UniversalState {
     pub error: Signal<String>,
     /// 剩余的轮询次数；0 = 不轮询。
     pub(super) poll_left: Rc<Cell<u32>>,
+    /// 词条编辑对话框（见 `universal_edit`）。
+    pub edit: super::universal_edit::EntryDialog,
 }
 
 impl UniversalState {
@@ -366,6 +368,7 @@ impl UniversalState {
             page_text: signal(String::new()),
             error: signal(String::new()),
             poll_left: Rc::new(Cell::new(0)),
+            edit: super::universal_edit::EntryDialog::new(),
         }
     }
 }

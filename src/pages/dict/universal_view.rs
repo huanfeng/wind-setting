@@ -3,6 +3,7 @@
 //! 中栏行比分库行高一档：显示名下面还有一行来源与条数。右栏不走通用表格框架——词条只有
 //! 文字、拼音、权重三列，编辑是取全量改完整写，与按条 RPC 的那套类别不同。
 
+use windui::core::EventCtx;
 use windui::prelude::*;
 
 use super::reactive::reactive_effect;
@@ -365,10 +366,16 @@ fn build_info_card(mgr: &DictManagerState) -> Element {
 /// 工具栏：搜索框靠右。
 fn build_toolbar(mgr: &DictManagerState) -> Element {
     let small_h = windui::theme::current().metrics.control_h_sm;
+    let m_add = mgr.clone();
     Element::row()
         .width_match()
         .cross(Align::Center)
         .spacing(8)
+        .child(
+            Element::button("+ 添加")
+                .small()
+                .on_click(move |_| m_add.open_universal_add()),
+        )
         .child(Element::leaf().weight(1.0))
         .child(
             Element::text_input(mgr.uni.search, "搜索文字或拼音")
@@ -379,13 +386,133 @@ fn build_toolbar(mgr: &DictManagerState) -> Element {
 
 fn build_table(mgr: &DictManagerState) -> Element {
     let cols: Vec<(String, f32)> = vec![
-        ("文字".into(), 2.4),
+        ("文字".into(), 2.2),
         ("拼音".into(), 2.0),
-        ("权重".into(), 0.7),
+        ("权重".into(), 0.9),
     ];
     // 词条按文件顺序列，不提供排序：点表头不改任何东西。
     let sort = signal(None);
-    Element::table_sortable_server(cols, mgr.uni.rows, sort, move |_, _| sort.set(None)).fill()
+    let (m_act, m_dbl, m_menu) = (mgr.clone(), mgr.clone(), mgr.clone());
+    Element::table_sortable_server(cols, mgr.uni.rows, sort, move |_, _| sort.set(None))
+        .actions("操作", 1.7, move |row| row_actions(&m_act, row))
+        .on_row_activate(move |_ctx, row| {
+            if let Some(e) = m_dbl.universal_row(row) {
+                m_dbl.open_universal_edit(&e);
+            }
+        })
+        .on_row_context_menu(move |row| row_menu(&m_menu, row))
+        .fill()
+}
+
+fn row_actions(mgr: &DictManagerState, row: usize) -> Element {
+    let Some(e) = mgr.universal_row(row) else {
+        return Element::leaf();
+    };
+    let (m_edit, m_del, e_edit) = (mgr.clone(), mgr.clone(), e.clone());
+    Element::row()
+        .cross(Align::Center)
+        .spacing(6)
+        .child(
+            Element::button("编辑")
+                .small()
+                .outline_soft()
+                .on_click(move |_| m_edit.open_universal_edit(&e_edit)),
+        )
+        .child(
+            Element::button("删除")
+                .small()
+                .outline_soft()
+                .on_click(move |_| m_del.request_delete_universal_entry(&e)),
+        )
+}
+
+fn row_menu(mgr: &DictManagerState, row: usize) -> Vec<MenuItem> {
+    let Some(e) = mgr.universal_row(row) else {
+        return Vec::new();
+    };
+    let (m_edit, m_copy, m_del) = (mgr.clone(), mgr.clone(), mgr.clone());
+    let (e_edit, text, e_del) = (e.clone(), e.text.clone(), e);
+    vec![
+        MenuItem::run("编辑…", move |_| m_edit.open_universal_edit(&e_edit), false),
+        MenuItem::run(
+            "复制文字",
+            move |_| super::view::copy_to_clipboard(&m_copy, &text),
+            false,
+        ),
+        MenuItem::separator(),
+        MenuItem::run(
+            "删除",
+            move |_| m_del.request_delete_universal_entry(&e_del),
+            false,
+        )
+        .danger(),
+    ]
+}
+
+/// 词条对话框：文字、拼音（可空）、权重（可空）。
+pub(crate) fn build_entry_dialog(mgr: &DictManagerState) -> Element {
+    use super::dialogs::{dialog_body, dialog_footer, dialog_frame, dialog_header};
+    let d = mgr.uni.edit.clone();
+    let field = |label: &'static str, input: Element| {
+        Element::row()
+            .width_match()
+            .cross(Align::Center)
+            .spacing(8)
+            .child(
+                Element::label(label)
+                    .font_size(12.5)
+                    .fg_role(Role::TextMuted)
+                    .width(48),
+            )
+            .child(input.weight(1.0))
+    };
+    let submit = |m: DictManagerState| move |_: &mut EventCtx| m.submit_universal_edit();
+    let err = d.error;
+    let body = dialog_body()
+        .child(field(
+            "文字",
+            Element::text_input(d.text, "词条").on_submit(submit(mgr.clone())),
+        ))
+        .child(field(
+            "拼音",
+            Element::text_input(d.pinyin, "可空，音节用空格分开，如 shen du")
+                .on_submit(submit(mgr.clone())),
+        ))
+        .child(field(
+            "权重",
+            Element::text_input(d.weight, "可空，0–9999").on_submit(submit(mgr.clone())),
+        ))
+        .child(
+            Element::label("拼音留空时按各方案自动注音；权重留空用默认。")
+                .font_size(12.0)
+                .fg_role(Role::TextMuted)
+                .width_match()
+                .max_lines(2),
+        )
+        .child(
+            Element::label_signal(err)
+                .font_size(12.0)
+                .fg_role(Role::Danger)
+                .width_match()
+                .max_lines(2)
+                .visible_when(move || !err.get().is_empty()),
+        );
+    let (m_cancel, m_ok) = (mgr.clone(), mgr.clone());
+    let footer = dialog_footer()
+        .child(Element::leaf().weight(1.0))
+        .child(
+            Element::button("取消")
+                .small()
+                .outline_soft()
+                .on_click(move |_| m_cancel.cancel_universal_edit()),
+        )
+        .child(
+            Element::button("确定")
+                .small()
+                .on_click(move |_| m_ok.submit_universal_edit()),
+        );
+    let content = dialog_frame(420, dialog_header(d.title), body, Some(footer));
+    Element::dialog(d.visible, content)
 }
 
 fn build_pagination(mgr: &DictManagerState) -> Element {

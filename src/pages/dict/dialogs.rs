@@ -46,6 +46,7 @@ pub fn build_dict_dialogs(mgr: &DictManagerState) -> Element {
         .child(super::charset_new::build_charset_create_dialog(mgr))
         .child(super::stats_dialog::build_stats_dialog(mgr))
         .child(super::sys_cats::build_sys_info_dialog(mgr))
+        .child(super::universal_view::build_entry_dialog(mgr))
 }
 
 /// 对话框标题：固定文案或随状态变化的信号。
