@@ -739,6 +739,8 @@ pub struct AppState {
     theme_download_task: Cell<Option<(crate::net_task::TaskId, ThemeDlOwner)>>,
     /// 在途的协议方案包下载任务号；非空时拒绝再起一个（方案包最大 64 MB，不叠着下）。
     schema_download_task: Cell<Option<crate::net_task::TaskId>>,
+    /// 在途的协议词库下载任务号；非空时拒绝再起一个。
+    dict_download_task: Cell<Option<crate::net_task::TaskId>>,
     /// 「正在下载方案包」对话框。协议导入没有别的界面可挂取消按钮，慢网下要给个出口。
     pub schema_download_visible: Signal<bool>,
     /// 后台网络任务（HTTP 下载）。`main()` 在 App 构建期接上 channel。
@@ -1310,6 +1312,7 @@ impl AppState {
             theme_download_idle: signal(true),
             theme_download_task: Cell::new(None),
             schema_download_task: Cell::new(None),
+            dict_download_task: Cell::new(None),
             schema_download_visible: signal(false),
             net: net.clone(),
             tab: signal(0),
@@ -1321,7 +1324,11 @@ impl AppState {
             feedback: signal(None),
             conflict: signal(String::new()),
             schema_mgr,
-            dict_mgr: DictManagerState::new(),
+            dict_mgr: {
+                let m = DictManagerState::new();
+                m.set_universal_net(net.clone());
+                m
+            },
             pending_dict_window: Cell::new(false),
             pending_main_window: Cell::new(false),
             ui_tx: RefCell::new(None),
@@ -2560,6 +2567,54 @@ impl AppState {
             },
         );
         st.schema_download_task.set(Some(task));
+    }
+
+    /// 协议 `windinput://import/dict`：后台下载市场词库，完成后打开词库窗的「通用词库」域
+    /// 弹安装（或更新）确认框。非官方域在发请求前拒掉。
+    pub fn start_dict_download(app: &Rc<RefCell<AppState>>, req: crate::protocol::ProtocolRequest) {
+        let st = app.borrow();
+        if st.dict_download_task.get().is_some() {
+            st.notify_err("上一个词库还在下载，请稍候再试");
+            return;
+        }
+        if let Err(e) =
+            crate::schema_url_import::check_official_url_as(&req.url, crate::dict_url_import::LABEL)
+        {
+            st.notify_err(e);
+            return;
+        }
+        if req.id.trim().is_empty() {
+            st.notify_err("链接缺少词库 id，没有安装");
+            return;
+        }
+        st.feedback.set(Some((
+            ToastKind::Info,
+            "正在下载词库，完成后在词库窗确认安装".to_string(),
+        )));
+        let pkg = crate::pages::dict::universal_market::MarketPkg {
+            id: req.id,
+            version: req.version,
+            url: req.url.clone(),
+            name: req.name,
+        };
+        let url = req.url;
+        let app_done = app.clone();
+        let task = st.net.spawn(
+            move |cancel| crate::dict_url_import::download_dict(&url, cancel),
+            move |res| {
+                let st = app_done.borrow();
+                st.dict_download_task.set(None);
+                match res {
+                    Some(Ok(content)) => {
+                        st.dict_mgr.open_market_install(pkg, content);
+                        st.request_dict_window(true);
+                    }
+                    Some(Err(e)) => st.notify_err(e),
+                    None => st.notify_err("下载线程异常中断"),
+                }
+            },
+        );
+        st.dict_download_task.set(Some(task));
     }
 
     pub fn set_pending_theme_import(&self, url: String, name: String, id: String, version: String) {

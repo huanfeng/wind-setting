@@ -39,6 +39,12 @@ pub fn parse_protocol_url(raw: &str) -> Result<ProtocolRequest, String> {
     if !KINDS.contains(&kind.as_str()) {
         return Err(format!("不支持的导入类型: {kind}"));
     }
+    // `extdict` 是 `dict` 的别名（都装成通用词库）。
+    let kind = if kind == "extdict" {
+        "dict".to_string()
+    } else {
+        kind
+    };
     let (mut url, mut name) = (String::new(), String::new());
     let (mut id, mut version) = (String::new(), String::new());
     for kv in query.split('&') {
@@ -369,6 +375,23 @@ mod tests {
         assert_eq!(r.kind, "theme");
         assert_eq!(r.url, "https://site.com/a.yaml");
         assert_eq!(r.name, "Dark");
+    }
+
+    /// `dict` 与别名 `extdict` 都解析成 `dict`。
+    #[test]
+    fn dict_and_extdict_parse_as_dict() {
+        for kind in ["dict", "extdict", "ExtDict"] {
+            let r = parse_protocol_url(&format!(
+                "windinput://import/{kind}?url=https%3A%2F%2Fmarket.windinput.com%2Fapi%2Fv1%2Fpackages%2Fcy%2Fdownload.wpkg&id=cy&v=2"
+            ))
+            .unwrap();
+            assert_eq!(r.kind, "dict", "{kind}");
+            assert_eq!(
+                r.url,
+                "https://market.windinput.com/api/v1/packages/cy/download.wpkg"
+            );
+            assert_eq!((r.id.as_str(), r.version.as_str()), ("cy", "2"));
+        }
     }
 
     #[test]

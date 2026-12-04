@@ -109,10 +109,22 @@ pub(crate) fn name_error(name: &str, ids: &[String]) -> String {
     }
 }
 
+/// 这次确认是哪一种。
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ImportMode {
+    /// 本地文件。
+    File,
+    /// 市场新装。
+    Install(super::universal_market::MarketPkg),
+    /// 市场更新已装的库（库 id）。
+    Update(String, super::universal_market::MarketPkg),
+}
+
 /// 待确认的导入。
 #[derive(Clone, Debug)]
 pub(crate) struct PendingImport {
     pub content: String,
+    pub mode: ImportMode,
 }
 
 /// 导入确认对话框的状态。
@@ -128,6 +140,10 @@ pub struct ImportDialog {
     /// 大库等提示；空 = 不显示。
     pub warn: Signal<String>,
     pub enable: Signal<bool>,
+    pub enable_label: Signal<String>,
+    pub ok_label: Signal<String>,
+    /// 更新已装的库：不显示显示名与启用勾选。
+    pub updating: Signal<bool>,
     pub(super) pending: Rc<RefCell<Option<PendingImport>>>,
 }
 
@@ -141,6 +157,9 @@ impl ImportDialog {
             info: signal(String::new()),
             warn: signal(String::new()),
             enable: signal(true),
+            enable_label: signal("导入后启用".to_string()),
+            ok_label: signal("导入".to_string()),
+            updating: signal(false),
             pending: Rc::new(RefCell::new(None)),
         }
     }
@@ -190,6 +209,9 @@ impl DictManagerState {
             .unwrap_or_else(|| super::user_libs::name_from_file(path));
         let d = &self.uni.import;
         d.title.set("导入通用词库".into());
+        d.ok_label.set("导入".into());
+        d.enable_label.set("导入后启用".into());
+        d.updating.set(false);
         d.info.set(format!(
             "文件：{file_name}\n条数：约 {lines} 条\n将生效的方案：{}",
             effective_names(&self.schemas.borrow())
@@ -198,15 +220,27 @@ impl DictManagerState {
             .set(large_hint(lines).unwrap_or_default().to_string());
         d.enable.set(true);
         d.name.set(name);
-        *d.pending.borrow_mut() = Some(PendingImport { content });
+        *d.pending.borrow_mut() = Some(PendingImport {
+            content,
+            mode: ImportMode::File,
+        });
         self.on_universal_import_name_changed();
         d.visible.set(true);
     }
 
     /// 名字输入变化（effect 调用）。
     pub fn on_universal_import_name_changed(&self) {
-        let ids: Vec<String> = self.uni.list.get().into_iter().map(|d| d.id).collect();
-        let err = name_error(&self.uni.import.name.get(), &ids);
+        let file = matches!(
+            self.uni.import.pending.borrow().as_ref().map(|p| &p.mode),
+            Some(ImportMode::File)
+        );
+        // 市场装的 id 是市场条目 id，显示名不决定 id，不查重。
+        let err = if file {
+            let ids: Vec<String> = self.uni.list.get().into_iter().map(|d| d.id).collect();
+            name_error(&self.uni.import.name.get(), &ids)
+        } else {
+            String::new()
+        };
         if self.uni.import.name_error.get() != err {
             self.uni.import.name_error.set(err);
         }
@@ -214,7 +248,7 @@ impl DictManagerState {
 
     pub fn universal_import_ready(&self) -> bool {
         let d = &self.uni.import;
-        !d.name.get().trim().is_empty() && d.name_error.get().is_empty()
+        d.updating.get() || (!d.name.get().trim().is_empty() && d.name_error.get().is_empty())
     }
 
     pub fn cancel_universal_import(&self) {
@@ -231,7 +265,19 @@ impl DictManagerState {
             return;
         };
         let name = self.uni.import.name.get().trim().to_string();
-        let params = import_params(&name, &p.content, self.uni.import.enable.get());
+        let enable = self.uni.import.enable.get();
+        let params = match &p.mode {
+            ImportMode::File => import_params(&name, &p.content, enable),
+            ImportMode::Install(pkg) => {
+                super::universal_market::install_params(pkg, &name, &p.content, enable)
+            }
+            ImportMode::Update(id, pkg) => {
+                if self.run_market_update(id, pkg, &p.content) {
+                    self.cancel_universal_import();
+                }
+                return;
+            }
+        };
         match crate::rpc::call_core("universal.import", &params) {
             Ok(v) => {
                 let id = v.get("id").and_then(Value::as_str).unwrap_or(&name);

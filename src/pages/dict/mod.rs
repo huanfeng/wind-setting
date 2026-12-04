@@ -20,6 +20,7 @@ pub mod sys_cats;
 pub mod universal;
 pub mod universal_edit;
 pub mod universal_import;
+pub mod universal_market;
 pub mod universal_view;
 pub mod user_libs;
 pub mod view;

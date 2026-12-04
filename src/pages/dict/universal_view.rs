@@ -10,6 +10,7 @@ use super::reactive::reactive_effect;
 use super::sidebar::{SIDE_PAD, selectable};
 use super::state::DictManagerState;
 use super::universal::{UDictInfo, nav_subtitle, origin_text, scope_checks, status_lines};
+use super::universal_market::UpdateView;
 
 /// 中栏一行的高度（两行字）。
 const NAV_ROW_H: i32 = 44;
@@ -51,7 +52,10 @@ fn nav_row(mgr: &DictManagerState, d: UDictInfo) -> Element {
     let (id_sel, id_click, id_menu) = (d.id.clone(), d.id.clone(), d.id.clone());
     let on = signal(d.enabled);
     let (m_on, id_on) = (mgr.clone(), d.id.clone());
-    let sub = nav_subtitle(&d);
+    let mut sub = nav_subtitle(&d);
+    if let Some(UpdateView::Available(_)) = mgr.universal_update_view(&d.id) {
+        sub.push_str(" · 有更新");
+    }
     selectable(
         NAV_ROW_H,
         move || m_sel.uni.current.get().as_deref() == Some(id_sel.as_str()),
@@ -297,6 +301,47 @@ fn pane_heading(mgr: &DictManagerState) -> Element {
         .child(name)
 }
 
+/// 来源一行：市场装的后面跟检查更新的按钮与进度。
+fn source_row(mgr: &DictManagerState, d: &UDictInfo) -> Element {
+    let text = card_text(origin_text(d), Role::Text).weight(1.0);
+    if d.market().is_none() {
+        return text;
+    }
+    let note = |t: String, role: Role| Element::label(t).font_size(12.5).fg_role(role).max_lines(1);
+    let (m, id) = (mgr.clone(), d.id.clone());
+    let tail = match mgr.universal_update_view(&d.id) {
+        Some(UpdateView::Checking) => note("正在检查…".into(), Role::TextMuted),
+        Some(UpdateView::Downloading(v)) => note(format!("正在下载 v{v}…"), Role::TextMuted),
+        Some(UpdateView::Available(v)) => Element::row()
+            .cross(Align::Center)
+            .spacing(8)
+            .child(note(format!("有新版本 v{v}"), Role::Accent))
+            .child(
+                Element::button("更新")
+                    .small()
+                    .on_click(move |_| m.download_universal_update(&id)),
+            ),
+        latest => {
+            let mut row = Element::row().cross(Align::Center).spacing(8);
+            if latest == Some(UpdateView::Latest) {
+                row = row.child(note("已是最新".into(), Role::TextMuted));
+            }
+            row.child(
+                Element::button("检查更新")
+                    .small()
+                    .outline_soft()
+                    .on_click(move |_| m.check_universal_update(&id)),
+            )
+        }
+    };
+    Element::row()
+        .width_match()
+        .cross(Align::Center)
+        .spacing(8)
+        .child(text)
+        .child(tail)
+}
+
 fn card_label(text: &str) -> Element {
     Element::label(text)
         .font_size(12.5)
@@ -331,7 +376,7 @@ fn build_info_card(mgr: &DictManagerState) -> Element {
         .width_match()
         .padding_xy(14, 10)
         .spacing(8)
-        .child(card_row("来源", card_text(origin_text(&d), Role::Text)));
+        .child(card_row("来源", source_row(mgr, &d)).cross(Align::Center));
 
     let checks = scope_checks(&schemas, &d.off_schemas);
     let scope = if checks.is_empty() {
@@ -567,7 +612,7 @@ fn build_pagination(mgr: &DictManagerState) -> Element {
 pub(crate) fn build_import_dialog(mgr: &DictManagerState) -> Element {
     use super::dialogs::{dialog_body, dialog_footer, dialog_frame, dialog_header};
     let d = mgr.uni.import.clone();
-    let (err, warn) = (d.name_error, d.warn);
+    let (err, warn, updating) = (d.name_error, d.warn, d.updating);
     let m_sub = mgr.clone();
     let name_row = Element::row()
         .width_match()
@@ -593,7 +638,7 @@ pub(crate) fn build_import_dialog(mgr: &DictManagerState) -> Element {
                 .width_match()
                 .max_lines(6),
         )
-        .child(name_row)
+        .child(name_row.visible_when(move || !updating.get()))
         .child(
             Element::label_signal(err)
                 .font_size(12.0)
@@ -602,7 +647,11 @@ pub(crate) fn build_import_dialog(mgr: &DictManagerState) -> Element {
                 .max_lines(1)
                 .visible_when(move || !err.get().is_empty()),
         )
-        .child(Element::checkbox("导入后启用", d.enable).small())
+        .child(
+            Element::checkbox(d.enable_label, d.enable)
+                .small()
+                .visible_when(move || !updating.get()),
+        )
         .child(
             Element::label_signal(warn)
                 .font_size(12.0)
@@ -625,7 +674,7 @@ pub(crate) fn build_import_dialog(mgr: &DictManagerState) -> Element {
                 .on_click(move |_| m_cancel.cancel_universal_import()),
         )
         .child(
-            Element::button("导入")
+            Element::button(d.ok_label)
                 .small()
                 .on_click(move |_| m_ok.submit_universal_import())
                 .enabled_when(move || m_ready.universal_import_ready()),

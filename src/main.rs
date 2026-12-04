@@ -21,6 +21,7 @@ mod config;
 mod correction_ui;
 mod custom_hide;
 mod dialogs;
+mod dict_url_import;
 mod dict_window;
 mod dota2_compat;
 mod file_assoc;
@@ -892,6 +893,10 @@ fn route_protocol(raw: &str, state: &Rc<RefCell<state::AppState>>) {
                 // 句柄交给对话框，确认 / 取消后随待导入项释放即删；预览失败时在后台线程里
                 // drop 即删（见 schema_url_import）。
                 state::AppState::start_schema_download(state, req.url);
+            } else if req.kind == "dict" {
+                st.clear_pending_theme_import();
+                st.hide_protocol_theme_dialog();
+                state::AppState::start_dict_download(state, req);
             } else {
                 st.clear_pending_theme_import();
                 st.hide_protocol_theme_dialog();
@@ -977,6 +982,65 @@ mod tests {
         );
     }
 
+    /// 词库链接（`dict` 与别名 `extdict`）：官方域起后台下载，不切页；在下时再来一个就拒绝。
+    #[test]
+    fn route_protocol_dict_starts_a_download() {
+        let state = Rc::new(RefCell::new(state::AppState::empty()));
+        let tab = state.borrow().tab.get();
+        route_protocol(
+            "windinput://import/extdict?url=https%3A%2F%2Fmarket.windinput.com%2Fapi%2Fv1%2Fpackages%2Fcy%2Fdownload.wpkg&id=cy&v=2",
+            &state,
+        );
+        {
+            let st = state.borrow();
+            assert_eq!(st.tab.get(), tab, "词库不在设置窗里装，不切页");
+            assert_eq!(
+                st.feedback.get(),
+                Some((
+                    ToastKind::Info,
+                    "正在下载词库，完成后在词库窗确认安装".to_string()
+                ))
+            );
+        }
+        route_protocol(
+            "windinput://import/dict?url=https://market.windinput.com/x&id=b",
+            &state,
+        );
+        assert_eq!(
+            state.borrow().feedback.get(),
+            Some((
+                ToastKind::Error,
+                "上一个词库还在下载，请稍候再试".to_string()
+            ))
+        );
+    }
+
+    /// 非官方域、缺 id 的词库链接在发请求前拒掉。
+    #[test]
+    fn route_protocol_dict_refuses_foreign_hosts_and_missing_id() {
+        let err = |url: &str| {
+            let state = Rc::new(RefCell::new(state::AppState::empty()));
+            route_protocol(url, &state);
+            let fb = state.borrow().feedback.get();
+            match fb {
+                Some((ToastKind::Error, m)) => m,
+                other => panic!("应报错，实得 {other:?}"),
+            }
+        };
+        assert_eq!(
+            err("windinput://import/dict?url=https://evil.com/a.dict.yaml&id=a"),
+            "词库链接必须来自 windinput.com 官方域名"
+        );
+        assert_eq!(
+            err("windinput://import/extdict?url=https://evil-windinput.com/a&id=a"),
+            "词库链接必须来自 windinput.com 官方域名"
+        );
+        assert_eq!(
+            err("windinput://import/dict?url=https://market.windinput.com/a"),
+            "链接缺少词库 id，没有安装"
+        );
+    }
+
     /// 主题包确认框开着时来了新的主题链接：不弹导入框盖住它，只提示。
     #[test]
     fn route_protocol_theme_waits_for_open_package_confirm() {
@@ -994,8 +1058,9 @@ mod tests {
         assert!(matches!(st.feedback.get(), Some((ToastKind::Error, _))));
     }
 
+    /// 词库链接接在主题链接之后：清掉主题的待导入项、不切页（词库在词库窗里装）。
     #[test]
-    fn route_protocol_reports_unsupported_non_theme_import() {
+    fn route_protocol_dict_clears_theme_request_and_keeps_tab() {
         let state = Rc::new(RefCell::new(state::AppState::empty()));
 
         route_protocol(
@@ -1008,15 +1073,17 @@ mod tests {
         );
 
         let st = state.borrow();
-        // 不支持的 kind **不切页**：停在上一次主题请求切到的主题页，而不是被送去词库
-        // 那一格永不显示的占位（切过去就是一屏空白）。
+        // 不切页：停在上一次主题请求切到的主题页，而不是被送去词库那一格永不显示的占位。
         assert_eq!(st.tab.get(), crate::cli::page_to_index("theme").unwrap());
         assert_eq!(st.pending_theme_import_url.get(), "");
         assert_eq!(st.pending_theme_import_name.get(), "");
         assert!(!st.theme_import_dialog_visible.get());
         assert_eq!(
             st.feedback.get(),
-            Some((ToastKind::Info, "暂不支持通过协议导入 dict".to_string()))
+            Some((
+                ToastKind::Error,
+                "词库链接必须来自 windinput.com 官方域名".to_string()
+            ))
         );
     }
 

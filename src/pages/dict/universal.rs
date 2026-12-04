@@ -354,6 +354,8 @@ pub struct UniversalState {
     pub edit: super::universal_edit::EntryDialog,
     /// 导入确认对话框（见 `universal_import`）。
     pub import: super::universal_import::ImportDialog,
+    /// 市场安装与检查更新（见 `universal_market`）。
+    pub market: super::universal_market::MarketState,
 }
 
 impl UniversalState {
@@ -372,6 +374,7 @@ impl UniversalState {
             poll_left: Rc::new(Cell::new(0)),
             edit: super::universal_edit::EntryDialog::new(),
             import: super::universal_import::ImportDialog::new(),
+            market: Default::default(),
         }
     }
 }
@@ -394,7 +397,7 @@ impl DictManagerState {
         self.uni.list.get().into_iter().find(|d| d.id == id)
     }
 
-    fn bump_uni_card(&self) {
+    pub(super) fn bump_uni_card(&self) {
         let e = self.uni.card_epoch.get().first().copied().unwrap_or(0);
         self.uni.card_epoch.set(vec![e + 1]);
     }
