@@ -3124,9 +3124,13 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
               "status": [{ "dataSchema": "wubi86", "state": "ready", "rows": 3, "failed": 1 }] },
             { "id": "chengyu", "label": "成语", "enabled": false, "offSchemas": ["wubi86"],
               "entries": 2, "badLines": 0, "file": "universal/chengyu.dict.yaml",
+              "group": "语言文字",
               "origin": { "kind": "market", "marketId": "chengyu", "version": "1.0",
                           "sha256": "", "url": "https://market.windinput.com/api/v1/packages/chengyu/download.wpkg" },
-              "modified": true, "status": [] }
+              "modified": true, "status": [] },
+            { "id": "tangshi", "label": "唐诗", "enabled": true, "offSchemas": [],
+              "entries": 5, "badLines": 0, "file": "universal/tangshi.dict.yaml",
+              "group": "语言文字", "modified": false, "status": [] }
         ]),
         "universal.entries" => json!({ "items": [
             { "text": "深度求索", "pinyin": "shen du qiu suo", "weight": 6000 },

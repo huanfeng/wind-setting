@@ -7,15 +7,20 @@ use windui::core::EventCtx;
 use windui::prelude::*;
 
 use super::reactive::reactive_effect;
-use super::sidebar::{SIDE_PAD, selectable};
+use super::sidebar::{SIDE_PAD, fold_group_title, selectable};
 use super::state::DictManagerState;
-use super::universal::{UDictInfo, nav_subtitle, origin_text, scope_checks, status_lines};
+use super::universal::{
+    UDictInfo, UNavRow, group_fold_key, nav_rows, nav_subtitle, origin_text, scope_checks,
+    status_lines,
+};
 use super::universal_market::UpdateView;
 
 /// 中栏一行的高度（两行字）。
 const NAV_ROW_H: i32 = 44;
 /// 行内左右内边距，同中栏其他行。
 const ROW_PAD_X: i32 = 10;
+/// 分组下的库的缩进。
+const GROUP_INDENT: i32 = 10;
 /// 信息卡里左侧标签列的宽度。
 const CARD_LABEL_W: i32 = 64;
 /// 搜索框最大宽度，同其他类别。
@@ -41,13 +46,50 @@ pub(crate) fn build_nav_list(mgr: &DictManagerState) -> Element {
                 .padding_xy(ROW_PAD_X, 6),
         );
     }
-    for d in list {
-        col = col.child(nav_row(mgr, d));
+    for r in nav_rows(&list, &mgr.nav_collapsed.borrow()) {
+        col = col.child(match r {
+            UNavRow::Group { name, count } => group_row(mgr, name, count),
+            UNavRow::Lib { d, indent } => nav_row(mgr, d, indent),
+        });
     }
     col
 }
 
-fn nav_row(mgr: &DictManagerState, d: UDictInfo) -> Element {
+/// 分组标题：可折叠，带组内库数；右键全部启用 / 停用。
+fn group_row(mgr: &DictManagerState, name: String, count: usize) -> Element {
+    let key = group_fold_key(&name);
+    let collapsed = mgr.nav_fold_collapsed(&key);
+    let (m, k) = (mgr.clone(), key);
+    let (m_menu, n_menu) = (mgr.clone(), name.clone());
+    fold_group_title(
+        &format!("{name}（{count}）"),
+        !collapsed,
+        collapsed && mgr.universal_group_holds_selection(&name),
+        move || m.toggle_nav_fold(&k),
+    )
+    .on_context_menu(move || {
+        let (m_on, m_off) = (m_menu.clone(), m_menu.clone());
+        let (n_on, n_off) = (n_menu.clone(), n_menu.clone());
+        vec![
+            MenuItem::run(
+                "全部启用",
+                move |_| {
+                    m_on.set_universal_group_enabled(&n_on, true);
+                },
+                false,
+            ),
+            MenuItem::run(
+                "全部停用",
+                move |_| {
+                    m_off.set_universal_group_enabled(&n_off, false);
+                },
+                false,
+            ),
+        ]
+    })
+}
+
+fn nav_row(mgr: &DictManagerState, d: UDictInfo, indent: bool) -> Element {
     let (m_sel, m_click, m_menu) = (mgr.clone(), mgr.clone(), mgr.clone());
     let (id_sel, id_click, id_menu) = (d.id.clone(), d.id.clone(), d.id.clone());
     let on = signal(d.enabled);
@@ -69,6 +111,7 @@ fn nav_row(mgr: &DictManagerState, d: UDictInfo) -> Element {
                 .cross(Align::Center)
                 .spacing(4)
                 .padding_xy(ROW_PAD_X, 0)
+                .child(Element::leaf().width(if indent { GROUP_INDENT } else { 0 }))
                 .child(
                     Element::row().width(20).cross(Align::Center).child(
                         Element::checkbox("", on)

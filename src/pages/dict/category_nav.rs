@@ -131,7 +131,7 @@ impl NavEntry {
 /// 去掉收起分组下的子项。
 pub(crate) fn visible_entries(
     entries: Vec<NavEntry>,
-    collapsed: &std::collections::HashSet<&'static str>,
+    collapsed: &std::collections::HashSet<String>,
 ) -> Vec<NavEntry> {
     entries
         .into_iter()
@@ -271,11 +271,11 @@ impl DictManagerState {
     }
 
     /// 展开 / 收起一个分组（会话内保持），重建中栏。
-    pub fn toggle_nav_fold(&self, key: &'static str) {
+    pub fn toggle_nav_fold(&self, key: &str) {
         {
             let mut set = self.nav_collapsed.borrow_mut();
             if !set.remove(key) {
-                set.insert(key);
+                set.insert(key.to_string());
             }
         }
         self.bump_nav_epoch();

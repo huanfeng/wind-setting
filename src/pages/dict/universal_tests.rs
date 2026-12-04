@@ -236,7 +236,7 @@ fn entering_the_domain_lists_and_loads_the_first() {
         let st = state();
         assert!(st.in_universal());
         let ids: Vec<String> = st.uni.list.get().into_iter().map(|d| d.id).collect();
-        assert_eq!(ids, ["computer-terms", "chengyu"]);
+        assert_eq!(ids, ["computer-terms", "chengyu", "tangshi"]);
         assert_eq!(st.uni.current.get().as_deref(), Some("computer-terms"));
         assert_eq!(st.uni.total.get(), 3);
         assert_eq!(
@@ -453,4 +453,128 @@ fn deep_link_keyword_reaches_the_domain() {
         st.domain_label_at(super::super::state::DOMAIN_UNIVERSAL),
         "通用词库"
     );
+}
+
+// ── 中栏分组 ─────────────────────────────────────────
+
+fn grouped(id: &str, group: &str) -> UDictInfo {
+    UDictInfo {
+        group: group.into(),
+        ..dict(id)
+    }
+}
+
+fn row_ids(rows: &[UNavRow]) -> Vec<String> {
+    rows.iter()
+        .map(|r| match r {
+            UNavRow::Group { name, count } => format!("#{name}({count})"),
+            UNavRow::Lib { d, indent } => format!("{}{}", if *indent { "  " } else { "" }, d.id),
+        })
+        .collect()
+}
+
+#[test]
+fn parse_list_reads_group() {
+    let l = parse_list(&json!([{ "id": "a", "group": " 成语 " }, { "id": "b" }]));
+    assert_eq!((l[0].group.as_str(), l[1].group.as_str()), ("成语", ""));
+}
+
+#[test]
+fn groups_sorted_by_name_keep_order_inside() {
+    let list = [
+        grouped("z1", "乙"),
+        grouped("a1", "甲"),
+        grouped("z2", "乙"),
+    ];
+    assert_eq!(
+        row_ids(&nav_rows(&list, &Default::default())),
+        ["#乙(2)", "  z1", "  z2", "#甲(1)", "  a1"]
+    );
+}
+
+#[test]
+fn ungrouped_come_last_without_indent() {
+    let list = [dict("u1"), grouped("g1", "甲"), dict("u2")];
+    assert_eq!(
+        row_ids(&nav_rows(&list, &Default::default())),
+        ["#甲(1)", "  g1", "u1", "u2"]
+    );
+}
+
+#[test]
+fn single_group_without_ungrouped_still_has_title() {
+    let list = [grouped("g1", "甲")];
+    assert_eq!(
+        row_ids(&nav_rows(&list, &Default::default())),
+        ["#甲(1)", "  g1"]
+    );
+}
+
+#[test]
+fn collapsing_hides_members_and_expanding_restores() {
+    with_mock(|| {
+        let st = state();
+        let list = st.uni.list.get();
+        let ids = |st: &DictManagerState| row_ids(&nav_rows(&list, &st.nav_collapsed.borrow()));
+        let full = ids(&st);
+        assert_eq!(full[0], "#语言文字(2)");
+        st.toggle_nav_fold(&group_fold_key("语言文字"));
+        assert_eq!(ids(&st), ["#语言文字(2)", "computer-terms"]);
+        st.toggle_nav_fold(&group_fold_key("语言文字"));
+        assert_eq!(ids(&st), full);
+    });
+}
+
+#[test]
+fn selection_survives_collapse_and_group_holds_it() {
+    with_mock(|| {
+        let st = state();
+        st.select_universal("tangshi");
+        st.toggle_nav_fold(&group_fold_key("语言文字"));
+        assert_eq!(st.uni.current.get().as_deref(), Some("tangshi"));
+        assert!(st.universal_group_holds_selection("语言文字"));
+        assert!(!st.universal_group_holds_selection("别组"));
+    });
+}
+
+#[test]
+fn group_enable_writes_each_disabled_member() {
+    with_mock(|| {
+        let st = state();
+        crate::rpc::take_mock_calls();
+        assert!(st.set_universal_group_enabled("语言文字", true));
+        // tangshi 已启用，跳过
+        assert_eq!(
+            calls_of("universal.setEnabled"),
+            [json!({"id": "chengyu", "enabled": true})]
+        );
+        assert!(st.set_universal_group_enabled("语言文字", false));
+        assert_eq!(
+            calls_of("universal.setEnabled"),
+            [json!({"id": "tangshi", "enabled": false})]
+        );
+    });
+}
+
+#[test]
+fn group_enable_stops_at_first_failure() {
+    with_mock(|| {
+        let st = state();
+        crate::rpc::take_mock_calls();
+        st.uni.list.set(vec![
+            grouped("g1", "组"),
+            grouped("g2", "组"),
+            grouped("g3", "组"),
+        ]);
+        crate::rpc::force_mock_error("universal.setEnabled", Some("只读模式"));
+        assert!(!st.set_universal_group_enabled("组", false));
+        crate::rpc::force_mock_error("universal.setEnabled", None);
+        assert_eq!(
+            calls_of("universal.setEnabled"),
+            [json!({"id": "g1", "enabled": false})],
+            "第一个失败后不再继续"
+        );
+        let (_, msg) = st.feedback.get().unwrap();
+        assert_eq!(msg, "操作失败：只读模式");
+    });
 }

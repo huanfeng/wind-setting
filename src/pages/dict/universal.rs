@@ -53,6 +53,8 @@ pub struct UDictInfo {
     pub entries: u64,
     pub bad_lines: u64,
     pub file: String,
+    /// 中栏分组名（文件头 `group:`），空 = 未分组。
+    pub group: String,
     pub origin: Option<UOrigin>,
     /// 市场装的、正文已被本地改过。
     pub modified: bool,
@@ -125,6 +127,7 @@ pub(crate) fn parse_list(v: &Value) -> Vec<UDictInfo> {
                 entries: u64_of(it, "entries"),
                 bad_lines: u64_of(it, "badLines"),
                 file: str_of(it, "file"),
+                group: str_of(it, "group").trim().to_string(),
                 origin,
                 modified: it.get("modified").and_then(Value::as_bool).unwrap_or(false),
                 status,
@@ -651,6 +654,102 @@ impl DictManagerState {
                 false
             }
         }
+    }
+}
+
+/// 中栏的一行：分组标题，或一个库（分组下的缩进）。
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum UNavRow {
+    Group { name: String, count: usize },
+    Lib { d: UDictInfo, indent: bool },
+}
+
+/// 分组的折叠键（进 `nav_collapsed`）。
+pub(crate) fn group_fold_key(name: &str) -> String {
+    format!("ugroup:{name}")
+}
+
+/// 排出中栏：有组名的库归到各自分组下（分组按名字排序、组内保持原序），
+/// 未分组的在所有分组之后、不缩进。收起的分组只留标题。
+pub(crate) fn nav_rows(
+    list: &[UDictInfo],
+    collapsed: &std::collections::HashSet<String>,
+) -> Vec<UNavRow> {
+    let mut names: Vec<&str> = list
+        .iter()
+        .map(|d| d.group.as_str())
+        .filter(|g| !g.is_empty())
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    let mut out = Vec::new();
+    for name in names {
+        let members: Vec<&UDictInfo> = list.iter().filter(|d| d.group == name).collect();
+        out.push(UNavRow::Group {
+            name: name.to_string(),
+            count: members.len(),
+        });
+        if !collapsed.contains(group_fold_key(name).as_str()) {
+            out.extend(members.into_iter().map(|d| UNavRow::Lib {
+                d: d.clone(),
+                indent: true,
+            }));
+        }
+    }
+    out.extend(
+        list.iter()
+            .filter(|d| d.group.is_empty())
+            .map(|d| UNavRow::Lib {
+                d: d.clone(),
+                indent: false,
+            }),
+    );
+    out
+}
+
+impl DictManagerState {
+    /// 选中的库在这个分组里（收起时标题代它着色）。
+    pub(crate) fn universal_group_holds_selection(&self, name: &str) -> bool {
+        let Some(cur) = self.uni.current.get() else {
+            return false;
+        };
+        self.uni
+            .list
+            .get()
+            .iter()
+            .any(|d| d.id == cur && d.group == name)
+    }
+
+    /// 分组里全部库启停：逐个写，失败即停（`universal_write` 已提示），最后重取列表。
+    /// 已是目标状态的库跳过。返回是否全部成功。
+    pub fn set_universal_group_enabled(&self, name: &str, enabled: bool) -> bool {
+        let targets: Vec<UDictInfo> = self
+            .uni
+            .list
+            .get()
+            .into_iter()
+            .filter(|d| d.group == name && d.enabled != enabled)
+            .collect();
+        let mut ok = true;
+        for d in &targets {
+            ok = self.universal_write(
+                "universal.setEnabled",
+                json!({ "id": d.id, "enabled": enabled }),
+                "",
+            );
+            if !ok {
+                break;
+            }
+        }
+        if ok && !targets.is_empty() {
+            self.notify_ok(&format!(
+                "已{}「{name}」下 {} 个通用词库",
+                if enabled { "启用" } else { "停用" },
+                targets.len()
+            ));
+        }
+        self.reload();
+        ok
     }
 }
 

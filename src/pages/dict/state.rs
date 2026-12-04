@@ -132,7 +132,7 @@ pub struct DictManagerState {
     /// 会预先对齐它，换域的跳转（导入后带过去、深链）就看不出换过域。
     nav_built_for: Rc<Cell<usize>>,
     /// 中栏里收起的分组（折叠键，见 `category_nav`），会话内保持。
-    pub(super) nav_collapsed: Rc<RefCell<std::collections::HashSet<&'static str>>>,
+    pub(super) nav_collapsed: Rc<RefCell<std::collections::HashSet<String>>>,
     /// 「带目标打开」挂起的落点：导航 effect 下一帧跑 [`Self::on_nav_changed`] 时会把系统词库
     /// 收起，于是定位要等它跑完再落到「系统词库 → 词库列表」。见 [`Self::open_sys_list_of`]。
     pending_sys_list: Rc<Cell<bool>>,
