@@ -2111,6 +2111,11 @@
       "type": "bool"
     },
     {
+      "default": true,
+      "key": "ui.candidate.pager_follow_cursor",
+      "type": "bool"
+    },
+    {
       "default": false,
       "key": "ui.candidate.double_click_screenshot",
       "type": "bool"

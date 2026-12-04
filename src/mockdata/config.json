@@ -570,6 +570,7 @@
    "offset_y": 0,
    "page_number_display": "",
    "pager_bar_display": "",
+   "pager_follow_cursor": true,
    "pager_in_preedit": false,
    "per_page": 7,
    "per_page_extended": 0,
