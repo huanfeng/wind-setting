@@ -20,6 +20,7 @@
 //! | 组合键 | key_down 热键表（**只编全局** `keys.key_actions`） | `BoundAction` 全值域，含 `command:`；只挡加词两项（见 [`verb_allowed`]）。方案级 `[key_actions]` 不给组合键（[`KeyPicker::disallow_combo`]） |
 //! | 纯修饰键 | key_up 轻敲 | 全部 |
 //! | 单个有字符的键 | keydown 引导键链 | 除「用来离开英文态」的那几个（`BoundAction::requires_modifier_key`）；`command:` 可绑 |
+//! | 裸 F1–F12 | key_down 热键表（不产字符，不在英文态分水岭之后） | 全部（含「离开英文态」的那几个，core `bare_function_key_needs_chinese` 明确放行） |
 //!
 //! 会话态表（`session_actions`）不按形态过滤：它只在有候选时才裁决，键值域本身已经收窄。
 //!
@@ -192,6 +193,9 @@ pub enum KeyShape {
     Char,
     /// 纯修饰键（`lshift` / `rctrl`…）。
     Modifier,
+    /// 裸 F1–F12：不产出字符，core 把它编进 key_down 热键表（`route_of_key_action`），
+    /// 不走英文态分水岭之后的引导键链，所以「离开英文态」的功能也能绑。
+    Function,
     /// 带 Ctrl/Alt/Shift/Win 的组合键。
     Combo,
 }
@@ -208,6 +212,11 @@ pub fn key_shape(name: &str) -> KeyShape {
         "lshift" | "rshift" | "lctrl" | "lcontrol" | "rctrl" | "rcontrol"
     ) {
         return KeyShape::Modifier;
+    }
+    if let Some(num) = n.strip_prefix('f')
+        && matches!(num.parse::<u32>(), Ok(1..=12))
+    {
+        return KeyShape::Function;
     }
     KeyShape::Char
 }
@@ -249,7 +258,7 @@ pub fn verb_allowed(shape: KeyShape, value: &str) -> bool {
         // 按下去没反应。写在这里比写在将来那次改动的 review 意见里可靠。
         KeyShape::Combo => !matches!(value, "add_word" | "open_add_word_dialog"),
         KeyShape::Char => !verb_requires_modifier(value),
-        KeyShape::Modifier => true,
+        KeyShape::Modifier | KeyShape::Function => true,
     }
 }
 
@@ -1548,7 +1557,7 @@ impl KeyPicker {
                             String::new()
                         }
                     }
-                    KeyShape::Combo | KeyShape::Modifier => String::new(),
+                    KeyShape::Combo | KeyShape::Modifier | KeyShape::Function => String::new(),
                 }
             }
         }
@@ -2175,6 +2184,12 @@ mod tests {
         assert_eq!(key_shape("lctrl"), KeyShape::Modifier);
         assert_eq!(key_shape("backtick"), KeyShape::Char);
         assert_eq!(key_shape("z"), KeyShape::Char);
+        // F 键没有字符、走热键表，「离开英文态」的功能也能绑。
+        assert_eq!(key_shape("f12"), KeyShape::Function);
+        assert_eq!(key_shape("F1"), KeyShape::Function);
+        assert_eq!(key_shape("f13"), KeyShape::Char);
+        assert!(verb_allowed(KeyShape::Function, "toggle_schema:english"));
+        assert!(verb_allowed(KeyShape::Function, "toggle_mode"));
     }
 
     /// ★★ 组合键的可绑功能 == `BoundAction` 的全值域（2026-09-18 合流）。
