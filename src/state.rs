@@ -3098,6 +3098,10 @@ impl AppState {
         }
         // 方案启用状态从 schema.available 驱动，同步各行 Signal（build 后才有注册项）
         self.schema_mgr.apply_config(&cfg);
+        // 启动时服务可能还没就绪，构造期那次拉取落空；数据到齐后补拉一次。
+        if self.schema_mgr.schemas.borrow().is_empty() {
+            self.schema_mgr.refresh();
+        }
         // 词库页注入方案列表并加载当前类别数据（默认短语域）。
         // 词库页数据域顺序（仅作用于词库页；不改 self.schemas，故主码表/主拼音下拉、方案管理列表均不受影响）。
         let dict_schemas =
@@ -3361,6 +3365,9 @@ impl AppState {
         }
         // 方案启用排序也需要从配置恢复，否则未保存的列表变更不会撤销。
         self.schema_mgr.apply_config(&cfg);
+        // 方案列表只在构造时拉过一次：安装新版本后立刻打开设置，服务还没起来，列表就一直
+        // 是空的。「重新加载」必须重拉（须在 apply_config 之后：启用状态按它算）。
+        self.schema_mgr.refresh();
         // 待提交的方案 override 同理——「重新加载」是明确的「丢弃未保存改动」，
         // 留着它们的话，下次点保存会把用户以为已丢弃的改动写下去。
         self.schema_mgr.clear_pending_edits();

@@ -2170,8 +2170,12 @@ impl SchemaManagerState {
     pub fn refresh(&self) {
         // 恒取全集（含特殊方案），显示与否由 `show_hidden` 在渲染层过滤——
         // 开关切换无需重新走 RPC，与 `hide_disabled` 同一套做法。
-        let list = rpc::call_core("schema.list", &json!({ "includeHidden": true }))
-            .unwrap_or(Value::Array(vec![]));
+        // 调用失败（服务刚重启、尚未就绪）时保留现有列表：此前一律当空数组，一次失败就把
+        // 已有的列表清空，之后又没有任何路径会再拉。
+        let Ok(list) = rpc::call_core("schema.list", &json!({ "includeHidden": true })) else {
+            tracing::warn!("schema.list 调用失败，保留当前方案列表");
+            return;
+        };
 
         // 双拼布局清单（动态，取代硬编码）：供下拉选项/索引映射/行名后缀。
         *self.layouts.borrow_mut() = fetch_shuangpin_layouts();
