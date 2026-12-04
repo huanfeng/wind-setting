@@ -951,7 +951,7 @@ fn build_footer(
         (st.accent_idx, st.accent_note)
     };
     let accent_pick =
-        Element::dropdown(crate::accent::AccentMode::LABELS.to_vec(), accent_idx).width(184);
+        Element::dropdown(crate::accent::AccentMode::LABELS.to_vec(), accent_idx).width(150);
     let app_reread = app.clone();
     let accent_badge = crate::widgets::info_badge(accent_note, move |_| {
         if let Ok(st) = app_reread.try_borrow() {
