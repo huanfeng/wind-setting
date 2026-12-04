@@ -1169,6 +1169,7 @@ pub(crate) const RENDERABLE_CONTROL_TYPES: &[&str] = &[
     "dialog_button_langbar_text_colors",
     "dialog_button_common_keys",
     "local_select",
+    "select_session_tip_key",
     "log_level_select",
     "open_dirs",
     "log_archive",
@@ -1273,6 +1274,11 @@ fn build_control(state: &AppState, key: &str, item: &MItem, cfg: &Config) -> Ele
             el
         }
         "local_select" => build_local_select(state, key, item),
+        // 「提示按键」：不绑配置键，读写「自定义输入中按键」表的工作态（该表被定制版藏掉时没有可写处）。
+        "select_session_tip_key" => match state.fields.global_session_table.borrow().clone() {
+            Some(t) => crate::dialogs::common_keys::build_tip_key_select(t),
+            None => Element::label("（自定义输入中按键已隐藏）").fg_role(Role::TextMuted),
+        },
         // 整宽画廊，不包设置行（见 `field`）。
         "theme_gallery" => crate::theme_gallery::build_selector(
             state,

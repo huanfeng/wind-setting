@@ -1,5 +1,5 @@
 {
-  "appVersion": "0.134.0",
+  "appVersion": "0.136.0",
   "configKeys": [
     {
       "default": "wubi86",
@@ -2229,6 +2229,16 @@
     {
       "default": true,
       "key": "ui.tooltip.enabled",
+      "type": "bool"
+    },
+    {
+      "default": true,
+      "key": "ui.tooltip.hover",
+      "type": "bool"
+    },
+    {
+      "default": true,
+      "key": "ui.tooltip.pin_hint",
       "type": "bool"
     },
     {
