@@ -723,6 +723,13 @@ fn main() {
             }
         });
     }
+    // 词库承载在 `App` 窗口时，通用词库的派生状态轮询挂在这里（子窗那份见 `dict_window::open`）。
+    if dict_as_main {
+        let mgr = app_state.borrow().dict_mgr.clone();
+        app = app.on_interval(dict_window::UNIVERSAL_POLL, move |_| {
+            mgr.universal_poll_tick()
+        });
+    }
     // 诊断信息对话框的「每 2 秒自动刷新」。定时器挂在主窗上、随主窗生灭（重建的主窗在
     // `open_main_window` 里另挂一份）。对话框关着或没勾时回调什么都不做——不写信号就不出帧
     // （见 `App::on_interval` 的文档），代价只是每 2 秒一次平台定时器唤醒。

@@ -386,6 +386,9 @@ pub fn build_category_nav(mgr: &DictManagerState) -> Element {
 
 /// 栏底按钮栏：分隔线 + 一排按钮，样式同左栏底栏。只有方案域有（目前只有「词库统计」）。
 fn build_nav_footer(mgr: &DictManagerState) -> Option<Element> {
+    if mgr.in_universal() {
+        return Some(super::universal_view::build_nav_footer(mgr));
+    }
     if !mgr.has_nav_stats() {
         return None;
     }
@@ -449,6 +452,9 @@ fn build_head(mgr: &DictManagerState) -> Element {
 }
 
 fn build_list(mgr: &DictManagerState) -> Element {
+    if mgr.in_universal() {
+        return super::universal_view::build_nav_list(mgr);
+    }
     let mut col = Element::col().width_match().spacing(1);
     for e in mgr.nav_entries_now() {
         col = col.child(if e.node.is_heading() {

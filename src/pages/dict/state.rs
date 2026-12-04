@@ -193,6 +193,8 @@ pub struct DictManagerState {
     pub edit_dialog: Signal<bool>,
     /// 用户分库（中栏节点与名字对话框），见 [`super::user_libs`]。
     pub libs: super::user_libs::UserLibsState,
+    /// 通用词库域，见 [`super::universal`]。
+    pub uni: super::universal::UniversalState,
     /// 「系统词库」（中栏节点与右栏一二级），见 [`super::sys_cats`]。
     pub cats: super::sys_cats::SysCatsState,
     /// 「词库统计」对话框（见 `stats_dialog`）。
@@ -506,6 +508,8 @@ pub(super) enum PendingAction {
     Batch(super::batch::BatchAction),
     /// 删除一个用户分库（分库名）。
     DeleteUserLib(String),
+    /// 删除一个通用词库（id）。
+    DeleteUniversal(String),
     /// 删除一个方案的全部用户数据（方案 id）。
     PurgeSchema(String),
     /// 恢复默认（短语）。
@@ -530,6 +534,8 @@ pub enum DomainKind {
     /// 输入补全的学习数据（邮箱后缀 / 网址历史 / 快捷输入历史）。**全局域**：core 那张表的键是
     /// `{类别}\0{文本}`，不带方案——「我常用哪个邮箱后缀」与五笔拼音无关。
     Completion,
+    /// 通用词库（全局域：文字 + 可选拼音，按生效方案派生编码，见 `universal`）。
+    Universal,
     Pinyin,
     Codetable,
     Mixed,
@@ -547,10 +553,11 @@ pub(crate) const DOMAIN_PHRASE: usize = 0;
 pub(crate) const DOMAIN_QUICK: usize = 1;
 pub(crate) const DOMAIN_COMMON: usize = 2;
 pub(crate) const DOMAIN_COMPLETION: usize = 3;
-pub(crate) const GLOBAL_DOMAINS: usize = 4;
+pub(crate) const DOMAIN_UNIVERSAL: usize = 4;
+pub(crate) const GLOBAL_DOMAINS: usize = 5;
 
 /// 全局域的展示名，**按槽位顺序**（`[DOMAIN_PHRASE]` / `[DOMAIN_QUICK]` /
-/// `[DOMAIN_COMMON]` / `[DOMAIN_COMPLETION]`）。
+/// `[DOMAIN_COMMON]` / `[DOMAIN_COMPLETION]` / `[DOMAIN_UNIVERSAL]`）。
 ///
 /// ★ 数组长度锁死 [`GLOBAL_DOMAINS`]：加一个全局域却忘了在这里补名字会**当场编译失败**。
 /// 这条约束是补出来的——上面那段注释当年把「域下标算术」收敛进了 [`domain_slot`]，
@@ -558,7 +565,7 @@ pub(crate) const GLOBAL_DOMAINS: usize = 4;
 /// 与 `GLOBAL_DOMAINS` 毫无编译期关联。加第三个全局域时它们照旧只产出两项，症状正是那段
 /// 注释描述的：侧栏少画一项、其后的方案域整体错位一格，且不报错不 panic。
 pub(crate) const GLOBAL_DOMAIN_LABELS: [&str; GLOBAL_DOMAINS] =
-    ["命令短语", "快捷输入", "字符集", "输入补全"];
+    ["命令短语", "快捷输入", "字符集", "输入补全", "通用词库"];
 
 /// 域下标的语义。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -569,6 +576,8 @@ pub enum DomainSlot {
     CommonChars,
     /// 输入补全的学习数据（全局：邮箱后缀 + 网址历史 + 快捷输入历史三张子表）。
     Completion,
+    /// 通用词库（全局：与方案无关，按生效方案派生）。
+    Universal,
     /// 折叠后的方案域下标（**已减去全局槽位**，可直接索引 `folded_domains()`）。
     Schema(usize),
 }
@@ -580,6 +589,7 @@ pub fn domain_slot(domain: usize) -> DomainSlot {
         DOMAIN_QUICK => DomainSlot::QuickFormat,
         DOMAIN_COMMON => DomainSlot::CommonChars,
         DOMAIN_COMPLETION => DomainSlot::Completion,
+        DOMAIN_UNIVERSAL => DomainSlot::Universal,
         d => DomainSlot::Schema(d - GLOBAL_DOMAINS),
     }
 }
@@ -619,6 +629,8 @@ pub fn tabs_for_kind(kind: DomainKind) -> Vec<LogicalTab> {
         // 邮箱模式开关即开始积累，网址历史还要多开一道 history_enabled，快捷输入历史要
         // 用户自己在候选来源里勾上 quick_input.history，出厂三者都空。
         DomainKind::Completion => vec![MailSuffix, UrlHistory, QuickHistory],
+        // 通用词库只有一张逻辑表：中栏列各个库，右栏另画（见 `universal_view`）。
+        DomainKind::Universal => vec![Universal],
         DomainKind::Pinyin => vec![UserDict, Temp, Freq, Shadow],
         DomainKind::Mixed => vec![Shadow],
         // 英文自动造词（schema.english.auto_learn）落英文临时词库，故与码表/拼音一样四类。
@@ -693,6 +705,7 @@ impl DictManagerState {
             edit_current: signal(Vec::new()),
             edit_dialog: signal(false),
             libs: super::user_libs::UserLibsState::new(),
+            uni: super::universal::UniversalState::new(),
             cats: super::sys_cats::SysCatsState::new(),
             stats: super::stats_dialog::StatsDialog::new(),
             feedback: signal(None),
@@ -849,6 +862,7 @@ impl DictManagerState {
             DomainSlot::QuickFormat => return DomainKind::QuickFormat,
             DomainSlot::CommonChars => return DomainKind::CommonChars,
             DomainSlot::Completion => return DomainKind::Completion,
+            DomainSlot::Universal => return DomainKind::Universal,
             DomainSlot::Schema(i) => i,
         };
         match self.folded_domains().get(i).map(|e| e.kind.as_str()) {
@@ -890,6 +904,7 @@ impl DictManagerState {
             DomainSlot::Completion => {
                 return GLOBAL_DOMAIN_LABELS[DOMAIN_COMPLETION].to_string();
             }
+            DomainSlot::Universal => return GLOBAL_DOMAIN_LABELS[DOMAIN_UNIVERSAL].to_string(),
             DomainSlot::Schema(i) => i,
         };
         self.folded_domains()
@@ -1029,6 +1044,9 @@ impl DictManagerState {
             || s.eq_ignore_ascii_case("quick-history")
         {
             return Some(DOMAIN_COMPLETION);
+        }
+        if s.eq_ignore_ascii_case("universal") {
+            return Some(DOMAIN_UNIVERSAL);
         }
         let domains = self.folded_domains();
         if let Some(i) = domains.iter().position(|d| d.rep_schema_id == s) {
@@ -1474,6 +1492,10 @@ impl DictManagerState {
         let note = self.domain_note_now();
         if self.domain_note.get() != note {
             self.domain_note.set(note);
+        }
+        if self.in_universal() {
+            self.reload_universal();
+            return;
         }
         let spec = self.current_spec();
         // 按方案类别但无方案：空表 + 提示。
@@ -2909,6 +2931,7 @@ impl DictManagerState {
             Some(PendingAction::DeleteSelected) => self.do_delete_selected(),
             Some(PendingAction::Batch(act)) => self.run_batch(act),
             Some(PendingAction::DeleteUserLib(name)) => self.do_delete_user_lib(&name),
+            Some(PendingAction::DeleteUniversal(id)) => self.do_delete_universal(&id),
             Some(PendingAction::PurgeSchema(id)) => self.do_purge_schema(&id),
             Some(PendingAction::ResetDefault) => self.do_reset_default(),
             Some(PendingAction::CommonBulk { ch, common }) => {
@@ -3541,7 +3564,8 @@ impl DictManagerState {
             DomainKind::Phrase
             | DomainKind::QuickFormat
             | DomainKind::CommonChars
-            | DomainKind::Completion => &[],
+            | DomainKind::Completion
+            | DomainKind::Universal => &[],
         }
     }
 
@@ -3578,6 +3602,8 @@ impl DictManagerState {
             // （`current_schema_id()` 对全局域恒 `None` ⇒ false）碰巧是对的，但那是
             // 巧合而不是声明。
             DomainKind::Completion => false,
+            // 通用词库的导入在中栏底栏，导出就是它的文件本身。
+            DomainKind::Universal => false,
             _ => self.current_schema_id().is_some(),
         }
     }
@@ -4881,6 +4907,7 @@ mod tests {
         assert_eq!(domain_slot(DOMAIN_QUICK), DomainSlot::QuickFormat);
         assert_eq!(domain_slot(DOMAIN_COMMON), DomainSlot::CommonChars);
         assert_eq!(domain_slot(DOMAIN_COMPLETION), DomainSlot::Completion);
+        assert_eq!(domain_slot(DOMAIN_UNIVERSAL), DomainSlot::Universal);
         // 方案域从 GLOBAL_DOMAINS 起，且**已减去**全局槽位（可直接索引 folded_domains）。
         assert_eq!(domain_slot(GLOBAL_DOMAINS), DomainSlot::Schema(0));
         assert_eq!(domain_slot(GLOBAL_DOMAINS + 3), DomainSlot::Schema(3));
@@ -4891,13 +4918,14 @@ mod tests {
             DOMAIN_QUICK,
             DOMAIN_COMMON,
             DOMAIN_COMPLETION,
+            DOMAIN_UNIVERSAL,
         ];
         assert_eq!(slots.len(), GLOBAL_DOMAINS, "新增全局域要在这里补一格");
         let mut sorted = slots;
         sorted.sort_unstable();
         assert_eq!(
             sorted,
-            [0, 1, 2, 3],
+            [0, 1, 2, 3, 4],
             "全局槽位必须从 0 起连续，不能重号或跳号"
         );
         // 标签表与槽位同长，且每格都有名字（空名字＝侧栏上一条看不见的项）。
@@ -5798,6 +5826,7 @@ mod tests {
             st.resolve_domain("quick"),
             st.resolve_domain("charsets"),
             st.resolve_domain("completion"),
+            st.resolve_domain("universal"),
         ];
         assert!(
             globals.iter().all(|x| x.is_some()),

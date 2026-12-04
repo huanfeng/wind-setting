@@ -17,6 +17,8 @@ pub mod spec;
 pub mod state;
 pub mod stats_dialog;
 pub mod sys_cats;
+pub mod universal;
+pub mod universal_view;
 pub mod user_libs;
 pub mod view;
 pub mod wordlist;

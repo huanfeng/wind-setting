@@ -44,6 +44,9 @@ pub const TITLE: &str = "清风输入法 · 词库管理";
 /// 就会得到第二个词库窗。
 pub(crate) const SINGLE_KEY: &str = "dict_manager";
 
+/// 通用词库派生状态的轮询间隔（不在派生时回调什么都不做）。
+pub(crate) const UNIVERSAL_POLL: std::time::Duration = std::time::Duration::from_secs(2);
+
 // 尺寸与设置窗一致，共用 `crate::MAIN_*` 那一份常量（见其说明）。
 
 /// 打开词库管理窗。已经开着时由 `single` 激活既有窗口，本次请求被丢弃。
@@ -63,6 +66,7 @@ pub fn open(ctx: &mut EventCtx, app: &Rc<RefCell<AppState>>) {
     app.borrow().dict_mgr.reload();
     let app_for_content = app.clone();
     let mgr_for_close = app.borrow().dict_mgr.clone();
+    let mgr_for_poll = app.borrow().dict_mgr.clone();
 
     ctx.open_window(
         Window::new(TITLE, crate::DICT_W, crate::DICT_H)
@@ -85,6 +89,7 @@ pub fn open(ctx: &mut EventCtx, app: &Rc<RefCell<AppState>>) {
                 mgr_for_close.end_all_edits();
                 true
             })
+            .on_interval(UNIVERSAL_POLL, move |_| mgr_for_poll.universal_poll_tick())
             .content(move || build_content(app_for_content)),
     );
 }

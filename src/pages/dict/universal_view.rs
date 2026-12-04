@@ -1,0 +1,419 @@
+//! 通用词库的界面：中栏的库列表与底栏、右栏的信息卡与词条表。状态见 `universal`。
+//!
+//! 中栏行比分库行高一档：显示名下面还有一行来源与条数。右栏不走通用表格框架——词条只有
+//! 文字、拼音、权重三列，编辑是取全量改完整写，与按条 RPC 的那套类别不同。
+
+use windui::prelude::*;
+
+use super::reactive::reactive_effect;
+use super::sidebar::{SIDE_PAD, selectable};
+use super::state::DictManagerState;
+use super::universal::{UDictInfo, nav_subtitle, origin_text, scope_checks, status_lines};
+
+/// 中栏一行的高度（两行字）。
+const NAV_ROW_H: i32 = 44;
+/// 行内左右内边距，同中栏其他行。
+const ROW_PAD_X: i32 = 10;
+/// 信息卡里左侧标签列的宽度。
+const CARD_LABEL_W: i32 = 64;
+/// 搜索框最大宽度，同其他类别。
+const SEARCH_MAX_W: i32 = 260;
+
+/// 没有任何通用词库时中栏与右栏的说明。
+pub(crate) const EMPTY_NOTE: &str =
+    "还没有通用词库。通用词库只存文字（可带拼音），按各方案的规则自动生成编码。";
+
+// ── 中栏 ─────────────────────────────────────────────────
+
+/// 中栏列表：各库一行（开关 + 显示名 + 来源与条数）；一个都没有时是一句说明。
+pub(crate) fn build_nav_list(mgr: &DictManagerState) -> Element {
+    let list = mgr.uni.list.get();
+    let mut col = Element::col().width_match().spacing(1);
+    if list.is_empty() {
+        return col.child(
+            Element::label(EMPTY_NOTE)
+                .font_size(12.0)
+                .fg_role(Role::TextMuted)
+                .width_match()
+                .max_lines(4)
+                .padding_xy(ROW_PAD_X, 6),
+        );
+    }
+    for d in list {
+        col = col.child(nav_row(mgr, d));
+    }
+    col
+}
+
+fn nav_row(mgr: &DictManagerState, d: UDictInfo) -> Element {
+    let (m_sel, m_click, m_menu) = (mgr.clone(), mgr.clone(), mgr.clone());
+    let (id_sel, id_click, id_menu) = (d.id.clone(), d.id.clone(), d.id.clone());
+    let on = signal(d.enabled);
+    let (m_on, id_on) = (mgr.clone(), d.id.clone());
+    let sub = nav_subtitle(&d);
+    selectable(
+        NAV_ROW_H,
+        move || m_sel.uni.current.get().as_deref() == Some(id_sel.as_str()),
+        move || m_click.select_universal(&id_click),
+        move |active| {
+            let (m_on, id_on) = (m_on.clone(), id_on.clone());
+            Element::row()
+                .width_match()
+                .height(NAV_ROW_H)
+                .corner(7.0)
+                .cross(Align::Center)
+                .spacing(4)
+                .padding_xy(ROW_PAD_X, 0)
+                .child(
+                    Element::row().width(20).cross(Align::Center).child(
+                        Element::checkbox("", on)
+                            .small()
+                            .tooltip("启用")
+                            .on_toggle(move |_| {
+                                let next = !on.get();
+                                on.set(next);
+                                if !m_on.set_universal_enabled(&id_on, next) {
+                                    on.set(!next);
+                                }
+                            }),
+                    ),
+                )
+                .child(
+                    Element::col()
+                        .weight(1.0)
+                        .spacing(2)
+                        .child(
+                            Element::label(d.label.clone())
+                                .font_size(12.5)
+                                .font_weight(500)
+                                .fg_role(if active {
+                                    Role::Accent
+                                } else {
+                                    Role::TextMuted
+                                })
+                                .max_lines(1)
+                                .truncate(Truncate::End)
+                                .width_match(),
+                        )
+                        .child(
+                            Element::label(sub.clone())
+                                .font_size(11.0)
+                                .fg_role(Role::TextDisabled)
+                                .max_lines(1)
+                                .truncate(Truncate::End)
+                                .width_match(),
+                        ),
+                )
+        },
+    )
+    .on_context_menu(move || m_menu.universal_menu_items(&id_menu))
+}
+
+/// 中栏底栏：删除、打开目录。
+pub(crate) fn build_nav_footer(mgr: &DictManagerState) -> Element {
+    let (m_del, e_del, m_dir) = (mgr.clone(), mgr.clone(), mgr.clone());
+    Element::col()
+        .width_match()
+        .child(Element::divider())
+        .child(
+            Element::row()
+                .width_match()
+                .cross(Align::Center)
+                .spacing(6)
+                .padding_xy(SIDE_PAD + ROW_PAD_X, 8)
+                .child(
+                    Element::button("删除")
+                        .small()
+                        .outline_soft()
+                        .weight(1.0)
+                        .enabled_when(move || e_del.uni.current.get().is_some())
+                        .on_click(move |_| {
+                            if let Some(id) = m_del.uni.current.get() {
+                                m_del.request_delete_universal(&id);
+                            }
+                        }),
+                )
+                .child(
+                    Element::button("打开目录")
+                        .small()
+                        .outline_soft()
+                        .weight(1.0)
+                        .on_click(move |_| m_dir.open_universal_dir()),
+                ),
+        )
+}
+
+impl DictManagerState {
+    /// 一个库的右键菜单（右键先选中它）。
+    pub fn universal_menu_items(&self, id: &str) -> Vec<MenuItem> {
+        self.select_universal(id);
+        let Some(d) = self.uni.list.get().into_iter().find(|d| d.id == id) else {
+            return Vec::new();
+        };
+        let (m_on, id_on, next) = (self.clone(), d.id.clone(), !d.enabled);
+        let (m_dir, m_del, id_del) = (self.clone(), self.clone(), d.id.clone());
+        vec![
+            MenuItem::run(
+                if d.enabled { "停用" } else { "启用" },
+                move |_| {
+                    m_on.set_universal_enabled(&id_on, next);
+                },
+                false,
+            ),
+            MenuItem::run("打开目录", move |_| m_dir.open_universal_dir(), false),
+            MenuItem::separator(),
+            MenuItem::run(
+                "删除…",
+                move |_| m_del.request_delete_universal(&id_del),
+                false,
+            )
+            .danger(),
+        ]
+    }
+}
+
+// ── 右栏 ─────────────────────────────────────────────────
+
+/// 右栏：标题行 + 信息卡 + 工具栏 + 词条表 + 分页。没有任何库时只有标题与一句说明。
+pub fn build_pane(mgr: &DictManagerState) -> Element {
+    let list = mgr.uni.list;
+    let has_list = move || !list.get().is_empty();
+    let err = mgr.uni.error;
+
+    let m_card = mgr.clone();
+    let card =
+        Element::host_signal(mgr.uni.card_epoch, move |_| build_info_card(&m_card)).width_match();
+
+    let empty = Element::col()
+        .width_match()
+        .cross(Align::Center)
+        .spacing(12)
+        .padding_xy(0, 60)
+        .child(
+            Element::label(EMPTY_NOTE)
+                .font_size(13.0)
+                .fg_role(Role::TextMuted)
+                .max_lines(3),
+        )
+        .visible_when(move || !has_list());
+
+    let content = Element::col()
+        .width_match()
+        .weight(1.0)
+        .spacing(12)
+        .child(card)
+        .child(build_toolbar(mgr))
+        .child(
+            crate::widgets::card_frame()
+                .width_match()
+                .weight(1.0)
+                .padding_xy(4, 2)
+                .clip()
+                .child(build_table(mgr)),
+        )
+        .child(build_pagination(mgr))
+        .visible_when(has_list);
+
+    let search_v = mgr.uni.search;
+    let m_se = mgr.clone();
+    Element::stack()
+        .fill()
+        .child(
+            Element::col()
+                .fill()
+                .bg_role(Role::SurfaceAlt)
+                .padding_xy(20, 16)
+                .spacing(12)
+                .child(pane_heading(mgr))
+                .child(
+                    Element::label_signal(err)
+                        .font_size(12.0)
+                        .fg_role(Role::Warning)
+                        .width_match()
+                        .max_lines(2)
+                        .visible_when(move || !err.get().is_empty()),
+                )
+                .child(empty)
+                .child(content),
+        )
+        .child(reactive_effect(
+            move || search_v.version(),
+            move || m_se.on_universal_search_changed(),
+        ))
+}
+
+/// 标题：「通用词库 · 选中的库名」（库名随 `card_epoch` 重建）。
+fn pane_heading(mgr: &DictManagerState) -> Element {
+    let m = mgr.clone();
+    let name = Element::host_signal(mgr.uni.card_epoch, move |_| {
+        let Some(d) = m.selected_universal() else {
+            return Element::leaf().width(0);
+        };
+        Element::row()
+            .height(30)
+            .cross(Align::Center)
+            .spacing(6)
+            .child(Element::label("·").font_size(14.0).fg_role(Role::TextMuted))
+            .child(
+                Element::label(d.label)
+                    .font_size(14.0)
+                    .fg_role(Role::TextMuted)
+                    .max_lines(1)
+                    .truncate(Truncate::End),
+            )
+    })
+    .weight(1.0);
+    Element::row()
+        .width_match()
+        .height(30)
+        .cross(Align::Center)
+        .spacing(6)
+        .child(
+            Element::label("通用词库")
+                .font_size(15.0)
+                .font_weight(600)
+                .fg_role(Role::Text)
+                .max_lines(1),
+        )
+        .child(name)
+}
+
+fn card_label(text: &str) -> Element {
+    Element::label(text)
+        .font_size(12.5)
+        .fg_role(Role::TextMuted)
+        .width(CARD_LABEL_W)
+}
+
+fn card_row(label: &str, value: Element) -> Element {
+    Element::row()
+        .width_match()
+        .cross(Align::Start)
+        .spacing(8)
+        .child(card_label(label))
+        .child(value.weight(1.0))
+}
+
+fn card_text(text: impl Into<String>, role: Role) -> Element {
+    Element::label(text.into())
+        .font_size(12.5)
+        .fg_role(role)
+        .max_lines(2)
+        .width_match()
+}
+
+/// 信息卡：来源、生效方案、派生状态（随 `card_epoch` 整体重建）。
+fn build_info_card(mgr: &DictManagerState) -> Element {
+    let Some(d) = mgr.selected_universal() else {
+        return Element::leaf().height(0);
+    };
+    let schemas = mgr.schemas.borrow().clone();
+    let mut card = crate::widgets::card_frame()
+        .width_match()
+        .padding_xy(14, 10)
+        .spacing(8)
+        .child(card_row("来源", card_text(origin_text(&d), Role::Text)));
+
+    let checks = scope_checks(&schemas, &d.off_schemas);
+    let scope = if checks.is_empty() {
+        card_text("没有能出码的方案（码表、拼音）", Role::TextMuted)
+    } else {
+        let mut flow = Element::flow().width_match().spacing(14).run_spacing(4);
+        for (sid, name, checked) in checks {
+            let sig = signal(checked);
+            let (m, id) = (mgr.clone(), d.id.clone());
+            flow = flow.child(Element::checkbox(name, sig).small().on_toggle(move |_| {
+                let next = !sig.get();
+                sig.set(next);
+                if !m.set_universal_scope(&id, &sid, next) {
+                    sig.set(!next);
+                }
+            }));
+        }
+        flow
+    };
+    card = card.child(card_row("生效方案", scope));
+
+    let lines = status_lines(&d, &schemas);
+    let status = if !d.enabled {
+        card_text("已停用，不生成编码", Role::TextMuted)
+    } else if lines.is_empty() {
+        card_text("没有生效的方案", Role::TextMuted)
+    } else {
+        let mut col = Element::col().width_match().spacing(2);
+        for (name, text, warn) in lines {
+            col = col.child(
+                Element::label(format!("{name}：{text}"))
+                    .font_size(12.5)
+                    .fg_role(if warn { Role::Warning } else { Role::Text })
+                    .max_lines(2)
+                    .width_match(),
+            );
+        }
+        col
+    };
+    card = card.child(card_row("派生状态", status));
+    if d.bad_lines > 0 {
+        card = card.child(card_text(
+            format!("⚠ 文件里有 {} 行格式不对，已跳过", d.bad_lines),
+            Role::Warning,
+        ));
+    }
+    card
+}
+
+/// 工具栏：搜索框靠右。
+fn build_toolbar(mgr: &DictManagerState) -> Element {
+    let small_h = windui::theme::current().metrics.control_h_sm;
+    Element::row()
+        .width_match()
+        .cross(Align::Center)
+        .spacing(8)
+        .child(Element::leaf().weight(1.0))
+        .child(
+            Element::text_input(mgr.uni.search, "搜索文字或拼音")
+                .height(small_h)
+                .width(SEARCH_MAX_W),
+        )
+}
+
+fn build_table(mgr: &DictManagerState) -> Element {
+    let cols: Vec<(String, f32)> = vec![
+        ("文字".into(), 2.4),
+        ("拼音".into(), 2.0),
+        ("权重".into(), 0.7),
+    ];
+    // 词条按文件顺序列，不提供排序：点表头不改任何东西。
+    let sort = signal(None);
+    Element::table_sortable_server(cols, mgr.uni.rows, sort, move |_, _| sort.set(None)).fill()
+}
+
+fn build_pagination(mgr: &DictManagerState) -> Element {
+    let (m_prev, e_prev, m_next, e_next) = (mgr.clone(), mgr.clone(), mgr.clone(), mgr.clone());
+    Element::row()
+        .width_match()
+        .cross(Align::Center)
+        .spacing(8)
+        .padding_xy(2, 4)
+        .child(
+            Element::label_signal(mgr.uni.page_text)
+                .font_size(11.5)
+                .fg_role(Role::TextMuted)
+                .max_lines(1)
+                .weight(1.0),
+        )
+        .child(
+            Element::button("‹ 上一页")
+                .small()
+                .outline_soft()
+                .enabled_when(move || e_prev.universal_has_prev())
+                .on_click(move |_| m_prev.universal_prev_page()),
+        )
+        .child(
+            Element::button("下一页 ›")
+                .small()
+                .outline_soft()
+                .enabled_when(move || e_next.universal_has_next())
+                .on_click(move |_| m_next.universal_next_page()),
+        )
+}

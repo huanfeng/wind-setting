@@ -156,6 +156,10 @@ fn is_bulk_method(method: &str) -> bool {
             | "dict.encodeWords"
             // 导入为分库：解析整份文件、出码（纯词列表）后整写一个分库文件
             | "userDicts.importAs"
+            // 通用词库：整份解析、整写（编辑也是取全量后整写）
+            | "universal.import"
+            | "universal.update"
+            | "universal.saveEntries"
             | "backup.create"
             | "backup.inspect"
             | "backup.restore"
@@ -3094,6 +3098,31 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
                   "issues": [{ "kind": "bad_lines", "lines": 1 }] }
             ])
         }
+        // 通用词库：一个本地库（码表已就绪、拼音还在派生），一个市场装的（停用）。
+        "universal.list" => json!([
+            { "id": "computer-terms", "label": "计算机术语", "enabled": true, "offSchemas": [],
+              "entries": 3, "badLines": 0, "file": "universal/computer-terms.dict.yaml",
+              "modified": false,
+              "status": [{ "dataSchema": "wubi86", "state": "ready", "rows": 3, "failed": 1 }] },
+            { "id": "chengyu", "label": "成语", "enabled": false, "offSchemas": ["wubi86"],
+              "entries": 2, "badLines": 0, "file": "universal/chengyu.dict.yaml",
+              "origin": { "kind": "market", "marketId": "chengyu", "version": "1.0",
+                          "sha256": "", "url": "https://market.windinput.com/api/v1/packages/chengyu/download.wpkg" },
+              "modified": true, "status": [] }
+        ]),
+        "universal.entries" => json!({ "items": [
+            { "text": "深度求索", "pinyin": "shen du qiu suo", "weight": 6000 },
+            { "text": "强依赖", "pinyin": null, "weight": 3000 },
+            { "text": "训练集", "pinyin": null, "weight": null }
+        ], "total": 3 }),
+        "universal.import" => json!({
+            "id": params.get("id").and_then(|v| v.as_str()).unwrap_or("new-dict"),
+            "entries": 2, "badLines": 0
+        }),
+        "universal.update" => json!({ "entries": 2, "badLines": 0 }),
+        "universal.saveEntries" => json!({ "entries": 3 }),
+        "universal.setEnabled" | "universal.setScope" | "universal.delete" => json!({ "ok": true }),
+        "universal.status" => json!([]),
         "userDicts.entries" => json!({ "items": [
             { "code": "yzwg", "text": "一针见血", "weight": 0, "enabled": true },
             { "code": "ggtt", "text": "一五一十", "weight": 0, "enabled": true }

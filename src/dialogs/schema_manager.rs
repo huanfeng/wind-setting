@@ -4194,7 +4194,7 @@ pub struct DictInfo {
 /// 生效值：enabled.unwrap_or(default_enabled.unwrap_or(false))——不写 `default_enabled` 视为未启用，
 /// 与引擎 `DictionarySpec::should_load` 同口径（此前这里按启用显示，界面勾着、实际没加载）。
 ///
-/// 用户分库（id 以 `user:` 开头）也登记在这里，但它们在词库窗的「用户词库 → 管理…」里管，
+/// 用户分库（`user:`）与通用词库（`universal:`）也登记在这里，但它们在词库窗里管，
 /// 不在此列出。
 fn parse_extension_dicts(cfg: &Value) -> Vec<DictInfo> {
     let Some(arr) = cfg.get("dictionaries").and_then(|v| v.as_array()) else {
@@ -4205,7 +4205,7 @@ fn parse_extension_dicts(cfg: &Value) -> Vec<DictInfo> {
         .filter(|d| {
             !d.get("id")
                 .and_then(|v| v.as_str())
-                .is_some_and(|id| id.starts_with("user:"))
+                .is_some_and(|id| id.starts_with("user:") || id.starts_with("universal:"))
         })
         .map(|d| {
             let default_enabled = d
@@ -7589,6 +7589,18 @@ mod ext_dict_tests {
             { "id": "main", "default": true },
             { "id": "dir:ext/成语.dict.yaml", "label": "成语" },
             { "id": "user:行业词", "label": "行业词", "enabled": true },
+        ]}));
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["dir:ext/成语.dict.yaml"]);
+    }
+
+    /// 通用词库（`universal:` 前缀）同样在词库窗里管。
+    #[test]
+    fn extension_dicts_skip_universal_dicts() {
+        let rows = parse_extension_dicts(&json!({ "dictionaries": [
+            { "id": "main", "default": true },
+            { "id": "dir:ext/成语.dict.yaml", "label": "成语" },
+            { "id": "universal:computer-terms", "label": "计算机术语", "enabled": true },
         ]}));
         let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, ["dir:ext/成语.dict.yaml"]);

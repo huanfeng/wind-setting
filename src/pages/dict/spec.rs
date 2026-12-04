@@ -62,6 +62,8 @@ pub enum WordCategory {
     SysDicts,
     /// 一本系统词库的只读词条（服务端分页 / 搜索 / 排序；行操作「加进用户词库」）。
     SysEntries,
+    /// 通用词库。右栏自成一套（信息卡 + 词条表，见 `universal_view`），不走通用表格。
+    Universal,
 }
 
 /// 导航子标签的逻辑单元：短语两级 + 方案内四类。映射到 (标题, 类别, 短语系统标志)。
@@ -79,6 +81,7 @@ pub enum LogicalTab {
     MailSuffix,
     UrlHistory,
     QuickHistory,
+    Universal,
 }
 
 impl LogicalTab {
@@ -97,6 +100,7 @@ impl LogicalTab {
             LogicalTab::MailSuffix => "邮箱后缀",
             LogicalTab::UrlHistory => "网址历史",
             LogicalTab::QuickHistory => "快捷输入历史",
+            LogicalTab::Universal => "通用词库",
         }
     }
     pub fn category(self) -> WordCategory {
@@ -113,6 +117,7 @@ impl LogicalTab {
             LogicalTab::MailSuffix => WordCategory::MailSuffix,
             LogicalTab::UrlHistory => WordCategory::UrlHistory,
             LogicalTab::QuickHistory => WordCategory::QuickHistory,
+            LogicalTab::Universal => WordCategory::Universal,
         }
     }
     /// 短语两级：Some(true)=系统，Some(false)=用户；非短语=None。
@@ -140,6 +145,7 @@ impl LogicalTab {
             LogicalTab::MailSuffix => "mail-suffix",
             LogicalTab::UrlHistory => "url-history",
             LogicalTab::QuickHistory => "quick-history",
+            LogicalTab::Universal => "universal",
         }
     }
 
@@ -157,6 +163,7 @@ impl LogicalTab {
         LogicalTab::MailSuffix,
         LogicalTab::UrlHistory,
         LogicalTab::QuickHistory,
+        LogicalTab::Universal,
     ];
 
     /// 由 `--type` 取值反查（大小写不敏感）。`dict` 是 `user-dict` 的顺手别名。
@@ -366,6 +373,13 @@ impl WordRow {
                 text: s("text"),
                 weight: i("weight"),
                 table: s("table"),
+                ..Default::default()
+            },
+            // 通用词库的词条：拼音放 `code`（右栏自己渲染，这里只为穷尽）。
+            WordCategory::Universal => WordRow {
+                code: s("pinyin"),
+                text: s("text"),
+                weight: i("weight"),
                 ..Default::default()
             },
             // 字符集分类：`text` 存显示名，`code` 存 key（写回 RPC 用的是 key）。
@@ -1775,8 +1789,40 @@ pub fn spec_for(cat: WordCategory) -> &'static CategorySpec {
         WordCategory::QuickHistory => &SPEC_QUICK_HISTORY,
         WordCategory::SysDicts => &SPEC_SYS_DICTS,
         WordCategory::SysEntries => &SPEC_SYS_ENTRIES,
+        WordCategory::Universal => &SPEC_UNIVERSAL,
     }
 }
+
+const COLS_UNIVERSAL: &[ColumnSpec] = &[
+    ColumnSpec {
+        header: "文字",
+        weight: 2.4,
+        field: WordField::Text,
+    },
+    ColumnSpec {
+        header: "拼音",
+        weight: 2.0,
+        field: WordField::Code,
+    },
+    ColumnSpec {
+        header: "权重",
+        weight: 0.7,
+        field: WordField::Weight,
+    },
+];
+
+/// 通用词库：只为占住类别（标题、列表头），数据与操作都在 `universal` 里，不走这套 RPC。
+const SPEC_UNIVERSAL: CategorySpec = CategorySpec {
+    category: WordCategory::Universal,
+    title: "通用词库",
+    scoped_by_schema: false,
+    paged: false,
+    searchable: false,
+    client_search: false,
+    columns: COLS_UNIVERSAL,
+    ops: OpFlags::NONE,
+    rpc: RpcNames::EMPTY,
+};
 
 #[cfg(test)]
 mod tests {
@@ -1806,16 +1852,17 @@ mod tests {
                 LogicalTab::MailSuffix => 9,
                 LogicalTab::UrlHistory => 10,
                 LogicalTab::QuickHistory => 11,
+                LogicalTab::Universal => 12,
             }
         }
         assert_eq!(
             LogicalTab::ALL.len(),
-            12,
+            13,
             "加了新的 LogicalTab 变体就要加进 ALL，否则 --type 反查不到它"
         );
         let mut seen: Vec<usize> = LogicalTab::ALL.iter().map(|t| seq(*t)).collect();
         seen.sort_unstable();
-        assert_eq!(seen, (0..12).collect::<Vec<_>>(), "ALL 里有重复或缺项");
+        assert_eq!(seen, (0..13).collect::<Vec<_>>(), "ALL 里有重复或缺项");
 
         // 每个 cli_id 都能反查回自己——大小写不敏感那条也顺带覆盖。
         for t in LogicalTab::ALL {
