@@ -305,15 +305,19 @@ pub fn build_page_for(mgr: DictManagerState) -> Element {
 
     // 通用词库域的右栏自成一套（见 `universal_view`），与通用表格二选一。
     let (v_main, v_uni) = (mgr.clone(), mgr.clone());
-    let main_col = main_col.visible_when(move || !v_main.in_universal());
+    let v_pset = mgr.clone();
+    let main_col = main_col.visible_when(move || !v_main.in_universal() && !v_main.pset_open());
     let uni_pane =
         super::universal_view::build_pane(&mgr).visible_when(move || v_uni.in_universal());
+    let pset_pane =
+        super::phrase_sets_view::build_pane(&mgr).visible_when(move || v_pset.pset_open());
 
     // effect/toast 为不可见/浮层节点，叠在 stack 里避免占据 col 间距。
     Element::stack()
         .fill()
         .child(main_col)
         .child(uni_pane)
+        .child(pset_pane)
         .child(effect)
         .child(search_effect)
         .child(temp_filter_effect)

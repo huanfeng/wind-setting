@@ -3123,6 +3123,29 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
         "universal.saveEntries" => json!({ "entries": 3 }),
         "universal.setEnabled" | "universal.setScope" | "universal.delete" => json!({ "ok": true }),
         "universal.status" => json!([]),
+        // 短语集：一个本地的，一个市场装的（本地改过、含运行指令）。
+        "phraseSets.list" => json!([
+            { "id": "my-phrases", "label": "我的短语", "enabled": true, "entries": 3,
+              "effects": 0, "file": "phrase_sets/my-phrases.toml", "modified": false },
+            { "id": "cmds", "label": "常用命令", "enabled": false, "entries": 5, "effects": 2,
+              "file": "phrase_sets/cmds.toml",
+              "origin": { "kind": "market", "marketId": "cmds", "version": "1.0",
+                          "sha256": "", "url": "https://market.windinput.com/api/v1/packages/cmds/download.wpkg" },
+              "modified": true }
+        ]),
+        "phraseSets.preview" => json!({
+            "label": "常用命令", "entries": 5, "effects": 2,
+            "examples": [
+                { "code": "ie", "text": "$[open(https://example.com)]", "functions": ["open"] },
+                { "code": "sh", "text": "$[proc.run(calc)]", "functions": ["proc.run"] }
+            ]
+        }),
+        "phraseSets.import" => json!({
+            "id": params.get("id").and_then(|v| v.as_str()).unwrap_or("new-set"),
+            "entries": 5
+        }),
+        "phraseSets.update" => json!({ "entries": 5 }),
+        "phraseSets.setEnabled" | "phraseSets.delete" => json!({ "ok": true }),
         "userDicts.entries" => json!({ "items": [
             { "code": "yzwg", "text": "一针见血", "weight": 0, "enabled": true },
             { "code": "ggtt", "text": "一五一十", "weight": 0, "enabled": true }

@@ -11,6 +11,8 @@ pub mod category_nav;
 pub mod charset_new;
 pub mod dialogs;
 pub mod file_edit;
+pub mod phrase_sets;
+pub mod phrase_sets_view;
 pub mod reactive;
 pub mod sidebar;
 pub mod spec;

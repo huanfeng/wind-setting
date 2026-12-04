@@ -2617,6 +2617,55 @@ impl AppState {
         st.dict_download_task.set(Some(task));
     }
 
+    /// 协议 `windinput://import/phrases`：后台下载短语集，完成后打开词库窗的「命令短语」域
+    /// 弹安装（或更新）确认框。与词库共用一个下载位。
+    pub fn start_phrases_download(
+        app: &Rc<RefCell<AppState>>,
+        req: crate::protocol::ProtocolRequest,
+    ) {
+        let st = app.borrow();
+        if st.dict_download_task.get().is_some() {
+            st.notify_err("上一个短语集还在下载，请稍候再试");
+            return;
+        }
+        if let Err(e) = crate::schema_url_import::check_official_url_as(&req.url, "短语集") {
+            st.notify_err(e);
+            return;
+        }
+        if req.id.trim().is_empty() {
+            st.notify_err("链接缺少短语集 id，没有安装");
+            return;
+        }
+        st.feedback.set(Some((
+            ToastKind::Info,
+            "正在下载短语集，完成后在词库窗确认安装".to_string(),
+        )));
+        let pkg = crate::pages::dict::universal_market::MarketPkg {
+            id: req.id,
+            version: req.version,
+            url: req.url.clone(),
+            name: req.name,
+        };
+        let url = req.url;
+        let app_done = app.clone();
+        let task = st.net.spawn(
+            move |cancel| crate::dict_url_import::download_dict(&url, cancel),
+            move |res| {
+                let st = app_done.borrow();
+                st.dict_download_task.set(None);
+                match res {
+                    Some(Ok(content)) => {
+                        st.dict_mgr.open_pset_install(pkg, content);
+                        st.request_dict_window(true);
+                    }
+                    Some(Err(e)) => st.notify_err(e),
+                    None => st.notify_err("下载线程异常中断"),
+                }
+            },
+        );
+        st.dict_download_task.set(Some(task));
+    }
+
     pub fn set_pending_theme_import(&self, url: String, name: String, id: String, version: String) {
         self.pending_theme_import_url.set(url);
         self.pending_theme_import_name.set(name);

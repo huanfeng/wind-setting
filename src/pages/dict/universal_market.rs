@@ -40,7 +40,7 @@ pub(crate) fn check_market_content(content: &str) -> Result<usize, String> {
     }
 }
 
-fn origin_json(pkg: &MarketPkg) -> Value {
+pub(crate) fn origin_json(pkg: &MarketPkg) -> Value {
     json!({ "kind": "market", "marketId": pkg.id, "version": pkg.version, "url": pkg.url })
 }
 
@@ -84,6 +84,7 @@ pub struct MarketState {
 impl DictManagerState {
     /// 注入后台网络任务（`AppState` 构造时调一次）。
     pub(crate) fn set_universal_net(&self, net: Rc<NetTasks>) {
+        self.set_pset_net(net.clone());
         *self.uni.market.net.borrow_mut() = Some(net);
     }
 

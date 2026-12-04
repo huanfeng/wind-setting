@@ -1,5 +1,5 @@
 //! `windinput://` 协议解析 + 注册。
-//! 格式:`windinput://import/<kind>?url=<https>&name=<可选>&id=<市场条目ID>&v=<版本号>`,kind∈theme/schema/dict/extdict。
+//! 格式:`windinput://import/<kind>?url=<https>&name=<可选>&id=<市场条目ID>&v=<版本号>`,kind∈theme/schema/dict/extdict/phrases。
 
 /// 协议导入请求(解析结果)。
 pub struct ProtocolRequest {
@@ -12,7 +12,7 @@ pub struct ProtocolRequest {
     pub version: String,
 }
 
-const KINDS: &[&str] = &["theme", "schema", "dict", "extdict"];
+const KINDS: &[&str] = &["theme", "schema", "dict", "extdict", "phrases"];
 
 /// 解析 + 校验协议 URL。非法返回 Err(原因)。
 pub fn parse_protocol_url(raw: &str) -> Result<ProtocolRequest, String> {
@@ -514,6 +514,24 @@ mod tests {
             "便携版不碰宿主机注册表"
         );
         assert!(!should_self_heal_on_startup(true, false));
+    }
+
+    #[test]
+    fn phrases_kind_is_routed_with_market_fields() {
+        let r = parse_protocol_url(
+            "windinput://import/phrases?url=https%3A%2F%2Fmarket.windinput.com%2Fa&id=cmds&v=2&name=%E5%91%BD%E4%BB%A4",
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                r.kind.as_str(),
+                r.id.as_str(),
+                r.version.as_str(),
+                r.name.as_str()
+            ),
+            ("phrases", "cmds", "2", "命令")
+        );
+        assert_eq!(r.url, "https://market.windinput.com/a");
     }
 
     #[test]

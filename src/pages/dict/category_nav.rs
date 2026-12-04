@@ -200,6 +200,9 @@ impl DictManagerState {
     /// 节点是否选中。组标题从不高亮（选中的是它下面的主词库）。右栏开着系统词库时只有
     /// 「词库列表」高亮。
     pub fn is_nav_selected(&self, node: &NavNode) -> bool {
+        if self.psets.current.get().is_some() {
+            return false;
+        }
         if self.cats.open.get() {
             return *node == NavNode::SysList;
         }
@@ -219,11 +222,13 @@ impl DictManagerState {
         match node {
             NavNode::LibGroup(_) | NavNode::Heading | NavNode::SysGroup => return,
             NavNode::SysList => {
+                self.clear_pset_selection();
                 self.open_sys_cats();
                 return;
             }
             _ => {}
         }
+        self.clear_pset_selection();
         // 先收起系统词库再选分库：选分库会按「当前类别」重载
         let was_open = self.cats.open.get();
         self.cats.close();
@@ -389,6 +394,9 @@ fn build_nav_footer(mgr: &DictManagerState) -> Option<Element> {
     if mgr.in_universal() {
         return Some(super::universal_view::build_nav_footer(mgr));
     }
+    if mgr.in_phrase_domain() {
+        return Some(super::phrase_sets_view::build_nav_footer(mgr));
+    }
     if !mgr.has_nav_stats() {
         return None;
     }
@@ -462,6 +470,9 @@ fn build_list(mgr: &DictManagerState) -> Element {
         } else {
             nav_row(mgr, e)
         });
+    }
+    if mgr.in_phrase_domain() {
+        col = col.child(super::phrase_sets_view::build_nav_group(mgr));
     }
     col
 }
@@ -1018,9 +1029,12 @@ mod tests {
             // 取数前标题用左栏的方案名，回包后换成 core 给的
             assert_eq!(st.stats.view.borrow().title, "五笔 86");
 
-            st.domain.set(super::super::state::DOMAIN_PHRASE);
+            st.domain.set(super::super::state::DOMAIN_QUICK);
             assert!(!st.has_nav_stats(), "全局域没有系统词库");
             assert!(build_nav_footer(&st).is_none(), "全局域不出整条栏");
+            // 命令短语域的底栏是「导入短语集」，不是词库统计
+            st.domain.set(super::super::state::DOMAIN_PHRASE);
+            assert!(build_nav_footer(&st).is_some());
         });
     }
 
