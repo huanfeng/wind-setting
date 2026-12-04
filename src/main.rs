@@ -301,7 +301,34 @@ fn single_instance_app_id(add_word: bool) -> String {
     }
 }
 
+/// Wayland 会话里没指定后端时，是否默认走原生 Wayland。
+///
+/// windui 未设 `WINDUI_BACKEND` 时一律走 X11（Wayland 会话经 XWayland），鼠标样式、缩放
+/// 会和系统不一致。设置端没有托盘、全局热键和文件拖出，不吃原生 Wayland 的限制；
+/// 连不上合成器时 windui 自己回退 X11。用户显式写了值（含 `x11`）就不动。
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn wants_native_wayland(
+    backend: Option<&str>,
+    wayland_display: Option<&str>,
+    wayland_socket: Option<&str>,
+) -> bool {
+    let set = |v: Option<&str>| v.is_some_and(|s| !s.is_empty());
+    !set(backend) && (set(wayland_display) || set(wayland_socket))
+}
+
 fn main() {
+    #[cfg(target_os = "linux")]
+    {
+        let var = |k: &str| std::env::var(k).ok();
+        if wants_native_wayland(
+            var("WINDUI_BACKEND").as_deref(),
+            var("WAYLAND_DISPLAY").as_deref(),
+            var("WAYLAND_SOCKET").as_deref(),
+        ) {
+            // SAFETY: main 入口、尚未起任何线程。
+            unsafe { std::env::set_var("WINDUI_BACKEND", "wayland") };
+        }
+    }
     // mode::init 必须最先执行：logger 的目录路径和 RPC 管道名均依赖它。
     let args: Vec<String> = std::env::args().collect();
     mode::init(&args);
@@ -909,6 +936,21 @@ fn route_protocol(raw: &str, state: &Rc<RefCell<state::AppState>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wayland_session_defaults_to_native_backend() {
+        assert!(wants_native_wayland(None, Some("wayland-0"), None));
+        assert!(wants_native_wayland(Some(""), None, Some("3")));
+        assert!(!wants_native_wayland(None, None, None), "X11 会话不动");
+        assert!(!wants_native_wayland(None, Some(""), None));
+        // 用户显式指定（含 x11）一律尊重。
+        assert!(!wants_native_wayland(Some("x11"), Some("wayland-0"), None));
+        assert!(!wants_native_wayland(
+            Some("wayland"),
+            Some("wayland-0"),
+            None
+        ));
+    }
 
     /// ★ 重建出来的主窗必须自己挂快捷键：`App::on_shortcut` 只归首个主窗，子窗（含关掉后
     /// 重开的设置窗）只认自己的 `Window::on_shortcut`。漏挂的后果是关窗再从托盘 / 二次实例
