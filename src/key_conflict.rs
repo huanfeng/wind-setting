@@ -76,7 +76,7 @@ fn pair_level(id_a: &str, id_b: &str) -> ConflictLevel {
 
 /// 一对分组同键是否**本就如此设计**、不算冲突。
 ///
-/// 目前唯一一条：快捷输入选词键 × 置顶词条（出厂同为 `ctrl+number`）。内核在快捷输入里先判
+/// 目前唯一一条：快捷输入选词键 × 置顶词条（默认同为 `ctrl+number`）。内核在快捷输入里先判
 /// 选词（`try_quick_input_select` 排在 `handle_candidate_action_hotkey` 之前），而置顶在快捷
 /// 输入里本就无事可做（历史候选只认删除，见 core `quick_format_or_history_op`）；快捷输入之外
 /// 选词键不生效、照旧置顶——谁也不遮谁。

@@ -11,9 +11,9 @@
 //!
 //! # 格值与写回
 //!
-//! 每格显示的是**用户值，否则出厂值，否则不写**；选了什么就按 [`write_choice`] 写回：
-//! 与出厂值相同即删键（配置里只留差异），「跟随」写 `inherit`（横排不写本就是跟随，
-//! 只在有出厂值的格上才要写），「不显示」写 `none`，竖排「同横排」删键。横排为主：竖排
+//! 每格显示的是**用户值，否则默认值，否则不写**；选了什么就按 [`write_choice`] 写回：
+//! 与默认值相同即删键（配置里只留差异），「跟随」写 `inherit`（横排不写本就是跟随，
+//! 只在有默认值的格上才要写），「不显示」写 `none`，竖排「同横排」删键。横排为主：竖排
 //! 没写 = 同本行横排。实际落到哪个模板由 core 的 `comment.library` 按草稿算（与输入时同一条
 //! 解析链），格子据此显示「跟随 · 编码提示」「同横排 · 编码提示」。分配表的界面在
 //! [`crate::dialogs::comment_assign`]。
@@ -147,14 +147,14 @@ impl Scope {
         }
     }
 
-    /// 出厂分配里有这一项。
+    /// 默认分配里有这一项。
     pub fn in_factory(&self, system: &CommentAssign) -> bool {
         *self != Scope::Global && self.cells(system).is_some()
     }
 }
 
-/// 出厂项被删除：用户格四格都写 `inherit`。存储上与「两态都跟随」只差在没值的出厂格也写了
-/// `inherit`，界面据此把它当成已删除、不再列出。出厂四格都写满的项，两态都切成跟随也是这个
+/// 默认项被删除：用户格四格都写 `inherit`。存储上与「两态都跟随」只差在没值的默认格也写了
+/// `inherit`，界面据此把它当成已删除、不再列出。默认四格都写满的项，两态都切成跟随也是这个
 /// 形态——那时两者的效果本就相同（整项按上级显示），当成已删除不丢任何设置。
 pub fn deleted_factory(user: &CommentAssign, system: &CommentAssign, scope: &Scope) -> bool {
     scope.in_factory(system)
@@ -163,8 +163,8 @@ pub fn deleted_factory(user: &CommentAssign, system: &CommentAssign, scope: &Sco
             .is_some_and(|c| Col::ALL.iter().all(|col| col.get(c) == Some("inherit")))
 }
 
-/// 出厂与用户分配里出现过的覆盖项（不含全局），按方案类型、方案、模式排；`with_deleted`
-/// 为假时略去已删除的出厂项。
+/// 默认与用户分配里出现过的覆盖项（不含全局），按方案类型、方案、模式排；`with_deleted`
+/// 为假时略去已删除的默认项。
 fn scopes_in(user: &CommentAssign, system: &CommentAssign, with_deleted: bool) -> Vec<Scope> {
     let union = |a: &std::collections::BTreeMap<String, CommentCells>,
                  b: &std::collections::BTreeMap<String, CommentCells>| {
@@ -191,7 +191,7 @@ pub fn override_rows(user: &CommentAssign, system: &CommentAssign) -> Vec<Scope>
     scopes_in(user, system, false)
 }
 
-/// 已删除的出厂项（列表下方提示可找回）。
+/// 已删除的默认项（列表下方提示可找回）。
 pub fn deleted_rows(user: &CommentAssign, system: &CommentAssign) -> Vec<Scope> {
     scopes_in(user, system, true)
         .into_iter()
@@ -213,7 +213,7 @@ pub enum Choice {
     SameAsHorizontal,
 }
 
-/// 一格的原始值：用户值，否则出厂值，否则不写。
+/// 一格的原始值：用户值，否则默认值，否则不写。
 fn raw_cell<'a>(
     user: &'a CommentAssign,
     system: &'a CommentAssign,
@@ -257,7 +257,7 @@ pub fn shown_choice(
     }
 }
 
-/// 选中 `choice` 后写回用户分配：删键就能显示成 `choice`（与出厂相同、横排跟随、竖排同横排、
+/// 选中 `choice` 后写回用户分配：删键就能显示成 `choice`（与默认相同、横排跟随、竖排同横排、
 /// 本行横排没值时的竖排跟随）就删键；否则模板写 id、不显示写 `none`、跟随写 `inherit`。
 pub fn write_choice(
     user: &mut CommentAssign,
@@ -274,13 +274,13 @@ pub fn write_choice(
         Choice::Template(id) => id.clone(),
         Choice::Hide => "none".to_string(),
         Choice::Follow => "inherit".to_string(),
-        // 出厂写了竖排值、或本行横排没值时给不出同横排（选项里也不列）。
+        // 默认写了竖排值、或本行横排没值时给不出同横排（选项里也不列）。
         Choice::SameAsHorizontal => return,
     };
     col.set(scope.cells_mut(user), Some(raw));
 }
 
-/// 加一项覆盖（两态先跟随上级）；删过的出厂项重新加回来即恢复出厂。已列出的不重复加，
+/// 加一项覆盖（两态先跟随上级）；删过的默认项重新加回来即恢复默认。已列出的不重复加，
 /// 返回是否加了。
 pub fn add_row(user: &mut CommentAssign, system: &CommentAssign, scope: &Scope) -> bool {
     if *scope == Scope::Global || override_rows(user, system).contains(scope) {
@@ -294,7 +294,7 @@ pub fn add_row(user: &mut CommentAssign, system: &CommentAssign, scope: &Scope) 
     true
 }
 
-/// 删掉一项覆盖，之后这一项按上级显示：用户加的整段删掉，出厂项四格写 `inherit`
+/// 删掉一项覆盖，之后这一项按上级显示：用户加的整段删掉，默认项四格写 `inherit`
 /// （见 [`deleted_factory`]）。全局删不掉，返回 false。
 pub fn delete_row(user: &mut CommentAssign, system: &CommentAssign, scope: &Scope) -> bool {
     if *scope == Scope::Global {
@@ -315,7 +315,7 @@ pub fn delete_row(user: &mut CommentAssign, system: &CommentAssign, scope: &Scop
     }
 }
 
-/// 恢复出厂：清掉这一项的用户格。
+/// 恢复默认：清掉这一项的用户格。
 pub fn restore_factory(user: &mut CommentAssign, scope: &Scope) {
     match scope {
         Scope::Global => user.global = CommentCells::default(),
@@ -331,7 +331,7 @@ pub fn restore_factory(user: &mut CommentAssign, scope: &Scope) {
     }
 }
 
-/// 这一行有没有用户格（「恢复出厂」可不可点）。
+/// 这一行有没有用户格（「恢复默认」可不可点）。
 pub fn has_user_cells(user: &CommentAssign, scope: &Scope) -> bool {
     scope
         .cells(user)
@@ -379,7 +379,7 @@ pub fn state_follows(
         .all(|c| matches!(raw_cell(user, system, scope, *c), None | Some("inherit")))
 }
 
-/// 这一态改为跟随上级：出厂有值的格写 `inherit`，其余删键。
+/// 这一态改为跟随上级：默认有值的格写 `inherit`，其余删键。
 pub fn set_state_follow(
     user: &mut CommentAssign,
     system: &CommentAssign,
@@ -397,7 +397,7 @@ pub fn set_state_follow(
 }
 
 /// 这一态改为自定义：横排先填上级此刻的生效值 `inherited`（模板 id 或 `none`），竖排同横排。
-/// 出厂写了竖排值时删键会落回出厂值，就把竖排写成与横排相同。已是自定义的不动。
+/// 默认写了竖排值时删键会落回默认值，就把竖排写成与横排相同。已是自定义的不动。
 pub fn set_state_custom(
     user: &mut CommentAssign,
     system: &CommentAssign,
@@ -438,7 +438,7 @@ pub(super) fn rename_references(user: &mut CommentAssign, from: &str, to: &str) 
     n
 }
 
-/// 引用 `id` 的格数：用户格，加上没被用户格盖住的出厂格。
+/// 引用 `id` 的格数：用户格，加上没被用户格盖住的默认格。
 pub fn reference_count(user: &CommentAssign, system: &CommentAssign, id: &str) -> usize {
     let mut scopes = vec![Scope::Global];
     scopes.extend(scopes_in(user, system, true));
@@ -485,7 +485,7 @@ pub struct TplInfo {
     pub id: String,
     pub name: String,
     pub text: String,
-    /// 选模板时显示的一句说明（出厂编码模板带；用户模板通常为空）。
+    /// 选模板时显示的一句说明（默认编码模板带；用户模板通常为空）。
     pub desc: String,
     pub origin: Origin,
 }
@@ -623,7 +623,7 @@ pub fn unique_template_id(base: &str, taken: &[&str]) -> String {
 /// 跟随是整态的开关（[`set_state_follow`]），不在格里选。当前值不在列表里（库里没有的模板、
 /// 手写配置里「只改竖排」留下的横排跟随）时追加在末尾，免得一打开就被改成别的值。
 ///
-/// - 出厂写了竖排值的格不给「同横排」：同横排即删用户键，删了落回的是出厂竖排值而不是横排。
+/// - 默认写了竖排值的格不给「同横排」：同横排即删用户键，删了落回的是默认竖排值而不是横排。
 /// - 本行横排没值的竖排格不给「同横排」：那时删键是跟随下一层。
 pub(super) fn cell_options(
     lib: &LibraryInfo,
@@ -844,8 +844,8 @@ pub struct CommentSettingsUi {
     /// 分配表「添加覆盖」的选择框。
     pub(super) pick: crate::dialogs::comment_assign::AddPicker,
     pub(super) names: Rc<RefCell<Names>>,
-    /// 出厂分配：写回时判「与出厂相同」的基准。首次拉到就定下，之后的刷新失败也不会把它
-    /// 换成空表（空表会让出厂格上的「跟随」变成删键、静默回到出厂值）。
+    /// 默认分配：写回时判「与默认相同」的基准。首次拉到就定下，之后的刷新失败也不会把它
+    /// 换成空表（空表会让默认格上的「跟随」变成删键、静默回到默认值）。
     system: Rc<RefCell<Option<CommentAssign>>>,
 }
 
@@ -897,7 +897,7 @@ impl CommentSettingsUi {
         ));
     }
 
-    /// 拉取失败时保留上一次的结果（表格不塌、出厂基准不变），只记日志。
+    /// 拉取失败时保留上一次的结果（表格不塌、默认基准不变），只记日志。
     pub(super) fn apply_reply(&self, reply: Result<Value, String>) {
         let v = match reply {
             Ok(v) => v,
@@ -1230,7 +1230,7 @@ mod tests {
         }
     }
 
-    /// 出厂（横排为主）：全局两格、码表详细横、临时英文默认横 = none。
+    /// 默认（横排为主）：全局两格、码表详细横、临时英文默认横 = none。
     fn system() -> CommentAssign {
         let mut a = CommentAssign {
             global: cells(None, Some("code_hint"), None, Some("detail_full")),
@@ -1279,7 +1279,7 @@ mod tests {
         );
         write_choice(&mut user, &sys, &t, Col::DefaultH, &Choice::Follow);
         assert_eq!(shown_choice(&user, &sys, &t, Col::DefaultV), Choice::Follow);
-        // 出厂写了横排的行：竖排没写即同横排。
+        // 默认写了横排的行：竖排没写即同横排。
         let g = Scope::Global;
         assert_eq!(
             shown_choice(&user, &sys, &g, Col::DefaultV),
@@ -1287,7 +1287,7 @@ mod tests {
         );
     }
 
-    /// 全局默认·竖设了「拼音」：码表行（只出厂写了详细·横）的默认·竖是跟随、落到拼音；
+    /// 全局默认·竖设了「拼音」：码表行（只默认写了详细·横）的默认·竖是跟随、落到拼音；
     /// 码表行默认·横设值后，默认·竖变成同横排。
     #[test]
     fn vertical_follows_global_vertical_until_row_horizontal_is_set() {
@@ -1358,7 +1358,7 @@ mod tests {
         );
     }
 
-    /// 每种选项写回后再读出来是同一个选项（用户行与出厂行各一遍）。
+    /// 每种选项写回后再读出来是同一个选项（用户行与默认行各一遍）。
     #[test]
     fn write_choice_round_trips() {
         let sys = system();
@@ -1415,7 +1415,7 @@ mod tests {
         assert_eq!(
             user.by_type["codetable"].detail_horizontal.as_deref(),
             Some("inherit"),
-            "出厂格：写 inherit 才压得过出厂值"
+            "默认格：写 inherit 才压得过默认值"
         );
         assert_eq!(shown_choice(&user, &sys, &t, Col::DetailH), Choice::Follow);
     }
@@ -1439,8 +1439,8 @@ mod tests {
             Col::DefaultH,
             &Choice::Template("code_hint".into()),
         );
-        assert_eq!(user.global, CommentCells::default(), "选回出厂值即删键");
-        // 出厂本就是 none 的格选不显示：不写。
+        assert_eq!(user.global, CommentCells::default(), "选回默认值即删键");
+        // 默认本就是 none 的格选不显示：不写。
         write_choice(
             &mut user,
             &sys,
@@ -1498,7 +1498,7 @@ mod tests {
         );
     }
 
-    /// 改标识：用户格里的引用改写；引用计数含没被盖住的出厂格。
+    /// 改标识：用户格里的引用改写；引用计数含没被盖住的默认格。
     #[test]
     fn rename_rewrites_user_references() {
         let mut user = CommentAssign::default();
@@ -1521,7 +1521,7 @@ mod tests {
         assert_eq!(reference_count(&user, &system(), "a"), 0);
         assert!(
             reference_count(&user, &system(), "code_hint") >= 1,
-            "出厂格也算"
+            "默认格也算"
         );
     }
 
@@ -1748,7 +1748,7 @@ mod tests {
         unsafe { std::env::remove_var("WIND_RPC_MOCK") };
     }
 
-    /// 全局行不给跟随；出厂写了竖排值的格不给同横排；横排格从不给同横排。
+    /// 全局行不给跟随；默认写了竖排值的格不给同横排；横排格从不给同横排。
     #[test]
     fn options_drop_follow_and_same_as_horizontal_over_factory_vertical() {
         let mut lib = LibraryInfo::default();
@@ -1773,11 +1773,11 @@ mod tests {
         let v2 = cell_options(&lib, &user, &t, Col::DetailV, &Choice::SameAsHorizontal);
         assert!(
             v2.contains(&Choice::SameAsHorizontal),
-            "出厂没写竖排的格照给"
+            "默认没写竖排的格照给"
         );
     }
 
-    /// mock（core 的出厂文件与解析链原样）横排为主：出厂写横排格，竖排没写同本行横排。
+    /// mock（core 的默认文件与解析链原样）横排为主：默认写横排格，竖排没写同本行横排。
     #[test]
     fn mock_library_is_horizontal_primary() {
         let lib = library_from_value(&crate::rpc::mock_reply("comment.library", &json!({})));
@@ -1844,7 +1844,7 @@ mod tests {
         unsafe { std::env::remove_var("WIND_RPC_MOCK") };
     }
 
-    /// 刷新失败：保留上次结果；出厂基准是播种时定下的，出厂格上选跟随仍写 inherit。
+    /// 刷新失败：保留上次结果；默认基准是播种时定下的，默认格上选跟随仍写 inherit。
     #[test]
     fn failed_refresh_keeps_view_and_factory_baseline() {
         let _g = crate::rpc::ENV_LOCK
@@ -1858,7 +1858,7 @@ mod tests {
         ui.apply_reply(Err("core 未连接".into()));
         assert_eq!(ui.lib(), before, "失败不覆盖上次结果");
 
-        // 即便库视图被清空，写回仍以播种时的出厂分配为基准。
+        // 即便库视图被清空，写回仍以播种时的默认分配为基准。
         ui.view.set(vec![LibraryInfo::default()]);
         let t = Scope::Type("codetable".into());
         ui.choose(&t, Col::DetailH, &Choice::Follow);

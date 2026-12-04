@@ -1729,7 +1729,7 @@ mod tests {
     /// windui 的 `.small()` / `.outline_soft()` 是 Button/CheckBox/Switch 专属，落到别的
     /// widget 上会在 debug 构建下当场 `debug_assert!(false)`，而编译期一律放行
     /// （`every_settings_section_builds_without_panicking` 防的就是这个）。
-    /// 行区只在列表非空时才走到，出厂配置是空数组 ⇒ 不造几行进去就永远测不到那段。
+    /// 行区只在列表非空时才走到，默认配置是空数组 ⇒ 不造几行进去就永远测不到那段。
     #[test]
     fn dialog_builds_with_rows() {
         let ui = CommentDictsUi::new();
@@ -1745,7 +1745,7 @@ mod tests {
 
     /// 自动项行与「选择词库」弹层同样要能构建。
     ///
-    /// 两段都只在数据非空时才走到（出厂配置是空数组、mock 之外没有 files），
+    /// 两段都只在数据非空时才走到（默认配置是空数组、mock 之外没有 files），
     /// 不造几条进去就永远测不到 —— 而 windui 的 `.small()` / `.outline_soft()` 落到
     /// 非 Button/CheckBox/Switch 上是 debug 期 `debug_assert!(false)`，编译期一律放行。
     #[test]
@@ -1846,7 +1846,7 @@ mod tests {
         );
     }
 
-    /// 空列表同样要能构建（出厂状态就是这一支）。
+    /// 空列表同样要能构建（默认状态就是这一支）。
     #[test]
     fn dialog_builds_when_empty() {
         let ui = CommentDictsUi::new();

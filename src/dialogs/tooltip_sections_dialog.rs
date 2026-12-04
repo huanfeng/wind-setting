@@ -20,16 +20,16 @@
 //! # ★ 写回在原对象上 insert，且六个字段一律写全
 //!
 //! 在 [`SectionRow::raw`] 上 insert 是为了不吃掉本屏不认识的字段（同注释词库那屏）。
-//! 六个字段一律写全，是为了**与出厂列表逐字段可比**：core 保存时「等于出厂值即删键」
+//! 六个字段一律写全，是为了**与默认列表逐字段可比**：core 保存时「等于默认值即删键」
 //! （`set_user_value` 的收口）按 TOML 值整体比较，少写一个取默认值的字段就比不上，
-//! 用户点了「恢复出厂」却在用户层留下一份与出厂一模一样的冻结副本（设计 §9.1：用户层的
-//! 段列表冻结在写下的那一刻；新增的出厂段有补段迁移送达，出厂段的后续调整则到不了他）。
+//! 用户点了「恢复默认」却在用户层留下一份与默认一模一样的冻结副本（设计 §9.1：用户层的
+//! 段列表冻结在写下的那一刻；新增的默认段有补段迁移送达，默认段的后续调整则到不了他）。
 //!
-//! # ★ 「出厂」取 core 的 `config.getDefaults`，不取快照
+//! # ★ 「默认」取 core 的 `config.getDefaults`，不取快照
 //!
-//! core 判「等于出厂值即删键」比的是系统预置（L1⊕L2⊕L2.5，`preset_for_pruning`），
-//! 快照里的 `default` 是纯 L1。两者一旦不同，「恢复出厂」保存后留下的是一份与 core 口径
-//! 不符的副本，「与出厂设置相同」的判定也跟着说错——同 `manifest.rs` 里
+//! core 判「等于默认值即删键」比的是系统预置（L1⊕L2⊕L2.5，`preset_for_pruning`），
+//! 快照里的 `default` 是纯 L1。两者一旦不同，「恢复默认」保存后留下的是一份与 core 口径
+//! 不符的副本，「与默认设置相同」的判定也跟着说错——同 `manifest.rs` 里
 //! `core_defaults_config` 那条「⛔ 不能用纯 L1」。故每次打开对话框经
 //! [`TooltipSectionsUi::factory_source`] 向 core 取一次，取不到才回落快照。
 //!
@@ -57,9 +57,9 @@ const TOOLTIP_DOC_URL: &str = "https://windinput.com/docs/settings/appearance/ca
 
 /// 一个预设段：`(预设名, label, each, promote, template)`。
 ///
-/// ⛔ **不是在这里另编一套**：除「词库注释」外，每一条都与 core 的出厂段列表
+/// ⛔ **不是在这里另编一套**：除「词库注释」外，每一条都与 core 的默认段列表
 /// （`default_tooltip_sections`）或旧开关迁移（`tooltip_sections_from_legacy`）产出的那一段
-/// 逐字段相同，由测试 `presets_match_core` 钉住。「词库注释」取 `${dict}`，core 出厂与迁移里
+/// 逐字段相同，由测试 `presets_match_core` 钉住。「词库注释」取 `${dict}`，core 默认与迁移里
 /// 都没有这一段，段名与设置页「注释词库」对应。
 pub const PRESETS: &[(&str, &str, &str, &str, &str)] = &[
     ("完整原文", "完整原文", "", "", "${full_text}"),
@@ -197,7 +197,7 @@ impl Default for SectionForm {
     }
 }
 
-/// 向 core 取出厂段列表的回调，见 [`TooltipSectionsUi::factory_source`]。
+/// 向 core 取默认段列表的回调，见 [`TooltipSectionsUi::factory_source`]。
 pub type FactorySource = Box<dyn Fn() -> Option<Vec<Value>>>;
 
 /// 「提示内容」对话框的全部可变状态。
@@ -212,10 +212,10 @@ pub struct TooltipSectionsUi {
     pub form: SectionForm,
     /// 「按预设添加」弹层的可见性。
     pub presets: Signal<bool>,
-    /// 出厂段列表，供「恢复出厂」与「是否与出厂相同」的判定。构造时是快照里的
+    /// 默认段列表，供「恢复默认」与「是否与默认相同」的判定。构造时是快照里的
     /// `default`，打开对话框时经 [`Self::factory_source`] 换成 core 的口径（见模块文档）。
     pub factory: Rc<RefCell<Vec<Value>>>,
-    /// 向 core 取出厂段列表；`None` = 取不到（未连接等），保留原值。由 `manifest.rs` 接到
+    /// 向 core 取默认段列表；`None` = 取不到（未连接等），保留原值。由 `manifest.rs` 接到
     /// `core_defaults_config` 上。
     pub factory_source: Rc<RefCell<Option<FactorySource>>>,
 }
@@ -250,7 +250,7 @@ impl TooltipSectionsUi {
         s
     }
 
-    /// 用配置里的数组播种（构建 / 重载配置 / 恢复出厂时调用）。
+    /// 用配置里的数组播种（构建 / 重载配置 / 恢复默认时调用）。
     pub fn seed(&self, items: &[Value]) {
         self.switches.borrow_mut().clear();
         let mut rows = Vec::with_capacity(items.len());
@@ -262,7 +262,7 @@ impl TooltipSectionsUi {
         self.rows.set(rows);
     }
 
-    /// 打开对话框时调用：经 [`Self::factory_source`] 向 core 重取一次出厂列表。
+    /// 打开对话框时调用：经 [`Self::factory_source`] 向 core 重取一次默认列表。
     pub fn refresh_factory(&self) {
         let got = self.factory_source.borrow().as_ref().and_then(|f| f());
         if let Some(v) = got {
@@ -270,11 +270,11 @@ impl TooltipSectionsUi {
         }
     }
 
-    /// 恢复出厂：界面换成出厂列表；保存时 core 发现它等于出厂值，删掉用户层的这个键，
-    /// 此后跟随出厂（出厂内容的调整会自动生效）。
+    /// 恢复默认：界面换成默认列表；保存时 core 发现它等于默认值，删掉用户层的这个键，
+    /// 此后跟随默认（默认内容调整后自动生效）。
     ///
-    /// 出厂列表为空（core 取不到、快照也没有）时什么都不做：那不是「出厂就是零段」，
-    /// 而是不知道出厂是什么，照样播种会把用户的列表清空。
+    /// 默认列表为空（core 取不到、快照也没有）时什么都不做：那不是「默认就是零段」，
+    /// 而是不知道默认是什么，照样播种会把用户的列表清空。
     pub fn reset_to_factory(&self) {
         let f = self.factory.borrow().clone();
         if f.is_empty() {
@@ -283,7 +283,7 @@ impl TooltipSectionsUi {
         self.seed(&f);
     }
 
-    /// 当前列表是否与出厂列表相同（界面据此显示「跟随出厂」还是「已自定义」）。
+    /// 当前列表是否与默认列表相同（界面据此显示「跟随默认」还是「已自定义」）。
     pub fn is_factory(&self) -> bool {
         self.to_value().as_array().map(Vec::as_slice) == Some(self.factory.borrow().as_slice())
     }
@@ -607,7 +607,7 @@ pub fn build_tooltip_sections_dialog(
         }
     });
 
-    // 段多了（出厂 6 段，用户再加几段）会把对话框撑出窗口：列表封顶可滚。封顶按主窗最小高
+    // 段多了（默认 6 段，用户再加几段）会把对话框撑出窗口：列表封顶可滚。封顶按主窗最小高
     // 440 算（约四行）——再高，窗口拉到最矮时底栏的按钮就被裁掉了。
     let list = Element::scroll()
         .width_match()
@@ -615,20 +615,20 @@ pub fn build_tooltip_sections_dialog(
         .padding_xy(0, 2)
         .child(list);
 
-    // R8：列表与出厂相同 = 跟随出厂（保存时 core 删掉用户层的键）；否则是冻结的自定义副本。
+    // R8：列表与默认相同 = 跟随默认（保存时 core 删掉用户层的键）；否则是冻结的自定义副本。
     let (f_ui, c_ui) = (ui.clone(), ui.clone());
     let status = Element::col()
         .width_match()
         .padding_xy(18, 6)
         .child(
-            Element::label("与出厂设置相同：保存后跟随出厂，出厂内容的调整会自动生效。")
+            Element::label("与默认设置相同：保存后跟随默认，默认内容的调整会自动生效。")
                 .font_size(12.0)
                 .fg_role(Role::TextSubtle)
                 .max_lines(2)
                 .visible_when(move || f_ui.is_factory()),
         )
         .child(
-            Element::label("已自定义：出厂段的后续调整不会同步到这里，可恢复出厂取回。")
+            Element::label("已自定义：默认段的后续调整不会同步到这里，可恢复默认取回。")
                 .font_size(12.0)
                 .fg_role(Role::TextSubtle)
                 .max_lines(2)
@@ -669,7 +669,7 @@ pub fn build_tooltip_sections_dialog(
                         .on_click(move |_| new_ui.form.open_new()),
                 )
                 .child(
-                    Element::button("恢复出厂")
+                    Element::button("恢复默认")
                         .small()
                         .outline_soft()
                         .on_click(move |_| reset_ui.reset_to_factory()),
@@ -687,7 +687,7 @@ pub fn build_tooltip_sections_dialog(
                 ),
         );
 
-    // 对话框每打开一次就向 core 重取一次出厂列表（见模块文档）。本屏的「设置」按钮由
+    // 对话框每打开一次就向 core 重取一次默认列表（见模块文档）。本屏的「设置」按钮由
     // manifest 的通用逻辑绑到 `visible` 上，没有「打开时」钩子，故盯 `visible` 的变化。
     let open_ui = ui.clone();
     let on_open = crate::pages::dict::reactive::reactive_effect(
@@ -922,9 +922,9 @@ mod tests {
         v.as_array().cloned().unwrap()
     }
 
-    /// 预设与 core 的出厂段、旧开关迁移出的合并段逐字段相同（「词库注释」除外，见 [`PRESETS`]）。
+    /// 预设与 core 的默认段、旧开关迁移出的合并段逐字段相同（「词库注释」除外，见 [`PRESETS`]）。
     ///
-    /// 漂移的后果是「按预设添加」得到的段与 core 出厂的同名段长得不一样——比如 core 改了
+    /// 漂移的后果是「按预设添加」得到的段与 core 默认的同名段长得不一样——比如 core 改了
     /// 拼音段模板，这里还是旧的，用户删了再按预设加回来，外观就变了。
     #[test]
     fn presets_match_core() {
@@ -943,7 +943,7 @@ mod tests {
             }
             let hit = core.iter().find(|s| s.label == *label);
             let s =
-                hit.unwrap_or_else(|| panic!("预设「{name}」在 core 出厂 / 迁移里找不到同名段"));
+                hit.unwrap_or_else(|| panic!("预设「{name}」在 core 默认 / 迁移里找不到同名段"));
             assert_eq!(
                 (
                     s.each.as_str(),
@@ -955,19 +955,19 @@ mod tests {
                 "预设「{name}」与 core 不一致"
             );
         }
-        // 反向：core 出厂的每一段都要能按预设加回来——否则用户删掉某个出厂段后，
-        // 除了「恢复出厂」（连带丢掉其余自定义）没有别的路把它找回。
+        // 反向：core 默认的每一段都要能按预设加回来——否则用户删掉某个默认段后，
+        // 除了「恢复默认」（连带丢掉其余自定义）没有别的路把它找回。
         for s in default_tooltip_sections() {
             assert!(
                 PRESETS.iter().any(|(_, label, ..)| *label == s.label),
-                "core 出厂段「{}」没有同名预设",
+                "core 默认段「{}」没有同名预设",
                 s.label
             );
         }
         assert_eq!(PRESETS.len(), PRESET_DESCS.len(), "预设与说明要一一对应");
     }
 
-    /// 出厂列表读进来再写回，逐字节不变——否则「什么都没动」也会判脏，且「恢复出厂」
+    /// 默认列表读进来再写回，逐字节不变——否则「什么都没动」也会判脏，且「恢复默认」
     /// 后保存留下一份冻结副本（见模块文档）。
     #[test]
     fn factory_round_trips_exactly() {
@@ -981,9 +981,9 @@ mod tests {
     fn toggling_or_reordering_leaves_factory_and_reset_returns() {
         let ui = TooltipSectionsUi::new(factory());
         ui.seed(&factory());
-        let uid = ui.rows.get()[3].uid; // 拆字段，出厂关
+        let uid = ui.rows.get()[3].uid; // 拆字段，默认关
         ui.switch_of(uid, false).set(true);
-        assert!(!ui.is_factory(), "开了一段就不再是出厂");
+        assert!(!ui.is_factory(), "开了一段就不再是默认");
         ui.reset_to_factory();
         assert!(ui.is_factory());
         ui.rows.update(|v| v.swap(0, 1));
@@ -1110,7 +1110,7 @@ mod tests {
         assert_eq!(ui.form.each_options.get().len(), EACH.len());
     }
 
-    /// ★ 出厂以 core 的 `getDefaults` 为准：快照与之不同时，恢复出厂与「是否出厂」都跟 core。
+    /// 默认以 core 的 `getDefaults` 为准：快照与之不同时，恢复默认与「是否默认」都跟 core。
     #[test]
     fn factory_follows_core_defaults_over_snapshot() {
         let mut core_defaults = factory();
@@ -1120,14 +1120,14 @@ mod tests {
         *ui.factory_source.borrow_mut() = Some(Box::new(move || Some(d.clone())));
         ui.seed(&core_defaults);
         ui.refresh_factory();
-        assert!(ui.is_factory(), "与 core 口径相同就是出厂");
+        assert!(ui.is_factory(), "与 core 口径相同就是默认");
         ui.seed(&factory());
         assert!(!ui.is_factory(), "与快照相同不算");
         ui.reset_to_factory();
         assert_eq!(ui.to_value(), Value::Array(core_defaults));
     }
 
-    /// core 取不到时保留快照；快照也空时「恢复出厂」不清空用户的列表。
+    /// core 取不到时保留快照；快照也空时「恢复默认」不清空用户的列表。
     #[test]
     fn factory_falls_back_to_snapshot_and_never_clears() {
         let ui = TooltipSectionsUi::new(factory());
@@ -1141,7 +1141,7 @@ mod tests {
         assert_eq!(
             empty.rows.get().len(),
             factory().len(),
-            "不知道出厂是什么就别动"
+            "不知道默认是什么就别动"
         );
     }
 

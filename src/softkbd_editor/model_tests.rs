@@ -127,7 +127,7 @@ fn renaming_a_user_page_moves_its_default_name() {
     let mut m = model();
     let mine = page_idx(&m, "mine");
     m.rename_page(mine, "新名");
-    assert!(!m.pages[mine].modified(), "新建面没有出厂名可回");
+    assert!(!m.pages[mine].modified(), "新建面没有默认名可回");
 }
 
 #[test]

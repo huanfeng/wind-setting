@@ -32,7 +32,7 @@ fn sort_rows(rows: &mut [WordRow], field: WordField, ord: SortOrder) {
         WordField::Count => r.count,
         WordField::Position => r.position,
         // ⚠️ 缺席排最后而不是当 0：0 是合法且**最高**的优先级，按它排会把「RPC 没给
-        // 这个字段」的行顶到列表最前，看起来像一个压过所有出厂类的类。
+        // 这个字段」的行顶到列表最前，看起来像一个压过所有默认类的类。
         WordField::ClassOrder => r.class_order.map_or(i64::MAX, i64::from),
         // ⚠️ 新增数值列时这里和 `is_numeric` 要**一起**改：只改后者的话 `num` 落到这条
         // 兜底、每行都返回 0，稳定排序于是原样不动——表现是「点了表头没反应」，不报错。
@@ -287,7 +287,7 @@ pub struct DictManagerState {
     pub import_compatible: Signal<bool>,
     /// 拼音词条准入契约的二选一：true=由程序补充音节分隔，false=跳过这些词。
     ///
-    /// 默认 true 有实测依据：60 万条出厂词条把码拍平重解，补齐正确率 99.9997%
+    /// 默认 true 有实测依据：60 万条默认词条把码拍平重解，补齐正确率 99.9997%
     /// （主仓 `docs/design/pinyin-entry-boundary-contract.md` §5.0）。
     /// ⚠️ false 是**跳过**不是「照原样导入」——后者会让这些词以 boundary=0 入库，
     /// 简拼索引与双拼校验对它们静默失效，正是这套契约要消灭的东西。
@@ -613,7 +613,7 @@ pub fn tabs_for_kind(kind: DomainKind) -> Vec<LogicalTab> {
         DomainKind::CommonChars => vec![CommonChars, Charsets],
         // 输入补全：三类学习数据一个域。顺序按「哪个更可能有内容」定——邮箱后缀跟随
         // 邮箱模式开关即开始积累，网址历史还要多开一道 history_enabled，快捷输入历史要
-        // 用户自己在候选来源里勾上 quick_input.history，出厂三者都空。
+        // 用户自己在候选来源里勾上 quick_input.history，默认三者都空。
         DomainKind::Completion => vec![MailSuffix, UrlHistory, QuickHistory],
         DomainKind::Pinyin => vec![UserDict, Temp, Freq, Shadow],
         DomainKind::Mixed => vec![Shadow],
@@ -1898,7 +1898,7 @@ impl DictManagerState {
 
     /// 快捷输入：导出用户改动到文件。
     ///
-    /// 导出的是**改动**（调序 / 停用），不是完整格式表——换机导入后，出厂新增的写法
+    /// 导出的是**改动**（调序 / 停用），不是完整格式表——换机导入后，默认新增的写法
     /// 仍会自然生效。文件是 TOML，可手工编辑后再导入。
     /// 打开「添加格式」对话框。`kind` 预选当前列表里最后一次看到的类别（见调用侧）。
     ///
@@ -1927,7 +1927,7 @@ impl DictManagerState {
 
     /// 打开「编辑格式」对话框。
     ///
-    /// 只对**用户自己加的**条目开放（出厂模板不可改，见 `spec::row_ops`）。这里不再判一次
+    /// 只对**用户自己加的**条目开放（默认模板不可改，见 `spec::row_ops`）。这里不再判一次
     /// 归属：判据在 `row_ops` 一处，菜单与操作列都读它——两处各判一遍迟早漂移，
     /// 而症状是「菜单里能点、点了报错」。
     pub fn open_quick_edit(&self, row: &WordRow) {
@@ -1989,7 +1989,7 @@ impl DictManagerState {
             return Err("模板不能为空".into());
         }
         match orig {
-            // 编辑：类别不可改（它决定了可用变量与出厂分组），故只发新模板。
+            // 编辑：类别不可改（它决定了可用变量与默认分组），故只发新模板。
             // 想换类别就删掉重加——那本就是另一条格式。
             Some((kind, id)) => Ok((
                 vec![(
@@ -2013,7 +2013,7 @@ impl DictManagerState {
     /// 新增格式时可选的类别（kind 列表），**从当前列表数据现取**。
     ///
     /// ★ 不硬编码一份类别常量：core 的 `FormatKind::ALL` 是真相源，而 `quick.list` 会列出
-    /// 每一类的条目（每类至少有出厂条目），故数据里必然带着完整的类别集合。主程序加一类
+    /// 每一类的条目（每类至少有默认条目），故数据里必然带着完整的类别集合。主程序加一类
     /// 解析器时这里自动跟上——硬编码那份则会静默少一项，且没人会想到来改设置仓。
     pub(crate) fn quick_kind_options(&self) -> Vec<String> {
         self.quick_kinds_present()
@@ -2487,7 +2487,7 @@ impl DictManagerState {
 
     /// 删除选中要发出的调用（纯函数，便于单测），与勾选键一一对应。
     ///
-    /// 快捷输入只删**用户自建**的（出厂条目没有删除，见 `row_ops`），按 `(kind, id)` 删；
+    /// 快捷输入只删**用户自建**的（默认条目没有删除，见 `row_ops`），按 `(kind, id)` 删；
     /// 其余逐条走与清空搜索结果同一份 [`Self::clear_calls`]。
     #[allow(clippy::type_complexity)]
     pub(crate) fn selected_delete_plan(&self) -> Vec<((String, String), (&'static str, Value))> {
@@ -2514,7 +2514,7 @@ impl DictManagerState {
             .collect()
     }
 
-    /// 「删除选中」出不出：能勾选、本类别能删，且勾中的行里有能删的（快捷输入的出厂条目不能删）。
+    /// 「删除选中」出不出：能勾选、本类别能删，且勾中的行里有能删的（快捷输入的默认条目不能删）。
     pub fn can_delete_selected(&self) -> bool {
         let ops = self.current_spec().ops;
         ops.multi_select
@@ -2691,7 +2691,7 @@ impl DictManagerState {
     // GUI **不做**成员与范围的逐条编辑（2026-09-05 用户拍板）：新建只填基本信息
     // （`charset_new`），成员与范围用这一行的「编辑文件」直接改文件。
 
-    /// 删一个自建类。出厂类没有这个入口（右键菜单按 `class_builtin` 隐藏），core 也会拒。
+    /// 删一个自建类。默认类没有这个入口（右键菜单按 `class_builtin` 隐藏），core 也会拒。
     pub fn charset_delete(&self, row: &WordRow) {
         self.write(
             "charset.delete",
@@ -2718,7 +2718,7 @@ impl DictManagerState {
     ) -> (&'static str, Value) {
         let spec = self.current_spec();
         // `inherit` 是「本层不表态、跟随自带配置」，与显式设成常用**不是一回事**——后者会
-        // 钉死，出厂哪天给这个类定了调，用户也跟不上。core 侧据此删掉那一行而不是写值。
+        // 钉死，默认哪天给这个类定了调，用户也跟不上。core 侧据此删掉那一行而不是写值。
         let v = match value {
             Some(true) => "common",
             Some(false) => "rare",
@@ -3042,7 +3042,7 @@ impl DictManagerState {
 
     /// 当前快捷输入对话框是「编辑已有条目」而非「新增」。
     ///
-    /// 编辑时类别锁定：类别决定可用变量与出厂分组，换类别本就是另一条格式。
+    /// 编辑时类别锁定：类别决定可用变量与默认分组，换类别本就是另一条格式。
     pub(crate) fn is_editing_quick(&self) -> bool {
         self.editing_orig.borrow().is_some()
     }
@@ -4938,7 +4938,7 @@ mod tests {
         assert!(!toast.is_empty(), "撤掉的是整份调整，得提示一句");
     }
 
-    /// 出厂类与自建类在行上分得开：右键「删除此类」只给后者。
+    /// 默认类与自建类在行上分得开：右键「删除此类」只给后者。
     #[test]
     fn charset_rows_carry_the_builtin_flag() {
         let factory = WordRow::from_json(
@@ -4954,7 +4954,7 @@ mod tests {
         assert!(!mine.class_builtin);
         assert!(
             !absent.class_builtin,
-            "缺席按自建算——宁可多给一个删除入口，core 会拒出厂类"
+            "缺席按自建算——宁可多给一个删除入口，core 会拒默认类"
         );
     }
 
@@ -4989,7 +4989,7 @@ mod tests {
         assert_eq!(
             absent.cell_text(WordField::ClassOrder),
             "—",
-            "缺席给占位符：0 是合法且最高的优先级，装成它会让人以为这个类压过所有出厂类"
+            "缺席给占位符：0 是合法且最高的优先级，装成它会让人以为这个类压过所有默认类"
         );
 
         let st = charsets_state();
@@ -5491,7 +5491,7 @@ mod tests {
 
     /// 快捷输入的保存：新增发 `quick.add`（带类别）、编辑发 `quick.setText`（带 kind+id）。
     ///
-    /// ★ 编辑时**不发类别**：类别决定可用变量与出厂分组，换类别本就是另一条格式。
+    /// ★ 编辑时**不发类别**：类别决定可用变量与默认分组，换类别本就是另一条格式。
     #[test]
     fn quick_save_calls_split_add_and_update() {
         let st = quick_state_fixture();

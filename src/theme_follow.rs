@@ -51,7 +51,7 @@ impl ThemeFollow {
 /// 来源列 / 无主题数据时的通用文案（R8.3 三个词之一）。
 pub const FOLLOW_THEME: &str = "跟随主题";
 
-/// 拿不到 `theme.resolved` 时勾选的初值：R3 出厂值（core `Config::default` 渲染时的实际
+/// 拿不到 `theme.resolved` 时勾选的初值：R3 默认值（core `Config::default` 渲染时的实际
 /// 取值），与主题无关。字族给空串，由字体下拉按「不在列表 ⇒ 首项」落到首个可用字体。
 const FACTORY_FONT_SIZE: i64 = 18;
 const FACTORY_FONT_WEIGHT: i64 = 400;
@@ -65,7 +65,7 @@ pub fn sentinel_of(key: &str) -> Value {
 }
 
 /// 配置值是否表示「跟随」。数值按**数值**比：配置里的 `font_size` 是浮点 `0.0`，
-/// 与 `sentinel_of` 的整数 `0` 在 `Value` 层不相等。缺键 = 跟随（出厂值就是哨兵）。
+/// 与 `sentinel_of` 的整数 `0` 在 `Value` 层不相等。缺键 = 跟随（默认值就是哨兵）。
 pub fn is_sentinel(key: &str, v: Option<&Value>) -> bool {
     let Some(v) = v else {
         return true;
@@ -86,7 +86,7 @@ pub fn seed_on_check(key: &str, tf: &ThemeFollow) -> Value {
     }
 }
 
-/// [`seed_on_check`] 的可空版本：主题数据缺席时回落 R3 出厂值。
+/// [`seed_on_check`] 的可空版本：主题数据缺席时回落 R3 默认值。
 pub fn seed_opt(key: &str, tf: Option<&ThemeFollow>) -> Value {
     if let Some(tf) = tf {
         return seed_on_check(key, tf);
@@ -250,7 +250,7 @@ mod tests {
         assert_eq!(theme_follow_text("ui.font.weight", &odd), "450");
     }
 
-    /// 字重 / 字族勾选时的初值：主题未指定就给 R3 出厂值（400 / 空串 → 下拉首项）。
+    /// 字重 / 字族勾选时的初值：主题未指定就给 R3 默认值（400 / 空串 → 下拉首项）。
     #[test]
     fn seeds_fall_back_to_factory_when_theme_unspecified() {
         assert_eq!(seed_on_check("ui.font.weight", &mock_tf()), json!(400));

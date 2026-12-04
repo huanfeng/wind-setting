@@ -86,7 +86,7 @@ const SCALE_STEP: f64 = 0.1;
 const MAX_SCALE: f64 = 3.0;
 
 /// 单条透明度覆盖的步进，与全局 `ui.langbar.badge_alpha` 滑块一致（见 manifest 里的注释：
-/// 出厂值 0.88 必须落在格子上）。
+/// 默认值 0.88 必须落在格子上）。
 const ALPHA_STEP: f64 = 0.02;
 
 /// 单条透明度覆盖的下限，与全局 `ui.langbar.badge_alpha` 滑块的 `min = 0.3` 一致
@@ -135,7 +135,7 @@ pub struct BadgeForm {
     pub corner_idx: Signal<usize>,
     /// 「亮暗用同一个颜色」。勾上时深色框跟着浅色走，用户只需填一个。
     ///
-    /// 出厂三条都是这个形态——那三色本就是按「深浅两种任务栏上都立得住」挑的。
+    /// 默认三条都是这个形态——那三色本就是按「深浅两种任务栏上都立得住」挑的。
     /// 真要分开配是自由度，不该是每次新建都得填两遍的负担。
     pub same_color: Signal<bool>,
     /// 浅 / 深两色的取色绑定。`value` 是配置字符串（`""` / `#RRGGBB`）。
@@ -148,7 +148,7 @@ pub struct BadgeForm {
     pub alpha_dark: Signal<f64>,
     /// 全局 `ui.langbar.badge_alpha` 的当前值——未勾时勾选行显示「跟随全局（这个值）」，
     /// 勾上瞬间控件也播成这个值（同 `theme_follow` 那套「勾选瞬间必须已是跟随值」的裁决）。
-    /// 由外部（`manifest.rs`）灌入，构造时先给 core 的出厂值占位。
+    /// 由外部（`manifest.rs`）灌入，构造时先给 core 的默认值占位。
     ///
     /// ⚠️ 它是**打开表单那一刻**的全局值：全局滑块与本对话框在同一页，用户可以先拖滑块
     /// 再开表单，此时配置还没保存、`badge_alpha` 仍是加载时的数。所以每次打开都经
@@ -638,11 +638,11 @@ fn alpha_desc(light: Option<f32>, dark: Option<f32>) -> Option<String> {
     }
 }
 
-/// 新建规则的默认色（出厂「中文标点」那条的蓝）。取色器里显示这个色本身即可
+/// 新建规则的默认色（取「中文标点」那条的蓝）。取色器里显示这个色本身即可
 /// （不再有 `auto` 那档要额外回落）。
 const DEFAULT_COLOR: &str = "#2288E0";
 
-/// 全局 `ui.langbar.badge_alpha` 拿不到时的占位（与 core 出厂值一致）。
+/// 全局 `ui.langbar.badge_alpha` 拿不到时的占位（与 core 默认值一致）。
 pub const DEFAULT_BADGE_ALPHA: f32 = 0.88;
 
 /// 程序侧设置一色（播种 / 与主字同色）：`""` / 非法值在取色器里显示 `fallback`。
@@ -1182,7 +1182,7 @@ mod tests {
 
     #[test]
     fn factory_badges_have_alpha_none_and_no_legacy_color() {
-        // 出厂三条不在这一屏，但这一屏解析同形态的输入应得到同样干净的结果。
+        // 默认三条不在这一屏，但这一屏解析同形态的输入应得到同样干净的结果。
         let items =
             vec![json!({"state": "punct_cn", "color_light": "#2288E0", "color_dark": "#2288E0"})];
         for b in rows_from_value(&items) {
@@ -1253,7 +1253,7 @@ mod tests {
         ui.seed(&cfg_rows());
         let uid = ui.rows.get()[1].uid;
         let sw = ui.switch_of(uid, true);
-        assert!(!sw.get(), "第二条出厂就是关着的");
+        assert!(!sw.get(), "第二条默认就是关着的");
 
         ui.commit_form(
             1,

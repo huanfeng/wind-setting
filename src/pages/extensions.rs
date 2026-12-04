@@ -856,7 +856,7 @@ mod tests {
     }
 
     /// 建好卡片、什么都不动：不能产生 diff（否则一打开设置就「有未保存的更改」）；
-    /// 拧开开关才产生，且落在这两个键上。走 mock 的 `extensions.inventory` 与出厂配置。
+    /// 拧开开关才产生，且落在这两个键上。走 mock 的 `extensions.inventory` 与默认配置。
     #[test]
     fn untouched_card_is_clean_and_toggles_are_dirty() {
         let _g = crate::rpc::ENV_LOCK

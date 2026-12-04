@@ -9,7 +9,7 @@
 //!
 //! 状态在配置 `input.emoji.modules` 里，本对话框按 `配置值 ?? defaultOn` 算初值；RPC 只给
 //! 清单不给状态（见 core `web_emoji_modules` 的说明）。写回时以读进来的那张表为底、只覆盖
-//! 「表里本来就有这个键」或「与出厂值不同」的项——什么都没动时写出去的与读进来的逐字相同，
+//! 「表里本来就有这个键」或「与默认值不同」的项——什么都没动时写出去的与读进来的逐字相同，
 //! 不制造假的「未保存改动」；用户删掉文件后表里残留的键也原样留着，文件放回来开关还在。
 
 use std::cell::RefCell;
@@ -226,7 +226,7 @@ mod tests {
         );
     }
 
-    /// 配置里没写的模块按出厂值；缺 id 的条目跳过。
+    /// 配置里没写的模块按默认值；缺 id 的条目跳过。
     #[test]
     fn seed_falls_back_to_default_on() {
         let ui = EmojiModulesUi::new(signal(None));

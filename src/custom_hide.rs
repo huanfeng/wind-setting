@@ -132,7 +132,7 @@ mod tests {
             full.sections_of("schema")
                 .iter()
                 .any(|(s, _)| s == "临时英文"),
-            "前提：出厂清单有「临时英文」分区"
+            "前提：默认清单有「临时英文」分区"
         );
         // 只藏前缀那一批还不够：「临时英文」分区里混着 `input.english_case_cycle_key`。
         // 分区成员 ≠ 键前缀，这正是定制者最容易踩的地方，文档里要给出分区对照。
@@ -223,7 +223,7 @@ mod tests {
                 .into_iter()
                 .find(|(s, _)| s == sec)
                 .map(|(_, keys)| keys.iter().map(|k| format!("key:{k}")).collect())
-                .expect("前提：出厂清单有该分区")
+                .expect("前提：默认清单有该分区")
         };
         let mut st = crate::state::AppState::empty();
 
@@ -256,7 +256,7 @@ mod tests {
                 let it = full.get(k)?;
                 Some((k.clone(), it.exclusive_with.clone()?))
             })
-            .expect("前提：出厂清单至少有一对互斥项");
+            .expect("前提：默认清单至少有一对互斥项");
         let m = settings_manifest(&hide(&[&format!("key:{b}")]), false);
         assert!(half_hidden_exclusive_pairs(&m).contains(&(a.clone(), b.clone())));
         let both = settings_manifest(&hide(&[&format!("key:{a}"), &format!("key:{b}")]), false);
@@ -278,7 +278,7 @@ mod tests {
                     .filter(|g| full.is_visible(g))
                     .map(|g| (k.clone(), g))
             })
-            .expect("前提：出厂清单至少有一对开关 + 设置");
+            .expect("前提：默认清单至少有一对开关 + 设置");
 
         let only_dlg = settings_manifest(&hide(&[&format!("key:{dlg}")]), false);
         assert!(
@@ -318,7 +318,7 @@ mod tests {
         };
         assert!(
             has(&Manifest::from_embedded()),
-            "前提：出厂清单有「字符与标点」分区"
+            "前提：默认清单有「字符与标点」分区"
         );
         let m = settings_manifest(
             &hide(&[
@@ -398,7 +398,7 @@ mod tests {
             .iter()
             .filter(|k| k.starts_with("schema.mix_modes#"))
             .collect();
-        assert!(views.len() >= 2, "前提：出厂清单有 mix_modes 的视图项");
+        assert!(views.len() >= 2, "前提：默认清单有 mix_modes 的视图项");
         assert!(m.get("schema.mix_modes").unwrap().hidden);
         for k in views {
             assert!(m.get(k).unwrap().hidden, "`{k}` 应随精确 key 一起藏");
@@ -500,7 +500,7 @@ mod tests {
             .into_iter()
             .find(|(s, _)| s == sec)
             .map(|(_, keys)| keys.iter().map(|k| format!("key:{k}")).collect())
-            .expect("前提：出厂清单有该分区")
+            .expect("前提：默认清单有该分区")
     }
 
     /// 四张独立的手写卡：藏谁谁不建，别的卡不受牵连。

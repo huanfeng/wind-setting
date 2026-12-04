@@ -60,7 +60,7 @@ impl PageModel {
         self.keys.iter().find(|k| k.slot == slot)
     }
 
-    /// 出厂面被改过（名字或任何一个键），可「恢复默认」。
+    /// 默认面被改过（名字或任何一个键），可「恢复默认」。
     pub fn modified(&self) -> bool {
         self.name != self.default_name || self.keys.iter().any(KeyCell::modified)
     }
@@ -195,14 +195,14 @@ impl Model {
         }
         p.name = name.to_string();
         if p.user_created {
-            // 新建面的「默认名」就是它当前的名字：它没有出厂值可回。
+            // 新建面的「默认名」就是它当前的名字：它没有默认值可回。
             p.default_name = name.to_string();
         }
         let op = json!({ "op": "renamePage", "page": p.id, "name": name });
         self.push_coalescing(op);
     }
 
-    /// 删除用户新建的面；出厂面返回 `false`（它们只能恢复默认）。
+    /// 删除用户新建的面；默认面返回 `false`（它们只能恢复默认）。
     pub fn delete_page(&mut self, page: usize) -> bool {
         match self.pages.get(page) {
             Some(p) if p.user_created => {
@@ -215,7 +215,7 @@ impl Model {
         }
     }
 
-    /// 出厂面恢复默认；用户新建的面返回 `false`。
+    /// 内置面恢复为默认；用户新建的面返回 `false`。
     pub fn reset_page(&mut self, page: usize) -> bool {
         match self.pages.get_mut(page) {
             Some(p) if !p.user_created => {

@@ -409,7 +409,7 @@ fn compat_entry_section(app: &Rc<RefCell<AppState>>) -> Element {
             Some(
                 "针对个别软件调整候选窗定位、位置探测、上屏换行、初始中英文状态等，\
                  解决飞书、微信、Excel、WPS 等软件里候选窗跳动、错位、换行异常的问题。\
-                 出厂已内置常见软件的规则，可在这里修改、禁用、还原，也可新增、导入、导出。",
+                 默认已内置常见软件的规则，可在这里修改、禁用、还原，也可新增、导入、导出。",
             ),
             Element::button("打开配置窗口…")
                 .small()
@@ -445,7 +445,7 @@ pub fn conflict_bar(conflict: Signal<String>) -> Element {
         .visible_when(move || !conflict.get().is_empty())
 }
 
-/// 配置降级固定顶栏：某一段配置解析失败、已整段回落出厂默认时常驻提示。空串 = 隐藏不占位。
+/// 配置降级固定顶栏：某一段配置解析失败、已整段回落默认时常驻提示。空串 = 隐藏不占位。
 ///
 /// # 为什么必须有它
 ///

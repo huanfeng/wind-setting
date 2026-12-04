@@ -353,7 +353,7 @@ struct SentenceTuning {
 }
 
 impl Default for SentenceTuning {
-    /// 核心出厂值。
+    /// 核心默认值。
     fn default() -> Self {
         Self {
             count: 1,
@@ -692,7 +692,7 @@ fn aux_src_write(over: bool, pick: Option<&str>) -> Value {
 /// 「本方案行为」节「全部恢复跟随」的核心逻辑（R8.5）：把有「跟随」档的三项一并
 /// 拨回跟随（标点 / 候选排列下标回 0，候选字体取消勾选）。
 ///
-/// ⚠️ 「横排时文字排列」不在这里：它没有跟随档（出厂就是「默认」，全局页压根没有
+/// ⚠️ 「横排时文字排列」不在这里：它没有跟随档（本身就是默认，全局页压根没有
 /// 这一项），按下这个按钮不该动它——动了等于给一个不存在的状态强行赋值。
 /// 注释模板、自定义标点表也不在这里：它们是各自独立的子对话框，各有自己的清空入口，
 /// 这个按钮只清「本方案行为」节直接铺开显示的这三项（R8.5：只清本区块界面上可见的）。
@@ -768,7 +768,7 @@ const OVERLAY_LAYOUT_LABELS: [&str; 3] = ["跟随全局", "竖排", "横排"];
 /// 这里若把它们混回同一个下拉，那次拆分就白做了。
 ///
 /// 无「跟随全局」档：外观页压根没有这一项（它面向所有用户，而这是极少数方案才用的），
-/// 首档就是出厂行为「默认」。
+/// 首档就是内置行为「默认」。
 const TEXT_ORIENTS: [&str; 3] = ["normal", "rotated", "upright"];
 const TEXT_ORIENT_LABELS: [&str; 3] = ["默认（水平）", "旋转 90°", "文字竖排（对联式）"];
 
@@ -823,7 +823,7 @@ struct BehaviorSeed {
 }
 
 impl Default for BehaviorSeed {
-    /// ★ 与 core 各段的 `Default` 同源。**别 derive**：`phrases` 的出厂值是 `true`，
+    /// ★ 与 core 各段的 `Default` 同源。**别 derive**：`phrases` 的默认值是 `true`，
     /// derive 出来的 `false` 会让绝大多数方案在界面上显示成「不加载短语」。
     fn default() -> Self {
         Self {
@@ -1707,7 +1707,7 @@ impl SchemaManagerState {
     /// 而这张表此前**没有任何后续刷新**——对比之下 `enabled_order` 走
     /// [`Self::apply_config`] 能自愈，`key_actions` 漏了，于是一次失败就永久是空表。
     /// 叠加 writer 的整表覆盖语义，用户的全部按键绑定会在下一次保存时被清空
-    /// （`keys.key_actions` 出厂默认是 `{}`，core 的 `set_user_value` 还会判「等于默认」
+    /// （`keys.key_actions` 默认是 `{}`，core 的 `set_user_value` 还会判「等于默认」
     /// 直接删掉整个键，连痕迹都不留）。
     fn refresh_key_actions(&self, cfg: &Config) {
         let Some(map) = cfg.get_object("keys.key_actions") else {
@@ -1745,8 +1745,8 @@ impl SchemaManagerState {
         &self,
     ) -> Vec<crate::dialogs::schema_key_actions::Verb> {
         let mut out = self.build_key_action_verbs();
-        // 软键盘：**只加在全局这一份**。core 出厂就绑着 `ctrl+shift+k`
-        // （`data/config.toml` 的 `key_actions`），不列出来的话那条出厂绑定在界面上显示成
+        // 软键盘：**只加在全局这一份**。core 默认就绑着 `ctrl+shift+k`
+        // （`data/config.toml` 的 `key_actions`），不列出来的话那条默认绑定在界面上显示成
         // 「softkeyboard（当前值，目标可能已不存在）」——功能好好的，措辞却在说它坏了。
         //
         // ⚠️ 不下放到方案级：`hotkey_action_entry`（组合键白名单）是编译**全局**
@@ -2036,7 +2036,7 @@ impl SchemaManagerState {
 
         // 辅助码专用方案（role = aux）：仍是普通方案，但未启用时默认不列，
         // 勾「显示特殊方案」才放出来（已启用的恒显示）。「全部启用」态下 order 为空，
-        // 视同未启用——它不是出厂启用的方案。
+        // 视同未启用——它不是默认启用的方案。
         normal.retain(|e| e.role != "aux" || show_hidden || order.contains(&e.id));
         let aux_unenabled: Vec<SchemaEntry> = normal
             .iter()
@@ -2997,7 +2997,7 @@ impl SchemaManagerState {
             self.settings_bh_pp
                 .set(seed.per_page.unwrap_or(followed_pp) as f64);
             // 勾选 ＝ 本方案不加载命令短语（`[phrases] enabled = false`）。没有可翻回「开启」的
-            // 控件：存储上「开启」是出厂值、保存时会与方案文件 diff 掉，勾着一个等于默认的值
+            // 控件：存储上「开启」是默认值、保存时会与方案文件 diff 掉，勾着一个等于默认的值
             // 重开必然读成未勾——让勾选与存储值一一对应才不会变。
             self.settings_bh_phrases_over.set(!seed.phrases);
             // 自定义标点表：勾选态问「键在不在」，格子按「方案表覆盖值 ⊕ 内置默认」播种。
@@ -4098,7 +4098,7 @@ impl SchemaManagerState {
 /// 导入确认对话框的「合并/替换导入」是否可点。
 ///
 /// 包不带 config_patch 时恒可点；带则要求片段**整体**通过——预览有任一错误条目即
-/// 整包拒绝（`package-format.md` §3.3：分发侧应出厂前测过）。半装一个包比不装更糟：
+/// 整包拒绝（`package-format.md` §3.3：分发侧应默认前测过）。半装一个包比不装更糟：
 /// 方案文件已落盘、配置却没跟上，用户看到的是一个行为对不上说明的方案。
 fn import_allowed(patch: Option<&ConfigPatchPreview>) -> bool {
     match patch {
@@ -4981,7 +4981,7 @@ fn build_trigger_keys_dialog(state: &SchemaManagerState) -> Element {
         "在中文输入中按下即临时进入本方案，打完一段自动退回。可多选，全部取消即禁用。",
         state.settings_trigger_sigs.clone(),
         labels,
-        // 无「恢复默认」可回落：出厂不给任何方案预置引导键。
+        // 无「恢复默认」可回落：默认不给任何方案预置引导键。
         Vec::new(),
     )
 }
@@ -5004,7 +5004,7 @@ fn build_schema_hotkey_dialog(state: &SchemaManagerState) -> Element {
         "方案切换热键",
         state.settings_hotkey_raw,
         state.settings_hotkey_disp,
-        // 方案热键出厂即空表，没有「默认键位」可回落，故默认 = 未绑定。
+        // 方案热键默认即空表，没有「默认键位」可回落，故默认 = 未绑定。
         // 必须传 core 的 sentinel "none" 而不是空串：对话框的「恢复默认」按
         // `default != "none"` 反推启用态，传空串会把「启用」勾亮、而热键显示「未设置」。
         "none".to_string(),
@@ -5903,7 +5903,7 @@ fn build_section(kind: SettingsSection, state: &SchemaManagerState) -> Element {
                         crate::widgets::setting_row(
                             "语法模型权重",
                             Some(
-                                "整句挂语法模型的力度，0 = 不挂；出厂 0.5，调到 1 反而会把逐字打的句子带偏",
+                                "整句挂语法模型的力度，0 = 不挂；默认 0.5，调到 1 反而会把逐字打的句子带偏",
                             ),
                             Element::stepper(state.settings_st_weight, 0.0, 1.0, 0.1)
                                 .width(AUX_CTRL_W)
@@ -6203,7 +6203,7 @@ fn build_section(kind: SettingsSection, state: &SchemaManagerState) -> Element {
                 if dirs.len() == 1 {
                     open_btn(dirs[0].clone(), "打开用户扩展词库目录".to_string())
                 } else {
-                    // 方案声明了多个目录（出厂没有）：各给一个按钮，按目录末段区分
+                    // 方案声明了多个目录（默认没有）：各给一个按钮，按目录末段区分
                     dirs.iter().fold(Element::row().spacing(6), |r, d| {
                         let name = d.rsplit('/').next().unwrap_or(d).to_string();
                         r.child(open_btn(d.clone(), format!("打开 {name}")))
@@ -8275,7 +8275,7 @@ mod section_build_tests {
         assert_eq!(
             sentence_input_seed(&json!({ "engine": { "type": "codetable" } })),
             Some(false),
-            "没写 ⇒ 出厂关"
+            "没写 ⇒ 默认关"
         );
         assert_eq!(
             sentence_input_seed(&json!({ "engine": {
@@ -8361,7 +8361,7 @@ mod section_build_tests {
         unsafe { std::env::remove_var("WIND_RPC_MOCK") };
     }
 
-    /// 整句调参：初值取生效值，缺项回落出厂；只写改动过的项（没动的继续跟随全局）。
+    /// 整句调参：初值取生效值，缺项回落默认；只写改动过的项（没动的继续跟随全局）。
     #[test]
     fn sentence_tuning_seeds_from_effective_and_writes_only_changes() {
         let t = SentenceTuning::from_effective(&json!({
@@ -8375,7 +8375,7 @@ mod section_build_tests {
                 cycle_key: "tab".into(),
                 grammar_weight: 0.5,
             },
-            "越界夹到 8，缺项回落出厂"
+            "越界夹到 8，缺项回落默认"
         );
         let mut cfg = json!({});
         assert!(!t.write_changed(&t, &mut cfg), "没动不写");
@@ -8856,7 +8856,7 @@ mod section_build_tests {
         assert_eq!(
             (now.punct, now.layout, now.text_orient, now.phrases),
             (fresh.punct, fresh.layout, fresh.text_orient, fresh.phrases),
-            "全部不勾选 = 出厂的跟随 / 默认"
+            "全部不勾选 = 默认的跟随 / 默认"
         );
     }
 
@@ -9460,7 +9460,7 @@ mod hotkey_save_pipeline_tests {
     /// ★★ 构造期 RPC 失败（内存表是兜底空表）时，writer 必须**跳过**这个键。
     ///
     /// 不跳的话：用户点一次「应用设置」→ `keys.key_actions` 被整表写成 `{}` ⇒ 方案直达
-    /// 热键 / 往返热键 / special / 五c 收编后的全部引导键一次清空；又因 `{}` 恰好等于出厂
+    /// 热键 / 往返热键 / special / 五c 收编后的全部引导键一次清空；又因 `{}` 恰好等于默认
     /// 默认，core 的 `set_user_value` 会判「等于默认」把整个键删掉，连痕迹都不留。
     #[test]
     fn key_actions_writer_skips_when_never_loaded() {

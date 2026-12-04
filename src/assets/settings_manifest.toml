@@ -172,9 +172,9 @@ hint = "输入z时首选为上一次上屏的内容，快速重复输入"
 # 融合/特殊模式的实例 id 随已安装方案增删，清单只列内置的 quick_mix；配了其他实例的
 # 用户，其取值由下拉的「保留当前配置」项兜住，不会在保存时被抹掉。
 # `rare_char` 必须列出：输入页「生僻字触发键」的提示语把字母键指路到这里（GH#146）。
-# 出厂 `zz*` 短语让首键 z 恒让位，进模式靠 core 的 z 夺取回路（`try_z_fallback`），
+# 默认 `zz*` 短语让首键 z 恒让位，进模式靠 core 的 z 夺取回路（`try_z_fallback`），
 # 生僻字那一臂与本项同批补上，input_flow 的 test_z_key_action_enters_rare_char 钉住。
-# `reverse` 同 `rare_char`：出厂 `zz*` 短语下靠 core 的 z 夺取进入。
+# `reverse` 同 `rare_char`：默认 `zz*` 短语下靠 core 的 z 夺取进入。
 [[items]]
 key = "schema.codetable.z_key_action"
 group = "schema"
@@ -204,9 +204,9 @@ type = "toggle"
 label = "通配输入"
 hint = "组码时按通配键代替一个拿不准的码元，候选旁显示完整编码；通配结果不自动上屏、不顶字。符号通配键在首键也作通配（临时拼音等全局引导键让位，方案按键绑定仍优先）；字母通配键首键已有功能（z 键引导、z 键重复、活码）时让位；组码中若是选词、翻页、分隔键也让位，满码后照常顶字。五笔拼音混输方案下，首键和超出五笔码长的串按拼音处理，码长内通配结果与拼音候选一起列出"
 
-# 下拉只列三个常用选项，与出厂键位的关系各不相同：
-#   z      —— 出厂 z 键无绑定，但 z 键重复 / z 键引导开启时首位让位给它们（五笔类以外的方案 z 常是真实码元）；
-#   `      —— 符号键：首位也作通配，出厂临拼的反引号引导随之让位（0.126 起，论坛 t302）；
+# 下拉只列三个常用选项，与默认键位的关系各不相同：
+#   z      —— 默认 z 键无绑定，但 z 键重复 / z 键引导开启时首位让位给它们（五笔类以外的方案 z 常是真实码元）；
+#   `      —— 符号键：首位也作通配，默认临拼的反引号引导随之让位（0.126 起，论坛 t302）；
 #   ?      —— 符号键：首位也作通配；组码中途会先于「标点顶屏」被当通配——要打它本身须另想办法。
 # 符号键首位作通配、全局引导键让位、方案级 [key_actions] 显式绑定仍优先，都是 core 的裁决。
 # 配了其它字符的用户由下拉的「保留当前配置」项兜住。
@@ -642,7 +642,7 @@ label = "启用简拼"
 hint = "只打声母也能出词，如 nh → 你好、bzd → 不知道，也可与全拼混打（nhao）"
 
 # 整句语法模型：随包的 wanxiang-mini.gram（5.3 MB）给整句里词与词的搭配打分。
-# 开关只写 enabled；weight / model 出厂已备好（core 的 data/config.toml），所以勾上即用，
+# 开关只写 enabled；weight / model 默认已备好（core 的 data/config.toml），所以勾上即用，
 # 这两项本身不进清单（见 capabilities.rs ⑲）。
 [[items]]
 key = "schema.pinyin.grammar.enabled"
@@ -734,8 +734,8 @@ label = "自动学习"
 hint = "连续选词后自动组词，存入临时词库（立即可用）"
 
 # 与码表侧 schema.codetable.auto_phrase.promote_count 同语义（两边共用 core 的同一套晋升
-# 判定），⚠️ 但**出厂值自 2026-09-22 起不同**：码表侧 3，本项仍是 0。分叉的是影响面不是
-# 语义——码表侧出厂关闭（只触及主动开启的人），本项出厂就开着（全体用户）。
+# 判定），⚠️ 但**默认值自 2026-09-22 起不同**：码表侧 3，本项仍是 0。分叉的是影响面不是
+# 语义——码表侧默认关闭（只触及主动开启的人），本项默认就开着（全体用户）。
 # 此前只有码表侧暴露，拼音侧学到的词于是永远停在临时词库，而上面那句 hint 还写着
 # 「加入用户词库」——用户不手改 config.toml 就没有出路。
 [[items]]
@@ -870,7 +870,7 @@ section = "候选行为"
 dialog_group = "py_english"
 type = "number"
 label = "英文单词最前位置"
-hint = "整串恰好是英文单词时，英文最靠前排在第几位；出厂全拼 1、双拼 2。仍先让过开头的完整匹配中文，只会更靠后"
+hint = "整串恰好是英文单词时，英文最靠前排在第几位；默认全拼 1、双拼 2。仍先让过开头的完整匹配中文，只会更靠后"
 min = 1
 max = 10
 enabled_when = "schema.pinyin.english_merge.enable == true"
@@ -910,8 +910,8 @@ type = "number"
 label = "最少音节数"
 hint = "输入达到几个音节才给出词组候选。1 = 不限制，单个字母也给"
 min = 1
-# 上限 6：出厂值已是 4（对齐 librime/fcitx5 的预测门槛），旧上限 4 会让这个滑块
-# 只能往下调、无法比出厂更保守。
+# 上限 6：默认值已是 4（对齐 librime/fcitx5 的预测门槛），旧上限 4 会让这个滑块
+# 只能往下调、无法比默认更保守。
 max = 6
 unit = "个音节"
 
@@ -925,7 +925,7 @@ type = "number"
 label = "最多超出音节数"
 hint = "词组最多比已输入的内容多几个音节。数值越小，候选越贴近已打的字"
 min = 0
-# 上限 10：与「最少音节数」配合决定召回上限（started + 本项）。出厂 4 + 5 = 9 音节，
+# 上限 10：与「最少音节数」配合决定召回上限（started + 本项）。默认 4 + 5 = 9 音节，
 # 够多数长成语；要召回更长的用户词（如 11 音节的完整句式）需要调到 7 以上，
 # 旧上限 6 够不着。
 max = 10
@@ -2032,7 +2032,7 @@ options = [
 # 故用视图 key `#members` 另立一项——清单按 key 索引，同 key 两项后者会覆盖前者。
 # value = core 成员 id；声明序 = 新增成员的插入位置，须与 core 的 default_mix_modes() 一致
 # （由 mix_members_options_match_core_default_order 守护）。
-# 「可选但出厂不启用」的成员（quick_input.history / $rare_char）也声明在此：它们不在
+# 「可选但默认不启用」的成员（quick_input.history / $rare_char）也声明在此：它们不在
 # default_mix_modes() 里，界面按声明序补位、显示为未勾选，用户自己勾上才生效。
 [[items]]
 key = "schema.mix_modes#members"
@@ -2048,7 +2048,7 @@ options = [
   { value = "quick_input.repeat", label = "重复上次上屏", hint = "仅在刚进入、尚未输入时出现，空格即再上屏一次" },
   { value = "$primary_pinyin", label = "拼音", hint = "跟随主拼音方案（全拼/双拼）" },
   { value = "english", label = "英文", hint = "英文词库候选" },
-  { value = "quick_input.history", label = "快捷输入历史", hint = "按前缀补全以前在快捷输入里上屏过的文本，如 ${reset_time}、RESET_TIME。所打内容带符号或大写时，历史排在原文之前；回车仍上屏原文。出厂不启用" },
+  { value = "quick_input.history", label = "快捷输入历史", hint = "按前缀补全以前在快捷输入里上屏过的文本，如 ${reset_time}、RESET_TIME。所打内容带符号或大写时，历史排在原文之前；回车仍上屏原文。默认不启用" },
   { value = "$rare_char", label = "生僻字", hint = "用当前方案的编码打生僻字，只出单字。排在拼音之后时，同一个字会先被拼音取走；需要优先显示则前移" },
 ]
 
@@ -2141,7 +2141,7 @@ section = "生僻字模式"
 type = "dialog_button_key_action"
 verb = "rare_char"
 label = "生僻字触发键"
-hint = "空码时按触发键进入，用当前方案的编码打生僻字，只出单字；出厂不绑任何键。只能选符号键——字母键请到方案页的「z 键引导功能」配"
+hint = "空码时按触发键进入，用当前方案的编码打生僻字，只出单字；默认不绑任何键。只能选符号键——字母键请到方案页的「z 键引导功能」配"
 options = [
   { value = "backtick", label = "反引号 ( ` )" },
   { value = "semicolon", label = "分号 ( ; )" },
@@ -2497,7 +2497,7 @@ width = 210
 # ⚠️ **不列 smart（智能联想）**：它设计上有四个来源，已实现的只有词库前缀与标点，而标点
 #    在桌面默认关 ⇒ 桌面上选 smart 拿到的与 word 完全相同。摆一个和隔壁没区别的选项，
 #    用户只会反复试。等 history/bigram 落地、两档真正分开了再放出来。
-#    core 侧值域仍有 smart（移动端出厂就是它），手改 config.toml 照样能启用；
+#    core 侧值域仍有 smart（移动端默认就是它），手改 config.toml 照样能启用；
 #    已配 smart 的用户打开设置页会看到「smart（当前配置）」——select_index_for 的兜底，
 #    不会在「打开设置页、点一次保存」之间被静默换成 word。
 options = [{ value = "off", label = "关闭" }, { value = "word", label = "词语联想" }]
@@ -3226,7 +3226,7 @@ group = "keys"
 section = "功能快捷键"
 type = "hotkey"
 label = "切换繁入简出"
-hint = "开关繁体输入→简体输出。出厂不绑，点开设置一个组合键即可用"
+hint = "开关繁体输入→简体输出。默认不绑，点开设置一个组合键即可用"
 
 [[items]]
 key = "keys.toggle_toolbar"
@@ -3261,7 +3261,7 @@ group = "keys"
 section = "功能快捷键"
 type = "hotkey"
 label = "打开词库管理"
-hint = "直接跳到设置窗口的词库管理页（当前方案域）。出厂不绑，点开设置一个组合键即可用"
+hint = "直接跳到设置窗口的词库管理页（当前方案域）。默认不绑，点开设置一个组合键即可用"
 global = true
 
 # 截的是输入法自己的窗口（候选窗/工具栏/状态提示…），不是屏幕截图——label 与 hint
@@ -4336,7 +4336,7 @@ platform = "windows, linux"
 
 # 显示哪些格 + 顺序。用 ordered_pairs 而非 checkbox_group：core 侧**数组顺序即渲染顺序**，
 # 而 checkbox_group 恒按声明序写回，会静默改写用户拖出来的顺序（config-design-rules §R3）。
-# value = core 的条目键，声明序 = 出厂顺序，须与主仓 TOOLBAR_ITEM_KEYS 一致。
+# value = core 的条目键，声明序 = 默认顺序，须与主仓 TOOLBAR_ITEM_KEYS 一致。
 [[items]]
 key = "ui.toolbar.items"
 group = "ui"
@@ -4349,8 +4349,8 @@ options = [
   { value = "mode", label = "中英 / 方案", hint = "显示当前是中文还是英文，中文时显示方案标签（拼、五等）；点击切换中英，右键选方案，中键切换到下一个方案" },
   { value = "punct", label = "标点", hint = "中文标点还是英文标点；点击切换，右键可一并调整全半角与简繁" },
   { value = "full_width", label = "全 / 半角", hint = "满月＝全角、弯月＝半角；点击切换，右键可一并调整标点与简繁" },
-  { value = "s2t", label = "简 / 繁", hint = "简入繁出的开关，点击切换；出厂关着" },
-  { value = "t2s", label = "繁 → 简", hint = "繁入简出的开关，点击切换；格里恒显「简」，亮起表示正在转换。出厂关着" },
+  { value = "s2t", label = "简 / 繁", hint = "简入繁出的开关，点击切换；默认关着" },
+  { value = "t2s", label = "繁 → 简", hint = "繁入简出的开关，点击切换；格里恒显「简」，亮起表示正在转换。默认关着" },
   { value = "soft_keyboard", label = "软键盘", hint = "键盘按钮，点击开关软键盘面板；右键可直接选一种键盘" },
   { value = "settings", label = "设置", hint = "齿轮按钮，点击打开功能菜单。隐藏它也不影响使用——右键工具栏任意位置同样能打开菜单" },
 ]
@@ -4394,7 +4394,7 @@ platform = "windows, linux"
 # 非中文态的模式主字。中文态的主字不在这里——它是**方案**的属性（方案文件 [schema]
 # icon_label），一个全局项表达不了「每个方案各显示什么」。
 #
-# 出厂「英」既给英文半角态、也是英文方案的标签，两者只靠颜色区分，辨识度不高；
+# 默认「英」既给英文半角态、也是英文方案的标签，两者只靠颜色区分，辨识度不高；
 # 把半角态改成 En 之类即可拉开距离（论坛 #154）。
 [[items]]
 key = "ui.labels.english"
@@ -4448,7 +4448,7 @@ step = 0.1
 dialog_group = "langbar_badge"
 platform = "windows"
 
-# 步长 0.02 而不是 0.05 / 0.1：出厂值 0.88 必须落在格子上（0.3 + 0.02×29），
+# 步长 0.02 而不是 0.05 / 0.1：默认值 0.88 必须落在格子上（0.3 + 0.02×29），
 # 否则从默认值点一下就跳到一个"回不去"的值。
 # ⚠️ hint 必须一行装得下（约 24 字），超出会被省略号截掉——而末端 1.0 的跳变
 # （变实心并挖字）正是调之前必须知道的一句，被截等于没写。

@@ -1,8 +1,8 @@
 //! 配置树里旧的类型级键（`schema.codetable|pinyin|mix|english.*`）的**读取点守门**。
 //!
-//! core 取消了类型级全局设置：这几段在配置树里只是出厂基线，真正生效的是各方案自己的设置
+//! core 取消了类型级全局设置：这几段在配置树里只是默认基线，真正生效的是各方案自己的设置
 //! （`schema.getSettings` 的 effective）。生产代码用 `cfg.get_bool("schema.codetable.x")`
-//! 这类读法拿到的永远是出厂值，用户在方案里改了也不会反映——配了不生效，且在没有方案级
+//! 这类读法拿到的永远是默认值，用户在方案里改了也不会反映——配了不生效，且在没有方案级
 //! 设置的开发机上复现不出来。
 //!
 //! 约束：`src/` 生产代码不得用 `get_path/get_str/get_bool/get_f64/get_u64/get_i64/
@@ -108,7 +108,7 @@ fn no_production_code_reads_type_level_schema_keys_from_the_tree() {
     }
     assert!(
         hits.is_empty(),
-        "以下代码从配置树读了类型级旧键，拿到的是出厂基线而不是方案的生效值；\
+        "以下代码从配置树读了类型级旧键，拿到的是默认基线而不是方案的生效值；\
          请改用方案设置快照，确需读基线则行尾写 `fold-gate:allow 原因`：\n{}",
         hits.join("\n")
     );

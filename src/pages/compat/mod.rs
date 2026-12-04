@@ -1,4 +1,4 @@
-//! 「应用兼容」页：统一管理 `compat.toml`（出厂规则 + 用户改写），设计见
+//! 「应用兼容」页：统一管理 `compat.toml`（默认规则 + 用户改写），设计见
 //! `WindInput/docs/design/compat-settings-ui.md` 第 11、12 节。
 //!
 //! 与其它设置页的根本区别：**不走 manifest / `FieldRegistry` 的「保存时统一 diff」**——

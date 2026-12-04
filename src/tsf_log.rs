@@ -92,7 +92,7 @@ pub struct Setting {
 }
 
 impl Default for Setting {
-    /// 出厂：不记日志。与 C++ 侧「无配置文件 ⇒ mode=none」一致。
+    /// 默认：不记日志。与 C++ 侧「无配置文件 ⇒ mode=none」一致。
     fn default() -> Self {
         Self {
             level: Level::Off,
@@ -220,7 +220,7 @@ pub fn merge(original: &str, s: Setting) -> String {
     text
 }
 
-/// 读取当前设置。文件不存在 / 读不出来 ⇒ 出厂值（关闭），与 C++ 侧一致。
+/// 读取当前设置。文件不存在 / 读不出来 ⇒ 默认值（关闭），与 C++ 侧一致。
 pub fn read(mode: AppMode) -> Setting {
     config_path(mode)
         .and_then(|p| std::fs::read_to_string(p).ok())
@@ -236,7 +236,7 @@ pub fn write(mode: AppMode, s: Setting) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("创建日志目录失败: {e}"))?;
     }
-    // 读不出来按空串处理（文件不存在是常态：出厂就没有这个文件）。
+    // 读不出来按空串处理（文件不存在是常态：默认就没有这个文件）。
     let original = std::fs::read_to_string(&path).unwrap_or_default();
     let text = merge(&original, s);
     std::fs::write(&path, text).map_err(|e| format!("写入 {} 失败: {e}", path.display()))

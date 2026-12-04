@@ -177,7 +177,7 @@ pub fn build_charset_create_dialog(mgr: &DictManagerState) -> Element {
         ))
         .child(field(
             "优先级",
-            Element::text_input(n.order, "数字小的先判，留空为 5（排在出厂分类前）"),
+            Element::text_input(n.order, "数字小的先判，留空为 5（排在默认分类前）"),
         ))
         .child(
             Element::label("新建的是空分类。成员与码位范围之后用这一行的「编辑文件」添加。")

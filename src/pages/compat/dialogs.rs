@@ -66,7 +66,7 @@ fn build_ident_dialog(mgr: &CompatState, mode: IdentMode) -> Element {
             d.copy_visible,
             "复制为新规则",
             "复制",
-            "出厂规则的匹配条件不能修改。复制一份当前设置，改成新的匹配条件，作为你自己的规则保存。",
+            "默认规则的匹配条件不能修改。复制一份当前设置，改成新的匹配条件，作为你自己的规则保存。",
         ),
     };
     let (sec, window_ok) = (mgr.section, mgr.window_ok);
@@ -161,7 +161,7 @@ fn cancel_ident(mgr: &CompatState, mode: IdentMode) {
 fn build_reset_dialog(mgr: &CompatState) -> Element {
     let (close, cancel, ok) = (mgr.clone(), mgr.clone(), mgr.clone());
     let body = Element::label(
-        "将丢弃你对全部规则做过的改动（包括新增、禁用和逐项修改），恢复为出厂设置。\n\
+        "将丢弃你对全部规则做过的改动（包括新增、禁用和逐项修改），恢复为默认设置。\n\
          原有的用户配置文件会先自动备份。",
     )
     .font_size(13.0)

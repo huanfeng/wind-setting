@@ -247,7 +247,7 @@ pub(crate) fn reply(method: &str, params: &Value) -> Value {
 pub(crate) mod fixture {
     //! 生成 mock 数据用的夹具：故意覆盖每一种规则状态与每一种字段来源，截图才看得全。
 
-    /// 系统层（出厂）。
+    /// 系统层（默认）。
     pub const SYSTEM: &str = r#"
 [[apps]]
 process = "Feishu.exe"

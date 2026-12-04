@@ -468,7 +468,7 @@ const HANDWRITTEN: &[Handwritten] = &[
     Handwritten { id: "compat:add", anchor: "advanced:compat", page: "advanced", title: "新增应用规则", section: "应用兼容性", keywords: "添加 进程名 exe 手动", feature: "compat" },
     Handwritten { id: "compat:import", anchor: "advanced:compat", page: "advanced", title: "导入应用兼容规则", section: "应用兼容性", keywords: "compat.toml 分享 合并 替换", feature: "compat" },
     Handwritten { id: "compat:export", anchor: "advanced:compat", page: "advanced", title: "导出应用兼容规则", section: "应用兼容性", keywords: "compat.toml 备份 分享", feature: "compat" },
-    Handwritten { id: "compat:reset", anchor: "advanced:compat", page: "advanced", title: "还原应用兼容规则", section: "应用兼容性", keywords: "出厂 默认 恢复 全部还原", feature: "compat" },
+    Handwritten { id: "compat:reset", anchor: "advanced:compat", page: "advanced", title: "还原应用兼容规则", section: "应用兼容性", keywords: "默认 恢复 全部还原", feature: "compat" },
     // ── 高级 ──
     Handwritten { id: "advanced:integration", anchor: "advanced:integration", page: "advanced", title: "桌面集成", section: "桌面集成", keywords: "协议 关联 注册", feature: "integration" },
     Handwritten { id: "advanced:protocol", anchor: "advanced:integration", page: "advanced", title: "协议关联", section: "桌面集成", keywords: "windinput 链接 深链", feature: "integration" },

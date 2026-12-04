@@ -57,7 +57,7 @@ pub(crate) fn edit_note(file: &str) -> Option<&'static str> {
              删掉的词如果期间又用到，会带着新的次数重新出现。",
         )
     } else if file.starts_with("charsets/") {
-        Some("这里只记你对这个分类的改动，出厂内容不在文件里。出厂分类的范围不能改。")
+        Some("这里只记你对这个分类的改动，默认内容不在文件里。默认分类的范围不能改。")
     } else {
         None
     }
@@ -74,7 +74,7 @@ pub(crate) fn issues_text(issues: &[Value]) -> Option<String> {
                     it.get("lines").and_then(Value::as_u64).unwrap_or(0)
                 ),
                 "isolated" => "文件格式损坏，未载入".to_string(),
-                // 字符分类：解析错误、改了出厂范围等，core 给出原话。
+                // 字符分类：解析错误、改了默认范围等，core 给出原话。
                 "invalid" => it.get("message")?.as_str()?.to_string(),
                 "rebuilt" => format!(
                     "文件损坏，已另存为 {} 并恢复",
@@ -363,7 +363,7 @@ impl DictManagerState {
         }
     }
 
-    /// 字符分类的「编辑文件」（一类一个文件；出厂分类还没有个人调整时 core 先建一个空的）。
+    /// 字符分类的「编辑文件」（一类一个文件；默认分类还没有个人调整时 core 先建一个空的）。
     pub fn edit_charset_file(&self, key: &str) {
         self.begin_and_open(&charset_edit_target(key));
     }
@@ -515,7 +515,7 @@ mod tests {
     fn edit_note_for_learned_and_charsets() {
         assert!(edit_note("pinyin/temp.dict.yaml").unwrap().contains("合并"));
         assert!(edit_note("wb/freq.table.yaml").is_some());
-        assert!(edit_note("charsets/rare.yaml").unwrap().contains("出厂"));
+        assert!(edit_note("charsets/rare.yaml").unwrap().contains("默认"));
         assert_eq!(edit_note("wb/user.dict.yaml"), None);
         assert_eq!(edit_note("phrases.dict.yaml"), None);
     }
@@ -560,10 +560,10 @@ mod tests {
         assert_eq!(issues_text(&[]), None);
         assert_eq!(
             issues_text(&[
-                json!({"kind": "invalid", "message": "出厂字符分类的范围不能改，已忽略"})
+                json!({"kind": "invalid", "message": "默认字符分类的范围不能改，已忽略"})
             ])
             .as_deref(),
-            Some("出厂字符分类的范围不能改，已忽略")
+            Some("默认字符分类的范围不能改，已忽略")
         );
         assert_eq!(
             issues_text(&[json!({"path": "a", "kind": "bad_lines", "lines": 3})]).as_deref(),

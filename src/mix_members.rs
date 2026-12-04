@@ -132,8 +132,8 @@ mod tests {
     /// 声明序照搬清单的候选来源选项（＝core `default_mix_modes()` 序，由
     /// `manifest::tests::mix_members_options_match_core_default_order` 对账）。
     /// 本模块测的是"按声明序补位"的算法，顺序本身可任取，但抄真值才不会误导读者。
-    /// 末尾两类「可选但出厂不启用」的成员（`quick_input.history` / `$rare_char`）也在内
-    /// ——它们同样受界面管理，只是不在 core 出厂 members 里，见 [`CORE_DEFAULT`]。
+    /// 末尾两类「可选但默认不启用」的成员（`quick_input.history` / `$rare_char`）也在内
+    /// ——它们同样受界面管理，只是不在 core 默认 members 里，见 [`CORE_DEFAULT`]。
     const MANAGED: [&str; 8] = [
         "quick_input.calc",
         "quick_input.number",
@@ -145,7 +145,7 @@ mod tests {
         "$rare_char",
     ];
 
-    /// core `default_mix_modes()` 里 quick_mix 的出厂 members（＝[`MANAGED`] 去掉两个可选成员）。
+    /// core `default_mix_modes()` 里 quick_mix 的默认 members（＝[`MANAGED`] 去掉两个可选成员）。
     const CORE_DEFAULT: [&str; 6] = [
         "quick_input.calc",
         "quick_input.number",
@@ -221,8 +221,8 @@ mod tests {
         );
     }
 
-    /// 出厂配置打开对话框：快捷输入历史出现在英文之后、未勾选；用户勾上它再保存，只会在
-    /// 那个位置插进一项，出厂成员的相对序原样不动。
+    /// 默认配置打开对话框：快捷输入历史出现在英文之后、未勾选；用户勾上它再保存，只会在
+    /// 那个位置插进一项，默认成员的相对序原样不动。
     ///
     /// 排在英文之后而不是拼音之前：文本透镜下计算 / 日期 / 重复都被跳过，排在拼音前面的话
     /// 历史就成了首选，打 `;te` 空格出的是历史而不是「特」。它的主场是带符号 / 大写的
@@ -233,7 +233,7 @@ mod tests {
     fn optional_history_member_slots_in_unchecked_then_inserts_in_place() {
         let current = strs(&CORE_DEFAULT);
         let order = managed_order(&current, &managed());
-        assert_eq!(order, managed(), "出厂配置下界面行序应等于声明序");
+        assert_eq!(order, managed(), "默认配置下界面行序应等于声明序");
 
         // 界面勾选 = 行序中除去仍未勾选的 `$rare_char`。
         let checked: Vec<String> = order.into_iter().filter(|m| m != "$rare_char").collect();

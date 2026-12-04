@@ -78,7 +78,7 @@ pub fn real_key(key: &str) -> String {
     }
 }
 
-/// 出厂英文方案的 id（临时英文与混入的英文候选都用它）。
+/// 默认英文方案的 id（临时英文与混入的英文候选都用它）。
 const ENGLISH_SCHEMA: &str = "english";
 
 /// 各卡绑定的方案（id 与显示名）。某类一个方案都没有时该卡没有绑定。
@@ -90,7 +90,7 @@ impl CardSchemes {
     /// - 码表：`schema.primary_codetable`，没设取启用顺序里第一个码表方案；
     /// - 拼音：启用顺序里第一个全拼方案；双拼：`schema.primary_pinyin` 是双拼就用它，否则
     ///   启用顺序里第一个双拼方案；
-    /// - 混输：启用顺序里第一个混输方案；英文：出厂英文方案。
+    /// - 混输：启用顺序里第一个混输方案；英文：默认英文方案。
     ///
     /// 「启用顺序里没有」时退到已安装的同类方案里的第一个，免得装了却没启用的方案无处可设。
     pub fn resolve(cfg: &Config, schemas: &[SchemaInfo]) -> Self {
@@ -162,7 +162,7 @@ impl CardSchemes {
 pub struct CardSettings {
     pub schemes: CardSchemes,
     pub effective: HashMap<String, serde_json::Map<String, Value>>,
-    /// 方案默认值：卡片「恢复默认」恢复到它，而不是 core 的出厂配置。
+    /// 方案默认值：卡片「恢复默认」恢复到它，而不是 core 的默认配置。
     pub default: HashMap<String, serde_json::Map<String, Value>>,
 }
 
@@ -214,7 +214,7 @@ impl CardSettings {
     /// 没装双拼方案、或取不到它的设置时，镜像键也得在基线里有值——否则它们的写回器写出的
     /// 值与基线（缺键）对不上，界面就恒判「有未保存的更改」。
     pub fn overlay(&self, cfg: &mut Config) {
-        // fold-gate:allow 双拼镜像键只需出厂基线打底，生效值随后由方案快照覆盖
+        // fold-gate:allow 双拼镜像键只需默认基线打底，生效值随后由方案快照覆盖
         if let Some(mut py) = cfg.get_object("schema.pinyin").cloned() {
             py.remove("shuangpin");
             let base = crate::manifest::SHUANGPIN_MIRROR_PREFIX.trim_end_matches('.');
@@ -225,7 +225,7 @@ impl CardSettings {
         }
     }
 
-    /// 各卡键的方案默认值，供「恢复默认」叠在出厂配置上。
+    /// 各卡键的方案默认值，供「恢复默认」叠在默认配置上。
     pub fn default_patch(&self) -> Vec<(String, Value)> {
         self.card_values(&self.default)
             .map(|(k, v)| (k, v.clone()))

@@ -2,7 +2,7 @@
 //!
 //! **写路径没有「保存」环节**：每个动作立即发一条 `compat.*`，成功后整体重拉 `compat.list`，
 //! 界面永远画核心返回的那份，不在本地攒一份「待提交」的副本。这样「核心的合并规则」只有核心
-//! 一份实现，界面无从与它分叉——包括「与出厂一致的值会被当成冗余删掉」这类界面很难自己预判的事。
+//! 一份实现，界面无从与它分叉——包括「与默认一致的值会被当成冗余删掉」这类界面很难自己预判的事。
 //!
 //! 详情区在所选规则的视图**变化时重建**（而不是原地回填各控件的信号）：新建的控件以新值为基线，
 //! 不会把「刚从核心读回来的值」误当成用户改动再写一遍，写回循环因此无从发生。
@@ -193,7 +193,7 @@ impl CompatState {
     ///   此前它无条件置顶、绕过筛选，清空后的空白规则会莫名其妙排第一。
     /// - 搜索词匹配进程名（含「所有应用」这个显示名）、类名、标题。
     /// - 排序：**同一进程的规则排在一起**（纯进程那条在前，带类名 / 标题条件的跟在后面），
-    ///   用户层动过（已修改 / 自定义 / 用户禁用的，含草稿）的进程组排前面，纯出厂的在后；
+    ///   用户层动过（已修改 / 自定义 / 用户禁用的，含草稿）的进程组排前面，纯默认的在后；
     ///   组与组之间、组内各条保持核心返回的顺序，草稿排在最前——刚新增的马上能看到。
     pub fn visible_rules(&self) -> Vec<RuleView> {
         let filter = self.filter.get();
@@ -328,7 +328,7 @@ impl CompatState {
         self.upsert(ident, json!({ key: value }))
     }
 
-    /// 清除一个字段（回到「跟随全局」；出厂设了它时核心会写 `unset`）。
+    /// 清除一个字段（回到「跟随全局」；默认设了它时核心会写 `unset`）。
     pub fn clear_field(&self, ident: &RuleIdent, key: &str) -> bool {
         self.upsert(ident, json!({ key: Value::Null }))
     }
@@ -352,7 +352,7 @@ impl CompatState {
         true
     }
 
-    /// 写入之后核对这几个字段：任何一层还设着的（出厂 / 用户）就不再是「待设置」；
+    /// 写入之后核对这几个字段：任何一层还设着的（默认 / 用户）就不再是「待设置」；
     /// 写完却回到「没设置」的（开关拨回关、数字回 0、下拉选回「跟随全局」）**保留成一行**——
     /// 用户是主动改成默认值的，行不该凭空消失，要去掉走「移除」。
     fn settle_pending(&self, ident: &RuleIdent, keys: &[String]) {
@@ -393,7 +393,7 @@ impl CompatState {
             })
     }
 
-    /// 还原为出厂：删掉用户层关于这个字段的一切痕迹。
+    /// 还原为默认：删掉用户层关于这个字段的一切痕迹。
     pub fn reset_field(&self, ident: &RuleIdent, key: &str) -> bool {
         self.simple_write(
             "compat.resetField",
@@ -454,7 +454,7 @@ impl CompatState {
         }
     }
 
-    /// 改匹配条件（`compat.rename`）。只对用户新增的规则（含草稿）有意义——出厂规则只能
+    /// 改匹配条件（`compat.rename`）。只对用户新增的规则（含草稿）有意义——默认规则只能
     /// [`Self::copy_rule`]，核心同样会拒绝。草稿还没落盘，只在界面里换身份。
     /// 失败返回核心 / 校验给的中文原因（对话框里显示），成功后选中新身份。
     pub fn rename_rule(&self, from: &RuleIdent, to: RuleIdent) -> Result<(), String> {
@@ -482,7 +482,7 @@ impl CompatState {
     }
 
     /// 复制为新规则（`compat.copy`）：源规则叠加后的设置写成一条新身份的用户规则。
-    /// 出厂规则想换匹配条件走这里。成功后选中新规则。
+    /// 默认规则想换匹配条件走这里。成功后选中新规则。
     pub fn copy_rule(&self, from: &RuleIdent, to: RuleIdent) -> Result<(), String> {
         self.require_window_support()?;
         to.validate(self.current_section())?;
@@ -1228,7 +1228,7 @@ mod tests {
     }
 
     /// 同一进程的规则排在一起（纯进程那条在前、带窗口条件的在后）；用户动过的进程组排前面，
-    /// 纯出厂的在后；组的先后保持核心给的顺序。
+    /// 纯默认的在后；组的先后保持核心给的顺序。
     #[test]
     fn rules_group_by_process_with_user_touched_groups_first() {
         let _g = MockGuard::new();
@@ -1294,7 +1294,7 @@ mod tests {
         assert_eq!(v[0].process, "Brand.exe", "草稿在用户动过的那组最前");
         assert!(
             v.iter().skip(1).any(|r| !r.has_user_entry),
-            "纯出厂的仍在后面"
+            "纯默认的仍在后面"
         );
 
         st.filter.set(3);

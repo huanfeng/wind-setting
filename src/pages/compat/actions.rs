@@ -24,7 +24,7 @@ pub enum IdentMode {
     Add,
     /// 修改用户规则的匹配条件（`compat.rename`）。
     Rename,
-    /// 复制为新规则（`compat.copy`，出厂规则换条件走这里）。
+    /// 复制为新规则（`compat.copy`，默认规则换条件走这里）。
     Copy,
 }
 
@@ -233,7 +233,7 @@ impl CompatState {
 
     // ───────────── 导出 ─────────────
 
-    /// 导出用户层（只含用户的改动，出厂规则不导出）。
+    /// 导出用户层（只含用户的改动，默认规则不导出）。
     pub fn start_export(&self, ctx: &mut EventCtx) {
         let st = self.clone();
         let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
@@ -531,7 +531,7 @@ mod tests {
         let weixin = RuleIdent::process("Weixin.exe");
         st.select(&weixin.key());
         let rule = st.selected_rule().unwrap();
-        assert!(!rule.can_rename(), "出厂规则只能复制");
+        assert!(!rule.can_rename(), "默认规则只能复制");
         st.open_copy(&rule);
         st.confirm_ident(IdentMode::Copy);
         assert!(st.dlg.copy_visible.get(), "原样复制会撞上自己");

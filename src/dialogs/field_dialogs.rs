@@ -605,7 +605,7 @@ pub fn build_toggle_rows_dialog(
                                 s.set(defaults.iter().any(|d| d == v));
                             }
                             // 顺序也是配置的一部分：只复位开关会留下用户上次拖出来的
-                            // 优先级，看起来"恢复了一半"。声明序即出厂序。
+                            // 优先级，看起来"恢复了一半"。声明序即默认序。
                             order.set(declared.clone());
                         }),
                 )
@@ -1555,7 +1555,7 @@ pub fn build_hotkey_dialog(
                 )
                 .child(
                     // 第二档用**中性灰**而不是警告色：它多数情况下仍能正常工作
-                    // （出厂 `toggle_punct` 用的就是 `Ctrl+.`），标红会把可用配置说成坏的。
+                    // （默认 `toggle_punct` 用的就是 `Ctrl+.`），标红会把可用配置说成坏的。
                     // 与本模块「码元首码」那条中性措辞同一取舍。
                     Element::label("Windows 输入法热键，可能被系统占用")
                         .font_size(11.0)

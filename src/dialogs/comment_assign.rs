@@ -51,7 +51,7 @@ impl PickKind {
     }
 }
 
-/// 选择框里可选的项：尚未列出的方案类型 / 方案 / 模式；删过的出厂项可以再选（加回即恢复出厂）。
+/// 选择框里可选的项：尚未列出的方案类型 / 方案 / 模式；删过的默认项可以再选（加回即恢复默认）。
 pub(super) fn picker_options(
     names: &Names,
     user: &CommentAssign,
@@ -145,7 +145,7 @@ impl CommentSettingsUi {
     }
 }
 
-/// 分配视图正文：全局卡、覆盖列表、已删除出厂项的提示。随库视图整块重建。
+/// 分配视图正文：全局卡、覆盖列表、已删除默认项的提示。随库视图整块重建。
 pub fn build_assign_body(ui: &CommentSettingsUi) -> Element {
     let u = ui.clone();
     Element::col()
@@ -189,7 +189,7 @@ fn build_list(ui: &CommentSettingsUi, lib: &LibraryInfo) -> Element {
         let list: Vec<String> = deleted.iter().map(|s| scope_name(s, &names)).collect();
         col = col.child(
             Element::label(format!(
-                "已删除 {} 项出厂设置（{}）。重新添加或「恢复默认」可找回。",
+                "已删除 {} 项默认设置（{}）。重新添加或「恢复默认」可找回。",
                 deleted.len(),
                 list.join("、")
             ))
@@ -428,15 +428,15 @@ fn scope_card(
                 .padding_xy(0, 6)
                 .child(
                     Element::label(if modified {
-                        "已在出厂设置的基础上修改"
+                        "已在默认设置的基础上修改"
                     } else {
-                        "这一项是出厂设置"
+                        "这一项是默认设置"
                     })
                     .font_size(12.0)
                     .fg_role(Role::TextMuted),
                 )
                 .child(
-                    Element::button("恢复此项出厂设置")
+                    Element::button("恢复此项默认设置")
                         .small()
                         .outline_soft()
                         .on_click(move |_| ur.restore(&sr))
@@ -583,7 +583,7 @@ pub fn build_assign_footer(ui: &CommentSettingsUi) -> Vec<Element> {
         .corner(8.0)
         .shadow(Shadow::new(0.0, 8.0, 24.0, Color::rgba(0, 0, 0, 90)))
         .child(
-            Element::label("清空你的全部分配，回到出厂设置？")
+            Element::label("清空你的全部分配，回到默认设置？")
                 .font_size(12.5)
                 .fg_role(Role::Text)
                 .width_match()
@@ -671,7 +671,7 @@ pub fn build_assign_subdialogs(ui: &CommentSettingsUi) -> Element {
                 .visible_when(move || options.with(Vec::is_empty)),
         )
         .child(
-            Element::label("已有设置的不在列表里。添加后两态都先跟随上级；删过的出厂项重新添加会恢复出厂设置。")
+            Element::label("已有设置的不在列表里。添加后两态都先跟随上级；删过的默认项重新添加会恢复默认设置。")
                 .font_size(12.0)
                 .fg_role(Role::TextMuted)
                 .width_match()
@@ -753,7 +753,7 @@ mod tests {
                 "type:mixed",
                 "type:english"
             ],
-            "出厂已有的码表不列"
+            "默认已有的码表不列"
         );
         assert_eq!(
             keys(&picker_options(&n, &user, &system(), PickKind::Mode)),
@@ -766,7 +766,7 @@ mod tests {
                 "mode:mix:quick",
                 "mode:special:emoji",
             ],
-            "出厂已有的临时英文不列"
+            "默认已有的临时英文不列"
         );
     }
 
@@ -779,7 +779,7 @@ mod tests {
         assert!(!add_row(&mut user, &sys, &s), "第二次不加");
         assert!(
             !add_row(&mut user, &sys, &Scope::Mode("temp_english".into())),
-            "出厂项已列出"
+            "默认项已列出"
         );
         assert!(!add_row(&mut user, &sys, &Scope::Global));
         assert_eq!(
@@ -791,7 +791,7 @@ mod tests {
         );
     }
 
-    /// 只列有覆盖的项：方案类型不再常驻，没有出厂也没有用户格的类型不出现。
+    /// 只列有覆盖的项：方案类型不再常驻，没有默认也没有用户格的类型不出现。
     #[test]
     fn only_scopes_with_overrides_are_listed() {
         let sys = system();
@@ -800,7 +800,7 @@ mod tests {
         assert_eq!(rows, ["type:codetable", "mode:temp_english"]);
     }
 
-    /// 删除：用户加的整段删掉；出厂项写四格 inherit、不再列出，重新添加即恢复出厂。
+    /// 删除：用户加的整段删掉；默认项写四格 inherit、不再列出，重新添加即恢复默认。
     #[test]
     fn delete_user_scope_and_factory_scope() {
         let sys = system();
@@ -817,14 +817,14 @@ mod tests {
         assert_eq!(deleted_rows(&user, &sys), [ct.clone()]);
         assert!(
             keys(&picker_options(&names(), &user, &sys, PickKind::Type)).contains(&ct.key()),
-            "删过的出厂项可以再加"
+            "删过的默认项可以再加"
         );
         assert!(add_row(&mut user, &sys, &ct));
-        assert!(!has_user_cells(&user, &ct), "加回即恢复出厂");
+        assert!(!has_user_cells(&user, &ct), "加回即恢复默认");
         assert!(!delete_row(&mut user, &sys, &Scope::Global));
     }
 
-    /// 两态都跟随与删除不是一回事：没值的出厂格不写 inherit，仍列出。
+    /// 两态都跟随与删除不是一回事：没值的默认格不写 inherit，仍列出。
     #[test]
     fn following_both_states_keeps_the_scope_listed() {
         let sys = system();
@@ -868,7 +868,7 @@ mod tests {
         assert_eq!(shown_choice(&user, &sys, &s, Col::DetailH), Choice::Hide);
     }
 
-    /// 出厂写了竖排值的项：跟随后再改自定义，竖排与横排相同，不落回出厂竖排值。
+    /// 默认写了竖排值的项：跟随后再改自定义，竖排与横排相同，不落回默认竖排值。
     #[test]
     fn custom_state_over_factory_vertical_matches_horizontal() {
         let mut sys = system();
@@ -890,7 +890,7 @@ mod tests {
         );
     }
 
-    /// 恢复此项出厂：用户格清掉，出厂项仍列出。
+    /// 恢复此项默认：用户格清掉，默认项仍列出。
     #[test]
     fn restore_factory_keeps_factory_scope() {
         let sys = system();

@@ -4,7 +4,7 @@
 //! 都来自核心，这里只按 `Kind` 挑控件。核心新增一个字段，设置端不改一行就能在「添加覆盖项」里
 //! 选到它。
 //!
-//! 右栏**只列被设置过的字段**（出厂设了的、用户改了的、用户取消了出厂值的，再加用户刚挑出来
+//! 右栏**只列被设置过的字段**（默认设了的、用户改了的、用户取消了默认值的，再加用户刚挑出来
 //! 等值的），要覆盖别的功能走「添加覆盖项」对话框——一条规则通常只动一两项，全列出来只会淹没它。
 //!
 //! 每个控件都是「以当前值为基线新建」的：任何一次写入成功后详情整体重建（见 `state.rs`
@@ -539,7 +539,7 @@ fn detail_header(mgr: &CompatState, rule: &RuleView) -> Element {
         let m = mgr.clone();
         let p = ident.clone();
         title = title.child(
-            Element::button("还原为出厂")
+            Element::button("还原为默认")
                 .small()
                 .outline_soft()
                 .on_click(move |_| {
@@ -563,7 +563,7 @@ fn detail_header(mgr: &CompatState, rule: &RuleView) -> Element {
         }));
     }
 
-    // 匹配条件一行：用户新增的可改，出厂的只读、可复制为新规则。
+    // 匹配条件一行：用户新增的可改，默认的只读、可复制为新规则。
     let cond = ident.condition_text();
     let mut match_row = Element::row()
         .width_match()
@@ -597,7 +597,7 @@ fn detail_header(mgr: &CompatState, rule: &RuleView) -> Element {
             Element::button("复制为新规则")
                 .small()
                 .outline_soft()
-                .tooltip("出厂规则的匹配条件不能修改；复制一份当前设置，换成新的匹配条件")
+                .tooltip("默认规则的匹配条件不能修改；复制一份当前设置，换成新的匹配条件")
                 .on_click(move |_| m.open_copy(&r)),
         )
     };
@@ -638,9 +638,9 @@ fn detail_header(mgr: &CompatState, rule: &RuleView) -> Element {
 fn source_tag(src: FieldSource) -> Option<Element> {
     match src {
         FieldSource::Default => None,
-        FieldSource::System => Some(Element::badge_intent("出厂", Intent::Neutral)),
+        FieldSource::System => Some(Element::badge_intent("默认", Intent::Neutral)),
         FieldSource::User => Some(Element::badge_intent("已修改", Intent::Primary)),
-        FieldSource::Cleared => Some(Element::badge_intent("已取消出厂值", Intent::Warning)),
+        FieldSource::Cleared => Some(Element::badge_intent("已取消默认值", Intent::Warning)),
     }
 }
 
@@ -665,7 +665,7 @@ fn field_row(
     if pending || fv.can_reset() {
         let m = mgr.clone();
         let (p, k) = (ident.clone(), meta.key.clone());
-        // 用户新增的规则、或还没给值的覆盖项，没有「出厂」可还原，去掉就是去掉。
+        // 用户新增的规则、或还没给值的覆盖项，没有「默认」可还原，去掉就是去掉。
         let remove = pending || rule.system.is_none();
         reset_btn = Some(
             Element::icon_button(if remove { "×" } else { "↺" })
@@ -673,7 +673,7 @@ fn field_row(
                 .tooltip(if remove {
                     "移除这个覆盖项，恢复为跟随全局"
                 } else {
-                    "还原为出厂设置"
+                    "还原为默认设置"
                 })
                 .on_click(move |_| {
                     if remove {
@@ -970,7 +970,7 @@ mod tests {
         let before = shown(&mgr, &rule);
         assert!(
             before.contains(&"caret_use_top".to_string()),
-            "出厂设了的要列出"
+            "默认设了的要列出"
         );
         assert!(
             !before.contains(&"initial_mode".to_string()),

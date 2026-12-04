@@ -204,11 +204,11 @@ impl RuleState {
 pub enum FieldSource {
     /// 系统与用户都没设，走全局 / 默认。
     Default,
-    /// 出厂设了，用户没动。
+    /// 默认设了，用户没动。
     System,
     /// 用户覆盖了。
     User,
-    /// 出厂设了，用户取消了（回到跟随全局）。
+    /// 默认设了，用户取消了（回到跟随全局）。
     Cleared,
 }
 
@@ -224,7 +224,7 @@ pub struct FieldView {
 }
 
 impl FieldView {
-    /// 「还原为出厂」有没有东西可还原：用户改写过或取消过。
+    /// 「还原为默认」有没有东西可还原：用户改写过或取消过。
     pub fn can_reset(&self) -> bool {
         matches!(self.source, FieldSource::User | FieldSource::Cleared)
     }
@@ -470,7 +470,7 @@ impl RuleView {
         self.has_user_entry && self.system.is_some()
     }
 
-    /// 匹配条件能不能改：只有用户新增的规则（含草稿）；出厂规则只能「复制为新规则」。
+    /// 匹配条件能不能改：只有用户新增的规则（含草稿）；默认规则只能「复制为新规则」。
     pub fn can_rename(&self) -> bool {
         self.system.is_none()
     }

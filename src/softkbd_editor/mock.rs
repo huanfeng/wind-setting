@@ -1,4 +1,4 @@
-//! 离线 mock（`WIND_RPC_MOCK=1`）下 `softkeyboard.*` 的回复：两张出厂面 + 一张用户面。
+//! 离线 mock（`WIND_RPC_MOCK=1`）下 `softkeyboard.*` 的回复：两张默认面 + 一张用户面。
 //!
 //! 只为截图与界面测试服务，不复刻 core 的写入语义——`softkeyboard.apply` 原样回同一份视图。
 //! 要断言「点了之后发出去什么」请看 `rpc::take_mock_calls`，不要看 mock 的状态。

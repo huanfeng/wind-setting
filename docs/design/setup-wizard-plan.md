@@ -297,7 +297,7 @@ fn strs(v: Option<&Vec<Value>>) -> Vec<String> {
 }
 
 impl Draft {
-    /// 按当前实际配置预填。`layout` 是 `shuangpin` 方案当前布局 id（拿不到时传出厂 `xiaohe`）。
+    /// 按当前实际配置预填。`layout` 是 `shuangpin` 方案当前布局 id（拿不到时传默认 `xiaohe`）。
     pub fn from_current(cfg: &Config, _schemas: &[SchemaInfo], layout: &str) -> Draft {
         let active = cfg.get_str("schema.active").unwrap_or("wubi86").to_string();
         let b = |k: &str| cfg.get_bool(k).unwrap_or(false);
@@ -322,7 +322,7 @@ impl Draft {
 }
 ```
 
-说明：`schema.active` 缺省时按 `wubi86` 处理，和 `data/config.toml` 的出厂值一致。`_schemas` 这个参数要留着，Task 2 的 `with_preset` 会用到同一份列表。
+说明：`schema.active` 缺省时按 `wubi86` 处理，和 `data/config.toml` 的默认值一致。`_schemas` 这个参数要留着，Task 2 的 `with_preset` 会用到同一份列表。
 
 - [ ] **Step 4: 运行，确认通过**
 
@@ -572,7 +572,7 @@ use crate::manifest::{apply_slash_dun, punct_row_override};
 
 impl Draft {
     /// 切换主类型：第 2、3 步套推荐预设，方案集按规则调整。
-    /// 自定义方案（不在出厂 6 个里）一律保留，不受预设影响。
+    /// 自定义方案（不在默认 6 个里）一律保留，不受预设影响。
     pub fn with_preset(&self, kind: Kind, schemas: &[SchemaInfo]) -> Draft {
         const BUILTIN: [&str; 6] = ["wubi86", "wubi86_pinyin", "pinyin", "shuangpin", "stroke", "english"];
         let main = kind.schema_id();

@@ -4,7 +4,7 @@
 //! 每个动作先按行生成与行内那一枚按钮相同的单条调用，执行时合成 core 的批量调用（原方法
 //! 带 `items`，见 `state::to_batch_calls`）：整批一次写入、一次重建，要么全成要么不动。
 //!
-//! 哪些行参与只按**不会变的属性**判（快捷输入的出厂 / 自建），不按启用、已修改这类状态：
+//! 哪些行参与只按**不会变的属性**判（快捷输入的默认 / 自建），不按启用、已修改这类状态：
 //! 勾选跨页保留，别的页上的勾选行快照不随重载刷新，按状态筛会漏掉它们。这几个动作对已经
 //! 处在目标态的行都是空操作，多发一次无害。
 
@@ -22,7 +22,7 @@ pub enum BatchAction {
     Promote,
     /// 常用字：设为常用（`true`）/ 生僻（`false`）。
     SetCommon(bool),
-    /// 恢复这些条目的默认（快捷输入的出厂条目、常用字）。
+    /// 恢复这些条目的默认（快捷输入的默认条目、常用字）。
     ResetEntry,
 }
 
@@ -207,7 +207,7 @@ mod tests {
         assert_eq!(st.selected_count.get(), 2);
     }
 
-    /// 快捷输入：启停发给全部勾选行，按 (kind, id)；恢复默认与删除选中各自只挑出厂 / 自建。
+    /// 快捷输入：启停发给全部勾选行，按 (kind, id)；恢复默认与删除选中各自只挑默认 / 自建。
     #[test]
     fn quick_batch_routes_by_row_origin() {
         let st = at(DOMAIN_QUICK, 0, WordCategory::QuickFormat);
@@ -226,13 +226,13 @@ mod tests {
         assert_eq!(reset[0].1.1["id"], "f");
 
         let del = st.selected_delete_calls();
-        assert_eq!(del.len(), 1, "出厂条目不能删");
+        assert_eq!(del.len(), 1, "默认条目不能删");
         assert_eq!(del[0].0, "quick.delete");
         assert_eq!(del[0].1["id"], "u");
         assert!(st.can_delete_selected());
     }
 
-    /// 只勾了出厂条目时不出「删除选中」。
+    /// 只勾了默认条目时不出「删除选中」。
     #[test]
     fn quick_factory_only_selection_cannot_delete() {
         let st = at(DOMAIN_QUICK, 0, WordCategory::QuickFormat);

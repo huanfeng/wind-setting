@@ -5,7 +5,7 @@ Linux 上原生构建（`cargo build` / `cargo test` 直接跑，windui 走 X11�
 `/usr/lib/windinput/wind_setting`（打包见 WindInput 仓 `scripts/linux/package-deb.sh`）。入口两个：
 
 - 应用菜单「清风输入法设置」（`windinput-setting.desktop`，同时声明 `windinput://` 协议）；
-- 输入时按「打开设置」热键（出厂 `Ctrl+Shift+]`）：服务推扩展信封 `settings.open`，Fcitx5 addon
+- 输入时按「打开设置」热键（默认 `Ctrl+Shift+]`）：服务推扩展信封 `settings.open`，Fcitx5 addon
   启动本程序（`WIND_INPUT_SETTING` 可覆盖路径）。已开着时新进程只把参数转给首实例。
 
 端点与目录都与服务同一套规则：控制 socket `$XDG_RUNTIME_DIR/wind_input[_dev]_ctrl.sock`，

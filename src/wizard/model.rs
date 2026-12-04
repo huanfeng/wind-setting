@@ -45,7 +45,7 @@ pub enum Kind {
     Pinyin,
 }
 
-/// 出厂方案。切换类别时启用表只保留不在其中的（用户自定义 / 导入的）方案。
+/// 默认方案。切换类别时启用表只保留不在其中的（用户自定义 / 导入的）方案。
 const BUILTIN: [&str; 6] = [
     "wubi86",
     "wubi86_pinyin",
@@ -55,7 +55,7 @@ const BUILTIN: [&str; 6] = [
     "english",
 ];
 
-/// 双拼方案没读到布局时的出厂布局。
+/// 双拼方案没读到布局时的默认布局。
 pub const DEFAULT_LAYOUT: &str = "xiaohe";
 
 /// 一个方案的元数据（取自 `schema.list`），只留向导判定要用的字段。
@@ -280,8 +280,8 @@ impl Draft {
             catalog,
             auto_commit_at_full: b(SCHEME_KEYS[0]),
             clear_on_empty_max: b(SCHEME_KEYS[1]),
-            // 拼音反查 = 拼音或双拼类型的默认态在显示东西（出厂 none，见 core 设计 §13.6）；
-            // inherit 跟随全局，全局出厂就是编码。
+            // 拼音反查 = 拼音或双拼类型的默认态在显示东西（默认 none，见 core 设计 §13.6）；
+            // inherit 跟随全局，全局默认就是编码。
             code_hint: [PINYIN_CODE_CELL, SHUANGPIN_CODE_CELL]
                 .iter()
                 .any(|k| cfg.get_str(k).is_some_and(|v| v != "none")),
@@ -301,7 +301,7 @@ impl Draft {
         self.kind == Kind::Pinyin && self.catalog.is_shuangpin(&self.active)
     }
 
-    /// 切到另一类别：主方案取该类首选，启用表只留主方案 + 自定义方案（出厂的混输、全拼等
+    /// 切到另一类别：主方案取该类首选，启用表只留主方案 + 自定义方案（默认的混输、全拼等
     /// 一律不预勾），第 2、3 步套该类推荐预设。该类没有候选时主方案与启用表不动。
     pub fn with_preset(&self, kind: Kind) -> Draft {
         let mut d = self.clone();
@@ -970,7 +970,7 @@ mod tests {
         let c = cfg(json!({"schema": {"active": "wubi86"}}));
         assert!(
             !Draft::from_current(&c, &schemas(), BTreeMap::new()).code_hint,
-            "出厂 none"
+            "默认 none"
         );
     }
 

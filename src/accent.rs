@@ -348,7 +348,7 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// 出厂主题 `theme.accent` 的 accentText 真值（2026-10-08 在靶机上实测）。
+    /// 默认主题 `theme.accent` 的 accentText 真值（2026-10-08 在靶机上实测）。
     const BUILTIN: &[(&str, u32, u32)] = &[
         ("default", 0x2563EB, 0x60A5FA),
         ("jade", 0x059669, 0x34D399),
@@ -358,7 +358,7 @@ mod tests {
     ];
 
     fn set_of(d: Derived) -> AccentSet {
-        d.set().expect("出厂主题都不是近灰，不该回落")
+        d.set().expect("默认主题都不是近灰，不该回落")
     }
 
     #[test]
@@ -460,7 +460,7 @@ mod tests {
 
     /// 悬停 / 按下压白字不低于强调色本身的门槛（亮档 4.5、暗档 3）。windui 实底主按钮三态
     /// 共用一个前景、不会逐态换深字，所以每态都要白字达标：亮档悬停改回变亮、暗档悬停去掉
-    /// 3:1 夹紧，都会在这里红。色相扫一圈，外加出厂主题。
+    /// 3:1 夹紧，都会在这里红。色相扫一圈，外加默认主题。
     #[test]
     fn hover_and_active_keep_white_text_contrast() {
         let mut raws: Vec<u32> = (0..12)

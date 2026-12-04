@@ -1962,7 +1962,7 @@ fn build_local_select(state: &AppState, key: &str, item: &MItem) -> Element {
     //
     // ⚠️ 登记表把两件事共用了一个回调，而它们对本项的期望并不相同：
     //   「重新加载」（从 core 拉回配置）→ 重读文件**正是对的**；
-    //   「恢复本页」（把本页恢复出厂）→ 严格说该落回出厂值（关闭 / info）。
+    //   「恢复本页」（把本页恢复默认）→ 严格说该落回默认值（关闭 / info）。
     // 取重读，因为反过来的代价大得多：那会让「重新加载」把用户的日志设置一并重置，
     // 而排查到一半被关掉日志是实打实的损失。现在的行为是「恢复本页对这几项不生效」，
     // 用户至多觉得没反应，不丢东西。真要分开，得先给 loaders 接口区分这两种重载。
@@ -3763,7 +3763,7 @@ pub fn scheme_config_section(state: &AppState, label: &str, section: &str) -> Op
         ));
     }
 
-    // 恢复默认：取 core 权威出厂配置（含折算），灌回各字段 loader。见 [`core_defaults_config`]。
+    // 恢复默认：取 core 权威默认配置（含折算），灌回各字段 loader。见 [`core_defaults_config`]。
     let fields = state.fields.clone();
     let reset_keys = keys.clone();
     let seed = key_action_default_bindings(state);
@@ -4187,14 +4187,14 @@ fn dialog_extra_rows(state: &AppState, host_key: &str) -> Option<Element> {
 /// 走 loader 而非直接 set signal，是因为调用点通常拿不到从属项的 signal（它们由 [`field`]
 /// 在别处建立）；loader 是这些 signal 的唯一公共入口。core 未连接时回落空对象，等效
 /// capability fallback——宁可什么都不改，也不要把用户的值清成 0。
-/// 「恢复默认」要灌回各 loader 的那份**出厂配置**。三条恢复路径共用（本函数、分组对话框、
+/// 「恢复默认」要灌回各 loader 的那份**默认配置**。三条恢复路径共用（本函数、分组对话框、
 /// 底部栏「恢复本页」），**两道处理一道都不能省**：
 ///
-/// - ⛔ **不能用 `Config::from_value({})` 的纯 L1**。顶码上屏（L1 `false` / 出厂 `true`）、
-///   拼音自动学习等键的出厂值经 `data/config.toml`（L2）置开，纯 L1 会把它们**误关**。
+/// - ⛔ **不能用 `Config::from_value({})` 的纯 L1**。顶码上屏（L1 `false` / 默认 `true`）、
+///   拼音自动学习等键的默认值经 `data/config.toml`（L2）置开，纯 L1 会把它们**误关**。
 ///   core 的 `config.getDefaults` 正是为此从纯 L1 改成 `system_preset_value` 的
 ///   （见 wind-rpc `dispatch.rs` 那段注释），而「恢复本页」当时漏改。
-/// - ⛔ **必须把引导键的出厂绑定补进 `keys.key_actions`**。五处 `trigger_keys` 的出厂值
+/// - ⛔ **必须把引导键的默认绑定补进 `keys.key_actions`**。五处 `trigger_keys` 的默认值
 ///   住在**被折算的那一侧**（`schema.mix_modes[].trigger_keys` /
 ///   `input.temp_pinyin.trigger_keys`），core 的 `normalize()` 会把它们折算进
 ///   `keys.key_actions`，而 `getDefaults` 返回的是**未折算**的系统预置 ⇒ 那张表恒为 `{}`。
@@ -4219,8 +4219,8 @@ pub(crate) fn core_defaults_config(seed: &[(String, String)]) -> Config {
     cfg
 }
 
-/// 「恢复默认」用的配置：出厂配置再叠上引擎卡所绑方案的默认值（`patch`，见
-/// `CardSettings::default_patch`）。方案设置的默认值在方案那边，不在出厂配置里。
+/// 「恢复默认」用的配置：默认配置再叠上引擎卡所绑方案的默认值（`patch`，见
+/// `CardSettings::default_patch`）。方案设置的默认值在方案那边，不在默认配置里。
 pub(crate) fn scheme_defaults_config(
     seed: &[(String, String)],
     patch: &[(String, Value)],
@@ -4232,13 +4232,13 @@ pub(crate) fn scheme_defaults_config(
     cfg
 }
 
-/// 引导键类项的**出厂绑定**（键名 → 动词），供 [`core_defaults_config`] 补进 `keys.key_actions`。
+/// 引导键类项的**默认绑定**（键名 → 动词），供 [`core_defaults_config`] 补进 `keys.key_actions`。
 ///
 /// ⛔ **这不是在重写 core 的折算规则**。设置端刻意不把 `wind-config` 作生产依赖
 /// （Cargo.toml 里它在 `[dev-dependencies]`，注释写着「仅测试用…不引入新的路径前提」），
 /// 所以跑不了 core 的 `normalize()`；而照抄一份折算规则是「同一条规则两处实现」，必然漂移。
 ///
-/// 这里用的是**清单自己的声明**——每个 `dialog_button_key_action` 项的 `key`（出厂值在
+/// 这里用的是**清单自己的声明**——每个 `dialog_button_key_action` 项的 `key`（默认值在
 /// capability 里的位置）与 `verb`（绑到哪个动词）。那个映射本来就由设置端定义，不是从
 /// core 抄来的第二份真相。
 pub(crate) fn key_action_default_bindings(state: &AppState) -> Vec<(String, String)> {
@@ -4442,15 +4442,15 @@ fn build_dialog_button_pairs(
 ///
 /// 那个控件整表覆盖（`collect_checked` 的结果就是最终数组），成立的前提是**值域封闭**
 /// ——清单列全了 core 认得的每一个值。`input.auto_pair.english_pairs` 就是那样，且它
-/// 漏列一个出厂值 `<>` 时，用户保存一次就把 `<>` 吃掉了（见 capabilities.rs 的「打开
-/// 就判脏」三种成因）。补法是补全 options，并加守门测试钉住「options ⊇ 出厂值」。
+/// 漏列一个默认值 `<>` 时，用户保存一次就把 `<>` 吃掉了（见 capabilities.rs 的「打开
+/// 就判脏」三种成因）。补法是补全 options，并加守门测试钉住「options ⊇ 默认值」。
 ///
 /// 本控件面对的是**列不全**的值域：Unicode 区块表 50 项，而界面上只该露几个粗粒度的
 /// 组（emoji / 符号 / 其它）。此时整表覆盖不是漏了个别值的问题，而是**结构性**地会吃
 /// 掉用户手写的一切——`include_blocks = ["蒙古文"]` 打开设置页存一次就没了。
 /// ⇒ 写回走 [`open_pairs_write_value`]，只增删自己列出的那几项。
 ///
-/// ⚠️ 那道「options ⊇ 出厂值」的守门对本控件**不适用也不需要**：出厂值为空，且列不全
+/// ⚠️ 那道「options ⊇ 默认值」的守门对本控件**不适用也不需要**：默认值为空，且列不全
 /// 正是它的前提。别顺手把它加进那条测试的扫描范围。
 fn build_dialog_button_open_pairs(
     state: &AppState,
@@ -4529,8 +4529,8 @@ fn build_dialog_button_open_pairs(
 
     let labels: Vec<String> = opts.iter().map(|o| o.label.clone()).collect();
     let hint = item.hint.clone().unwrap_or_default();
-    // 「恢复默认」传空：本控件的出厂值恒为空数组（两个消费者都是「额外纳入/排除」，
-    // 出厂什么都不加）。传 defaults 会让复位去勾上一些东西，那不是出厂态。
+    // 「恢复默认」传空：本控件的默认值恒为空数组（两个消费者都是「额外纳入/排除」，
+    // 默认什么都不加）。传 defaults 会让复位去勾上一些东西，那不是默认态。
     let dlg = build_pairs_dialog(visible, &item.label, &hint, sigs, labels, Vec::new());
     register_dialog(state, dlg);
     visible
@@ -4912,8 +4912,8 @@ fn build_dialog_button_langbar_badges(state: &AppState, key: &str, cfg: &Config)
 /// 悬停提示的段列表（`ui.tooltip.sections`）：可增删、排序的条目列表，走专用对话框。
 ///
 /// 与 `langbar_badges` 逐行同构（seed / writer / loader / getter 四件套 + register_dialog）。
-/// 出厂列表每次打开对话框时经 [`core_defaults_config`] 向 core 取（与「恢复本页」同源，
-/// 口径同 core 的「等于出厂即删键」）；取不到才用 capability 快照的 `default` 兜底。
+/// 默认列表每次打开对话框时经 [`core_defaults_config`] 向 core 取（与「恢复本页」同源，
+/// 口径同 core 的「等于默认即删键」）；取不到才用 capability 快照的 `default` 兜底。
 fn build_dialog_button_tooltip_sections(state: &AppState, key: &str, cfg: &Config) -> Signal<bool> {
     use crate::dialogs::tooltip_sections_dialog::{
         TooltipSectionsUi, build_tooltip_sections_dialog,
@@ -5085,7 +5085,7 @@ mod toolbar_buttons_round_trip_tests {
     /// 比 diff，少一个字段就恒判脏：**用户只要有一个自定义按钮，打开设置什么都不动、
     /// 关窗也被拦一次**（2026-08-27 真机现场，`enabled` 就是这么丢的）。
     ///
-    /// ⚠️ mock 配置里 `ui.toolbar.buttons` 是**空数组**（与出厂一致），所以
+    /// ⚠️ mock 配置里 `ui.toolbar.buttons` 是**空数组**（与默认一致），所以
     /// `untouched_settings_produce_no_diff` 那条整体守门**测不到这一段**——必须显式造数据。
     #[test]
     fn reading_and_writing_buttons_is_lossless() {
@@ -5166,14 +5166,14 @@ fn key_action_keys_of(cfg: &Config, verb: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// 本控件「恢复默认」该勾上哪些键 = **core 的出厂值**，从 capability 默认里取。
+/// 本控件「恢复默认」该勾上哪些键 = **core 的默认值**，从 capability 默认里取。
 ///
 /// ⚠️ **不能问 `keys.key_actions` 的 capability 默认**，那里恒是 `{}`。五处 `trigger_keys`
 /// 是在 core 的 `normalize()` 里折算进 `key_actions` 的，而 capability 快照取自
 /// `Config::system_preset_value`（`Config::default()` ⊕ `data/config.toml`）——**它不跑
-/// `normalize()`** ⇒ 出厂值只在**被折算的那一侧**看得见。
+/// `normalize()`** ⇒ 默认值只在**被折算的那一侧**看得见。
 ///
-/// 出厂值刻意留在被折算侧还有第二个理由（见 core `default_mix_modes` 的注释）：直接写进
+/// 默认值刻意留在被折算侧还有第二个理由（见 core `default_mix_modes` 的注释）：直接写进
 /// `key_actions` 的话，「用户清空」与「从没配过」就同形了，清空的意图会被静默丢掉。
 ///
 /// 两种形态，按元素类型分：
@@ -5195,7 +5195,7 @@ fn key_action_defaults_from(def: &Value, verb: &str) -> Vec<String> {
             .filter_map(|x| x.as_str().map(String::from))
             .collect()
     };
-    // 空数组走这一支（`all` 对空恒真），结果为空——临英出厂就是不绑，那是正确答案。
+    // 空数组走这一支（`all` 对空恒真），结果为空——临英默认就是不绑，那是正确答案。
     if list.iter().all(|x| x.is_string()) {
         return strs(list);
     }
@@ -5210,7 +5210,7 @@ fn key_action_defaults_from(def: &Value, verb: &str) -> Vec<String> {
 
 /// 勾选状态的版本号，供 `reactive_effect` 判变。
 ///
-/// 位序即 options 序，故只在选项数 ≤ 64 时成立——引导键控件出厂 9 个符号键，清单里再加
+/// 位序即 options 序，故只在选项数 ≤ 64 时成立——引导键控件默认 9 个符号键，清单里再加
 /// 也到不了那个量级。真超了会退化成「高位不参与判变」，表现是最后几个键勾了不生效，
 /// 故用 `debug_assert` 把它挡在开发期而不是静默截断。
 fn checked_mask(sigs: &[(String, Signal<bool>)]) -> u64 {
@@ -5346,14 +5346,14 @@ fn build_dialog_button_key_action(state: &AppState, item: &MItem, cfg: &Config) 
 
     let labels: Vec<String> = opts.iter().map(|o| o.label.clone()).collect();
     let hint = item.hint.clone().unwrap_or_default();
-    // 「恢复默认」= 勾回 core 的出厂绑定，见 [`key_action_defaults`]。
+    // 「恢复默认」= 勾回 core 的默认绑定，见 [`key_action_defaults`]。
     //
-    // 原先传的是 `Vec::new()`（＝全部取消勾选），理由写的是「出厂默认值由 core 的
+    // 原先传的是 `Vec::new()`（＝全部取消勾选），理由写的是「默认值由 core 的
     // data/config.toml 决定，设置端不再各存一份」。**前半句对、后半句的结论走反了**：
-    // 「不各存一份」的解法是去读 core 那一份，不是一份都不读。而且这三项的出厂值恰恰
+    // 「不各存一份」的解法是去读 core 那一份，不是一份都不读。而且这三项的默认值恰恰
     // **不在** data/config.toml 里（`schema.mix_modes` 刻意不写进预置文件）。
     //
-    // 实际后果：快捷输入点一次「恢复默认」，出厂的 `;` 被清空 ⇒ 功能整个关掉，而
+    // 实际后果：快捷输入点一次「恢复默认」，默认的 `;` 被清空 ⇒ 功能整个关掉，而
     // 「清空 trigger_keys」正是 core 认定的「禁用快捷输入」。临拼的 `` ` `` 同理。
     let defaults = key_action_defaults(state, &item.key, &verb);
     let dlg = build_pairs_dialog(visible, &item.label, &hint, sigs, labels, defaults);
@@ -5783,7 +5783,7 @@ fn build_dialog_button_font(
         }),
     );
 
-    // 出厂默认两者都是空（不覆盖），故「恢复默认」就是清空。
+    // 默认两者都是空（不覆盖），故「恢复默认」就是清空。
     let hint = item.hint.clone().unwrap_or_default();
     // ⚠️ 说明区是 `max_lines(4)`，超出部分**静默截断**且不加省略号——本轮截图自查里
     // 这句原本写全了七个类别名，结果显示成「类别可填 latin / greek /」就没了。
@@ -5967,7 +5967,7 @@ pub(crate) fn punct_row_override(vals: &[String; 4], defs: &[&str; 4]) -> Option
 ///
 /// 存在理由是两处不对称，它们都让「什么都没改」的配置与 writer 的输出恒不相等：
 ///
-/// 1. **显式写着默认值的条目**。core 的「等出厂默认即删」够不着 Map 内部条目——
+/// 1. **显式写着默认值的条目**。core 的「等默认即删」够不着 Map 内部条目——
 ///    `input.punct.custom_mappings.<` 不是注册表登记键，`prune_redundant` 用
 ///    `is_known_key` 把整个 Map 子路径排除在外（那道保险是对的：一刀切会把用户的
 ///    自定义标点删光）。于是手工编辑 config.toml、或 `config.applyPatch` 按合并语义
@@ -6020,7 +6020,7 @@ fn label_slot(v: &Value, i: usize) -> String {
 /// `(1)`、罗马数字、带 ZWJ 的组合 emoji 都是多 char 的合法标签，按 char 切会拆散它们。
 ///
 /// 空框**原地保留**为空串（core 侧 `user_index_label` 把空串判为「该槽让位主题」），
-/// 只裁掉**尾部**连续空框：全空即得 `[]`，等于出厂默认，写回时可被 `prune_redundant` 清掉。
+/// 只裁掉**尾部**连续空框：全空即得 `[]`，等于默认，写回时可被 `prune_redundant` 清掉。
 /// 曾经的「遇空即停」是字符串前缀形态的遗留，它让「第 1、4 槽自定义，中间走主题」根本
 /// 表达不出来。全空白的框（只敲了空格）按空槽处理，其余原样保留内部空格。
 ///
@@ -6703,7 +6703,7 @@ fn ensure_custom_hidden_getter(state: &AppState, key: &str) {
         .borrow_mut()
         .insert(key.to_string(), Box::new(move || sig.get()));
     // 登记在视图 key `<路径>#custom_hidden` 下，而不是清单 key 本身：「恢复本页 / 恢复默认」
-    // 按清单 key 精确查 loader，影子若在那里，会被灌进出厂默认值，联动从此与真实配置
+    // 按清单 key 精确查 loader，影子若在那里，会被灌进默认值，联动从此与真实配置
     // 对不上（值本身没变，影子没有 writer）。加载、重新加载、外部变更三条路遍历全部
     // loader 或按 `loader_key_matches` 认视图 key，照常刷新它。
     let kl = key.to_string();
@@ -6780,7 +6780,7 @@ mod tests {
         assert!(!switch.iter().any(|k| k == "ui.candidate.comment_above"));
     }
 
-    /// ★★★ 数值控件的 `[min, max]` 区间必须**包含** core 的出厂默认值。
+    /// ★★★ 数值控件的 `[min, max]` 区间必须**包含** core 的默认值。
     ///
     /// 不满足时的症状不是「显示错了」而是**用户没改的值被写进配置文件**：控件把区间外的
     /// 默认值夹进区间显示，writer 再把这个显示值写回去 ⇒ 用户打开设置页什么都不动、
@@ -6848,7 +6848,7 @@ mod tests {
         );
         assert!(
             problems.is_empty(),
-            "{} 个数值控件的取值区间不含 core 出厂默认值——用户不改任何东西、             点一次「应用设置」就会把夹取后的值写进配置：
+            "{} 个数值控件的取值区间不含 core 默认值——用户不改任何东西、             点一次「应用设置」就会把夹取后的值写进配置：
 {}",
             problems.len(),
             problems.join("
@@ -6908,7 +6908,7 @@ mod tests {
         assert!(enabled_of(&stored, "punct"));
     }
 
-    /// 全开时不产生任何前缀——出厂配置读起来仍是干净的一行。
+    /// 全开时不产生任何前缀——默认配置读起来仍是干净的一行。
     #[test]
     fn all_enabled_encodes_without_prefixes() {
         let order = s(&["mode", "punct"]);
@@ -7672,8 +7672,8 @@ mod tests {
     /// 现场（本次改动暴露）：core 往值域里加了 `soft_keyboard`，清单这边没人跟——于是
     /// 那一格在设置页里**根本不存在**。症状不是报错而是「看不见」：
     ///
-    /// - 出厂显示它时，用户想关掉却找不到开关；
-    /// - 出厂不显示它时，用户想要它只能手写 TOML。
+    /// - 默认显示它时，用户想关掉却找不到开关；
+    /// - 默认不显示它时，用户想要它只能手写 TOML。
     ///
     /// 两个方向都无声。`capabilities` 那几道守门查不出来——它们只问「这个 **key** 登记了
     /// 没有」，而 `ui.toolbar.items` 这个 key 一直好端端登记着，缺的是它**值域里的一员**。
@@ -7805,7 +7805,7 @@ mod tests {
     }
 
     /// ★ 联想类型的清单**刻意不列 `smart`**（桌面上它与 `word` 给的东西相同），而 core
-    /// 的值域里仍有它、移动端出厂就是它，且已经有用户配着它。
+    /// 的值域里仍有它、移动端默认就是它，且已经有用户配着它。
     ///
     /// 这一条钉的正是「从 options 里删掉一个仍然合法的取值」这个动作的安全性：
     /// 已配 `smart` 的人打开设置页必须仍看到 `smart` 被选中，一旦回落到首项（关闭），
@@ -8308,22 +8308,22 @@ mod tests {
             .iter()
             .map(|s| s.as_str())
             .collect();
-        // ★ 断言是「core 出厂成员 ⊆ 声明，且相对序一致」，**不是**两者严格相等。
+        // ★ 断言是「core 默认成员 ⊆ 声明，且相对序一致」，**不是**两者严格相等。
         //
         // 原先写作 `assert_eq!(declared, core_members)`，比它要守的不变量严一档：
-        // 清单里允许存在「可选但出厂不启用」的成员（`$rare_char` 是第一个），
+        // 清单里允许存在「可选但默认不启用」的成员（`$rare_char` 是第一个），
         // `managed_order` 对这种成员的处理本来就是「排在后面、显示为未勾选」。
         // 严格相等会逼着把新成员塞进 `default_mix_modes()` 才能在界面上露面
-        // ——那等于**改变出厂行为**，代价远大于这条断言想防的漂移。
+        // ——那等于**改变默认行为**，代价远大于这条断言想防的漂移。
         //
-        // 反过来仍必须拦住：core 出厂成员漏声明（界面上少一个开关，用户关不掉），
+        // 反过来仍必须拦住：core 默认成员漏声明（界面上少一个开关，用户关不掉），
         // 或相对顺序对不上（`managed_order` 按声明序给新成员定位，序错则插错位置）。
         let mut it = declared.iter();
         for want in &core_members {
             assert!(
                 it.any(|d| d == want),
-                "core 出厂成员 {want:?} 未在清单声明中，或相对顺序与 default_mix_modes() 不一致\n\
-                 声明: {declared:?}\n出厂: {core_members:?}"
+                "core 默认成员 {want:?} 未在清单声明中，或相对顺序与 default_mix_modes() 不一致\n\
+                 声明: {declared:?}\n默认: {core_members:?}"
             );
         }
     }
@@ -8394,7 +8394,7 @@ mod tests {
     /// 本测试把 bug 与修复摆在一起看。
     #[test]
     fn reset_defaults_seed_binds_factory_trigger_keys() {
-        // bug 的成因：出厂值住在 `schema.mix_modes[].trigger_keys` 这类**被折算侧**，
+        // bug 的成因：默认值住在 `schema.mix_modes[].trigger_keys` 这类**被折算侧**，
         // 而 `getDefaults` 返回未折算的系统预置 ⇒ loader 读的 `keys.key_actions` 是空的。
         let raw = Config::from_value(serde_json::json!({}));
         assert!(
@@ -8402,7 +8402,7 @@ mod tests {
             "未补绑定时 key_actions 为空——这正是「一恢复就没了」的成因"
         );
 
-        // 修复：按清单声明把出厂绑定补回去。
+        // 修复：按清单声明把默认绑定补回去。
         let seed = key_action_default_bindings_from(
             &Manifest::from_embedded(),
             &crate::capabilities::Capabilities::from_embedded(),
@@ -8416,16 +8416,16 @@ mod tests {
             "临时拼音应绑回反引号，实际 {seed:?}"
         );
 
-        // ⚠️ 出厂绑定之间不得撞键：补进 map 时是后写覆盖先写，而 core 的折算是**先到先得**，
-        // 撞了两边胜者相反。出厂值不撞，这条只是把前提钉住。
+        // ⚠️ 默认绑定之间不得撞键：补进 map 时是后写覆盖先写，而 core 的折算是**先到先得**，
+        // 撞了两边胜者相反。默认值不撞，这条只是把前提钉住。
         let mut ks: Vec<&String> = seed.iter().map(|(k, _)| k).collect();
         let n = ks.len();
         ks.sort();
         ks.dedup();
-        assert_eq!(ks.len(), n, "出厂绑定不应撞键，实际 {seed:?}");
+        assert_eq!(ks.len(), n, "默认绑定不应撞键，实际 {seed:?}");
     }
 
-    /// ★ 「恢复默认」也不能用**纯 L1**：出厂经 `data/config.toml`（L2）置开的项会被误关。
+    /// ★ 「恢复默认」也不能用**纯 L1**：默认经 `data/config.toml`（L2）置开的项会被误关。
     ///
     /// core 的 `config.getDefaults` 早就为此从纯 L1 改成 `system_preset_value`
     /// （wind-rpc `dispatch.rs` 那段注释点名了顶码上屏与拼音自动学习），但设置端的
@@ -8433,50 +8433,50 @@ mod tests {
     #[test]
     fn reset_defaults_must_come_from_system_preset_not_bare_l1() {
         let caps = crate::capabilities::Capabilities::from_embedded();
-        // capability 默认 ＝ core 的 system_preset（L1 ⊕ data/config.toml）：出厂是开的。
+        // capability 默认 ＝ core 的 system_preset（L1 ⊕ data/config.toml）：默认是开的。
         assert_eq!(
             caps.default_for("schema.codetable.top_code_commit"),
             serde_json::json!(true),
-            "顶码上屏出厂应为开"
+            "顶码上屏默认应为开"
         );
         // 纯 L1 却是关的 —— 拿它当「默认」会把顶码上屏静默关掉。
         let l1 = wind_config::config::Config::default();
         assert!(
             !l1.schema.codetable.top_code_commit,
-            "纯 L1 与出厂值分叉，正是不能拿它当默认的理由"
+            "纯 L1 与默认值分叉，正是不能拿它当默认的理由"
         );
     }
 
-    /// ★★ 「恢复默认」必须勾回 core 的出厂绑定，不能一律清空。
+    /// ★★ 「恢复默认」必须勾回 core 的默认绑定，不能一律清空。
     ///
     /// 现场（2026-08-22 用户报）：快捷输入点「恢复默认」后触发键为空。而**清空
-    /// trigger_keys 正是 core 认定的「禁用快捷输入」** ⇒ 一个本意是「回到出厂」的按钮，
+    /// trigger_keys 正是 core 认定的「禁用快捷输入」** ⇒ 一个本意是「回到默认」的按钮，
     /// 把功能整个关掉了。原因是控件把默认集写死成 `Vec::new()`。
     ///
     /// ⚠️ 判据取自 capability 快照（它由 core 的 `system_preset_value` 重生成），所以
-    /// core 改了出厂值这条会红——那正是要的：出厂值变了就该有人来确认这里。
+    /// core 改了默认值这条会红——那正是要的：默认值变了就该有人来确认这里。
     #[test]
     fn key_action_reset_restores_core_factory_bindings() {
         let caps = crate::capabilities::Capabilities::from_embedded();
         let d = |k: &str, verb: &str| key_action_defaults_from(&caps.default_for(k), verb);
 
-        // structlist：出厂 `;`。这一项的默认值**不在 data/config.toml 里**（预置文件刻意
+        // structlist：默认 `;`。这一项的默认值**不在 data/config.toml 里**（预置文件刻意
         // 不写 mix_modes），只在 `Config::default()` 的 default_mix_modes() 里。
         assert_eq!(
             d("schema.mix_modes", "mix:quick_mix"),
             vec!["semicolon".to_string()],
             "快捷输入恢复默认应勾回分号"
         );
-        // strlist：出厂反引号。
+        // strlist：默认反引号。
         assert_eq!(
             d("input.temp_pinyin.trigger_keys", "temp_pinyin"),
             vec!["backtick".to_string()],
             "临时拼音恢复默认应勾回反引号"
         );
-        // 出厂就不绑 ⇒ 空是**正确答案**，不是漏读。留着这条免得日后有人看见空就去"修"。
+        // 默认就不绑 ⇒ 空是**正确答案**，不是漏读。留着这条免得日后有人看见空就去"修"。
         assert!(
             d("input.temp_english.trigger_keys", "temp_english").is_empty(),
-            "临时英文出厂不绑引导键"
+            "临时英文默认不绑引导键"
         );
         // 实例 id 对不上时不得瞎猜，宁可空。
         assert!(
@@ -8502,12 +8502,12 @@ mod tests {
             for d in &defs {
                 assert!(
                     it.options.iter().any(|o| &o.value == d),
-                    "清单项 {key} 的出厂键 {d:?} 不在 options 里，恢复默认勾不上"
+                    "清单项 {key} 的默认键 {d:?} 不在 options 里，恢复默认勾不上"
                 );
                 checked += 1;
             }
         }
-        assert!(checked > 0, "至少应校验到一个出厂绑定，否则本测试恒真");
+        assert!(checked > 0, "至少应校验到一个默认绑定，否则本测试恒真");
     }
 
     #[test]
@@ -8752,7 +8752,7 @@ mod tests {
         let app = Rc::new(RefCell::new(crate::state::AppState::empty()));
         let st = app.borrow();
 
-        // ① 启动态：临拼绑在反引号上（物化后的出厂形态），快捷输入绑在分号上。
+        // ① 启动态：临拼绑在反引号上（物化后的默认形态），快捷输入绑在分号上。
         {
             let mut ka = st.schema_mgr.key_actions.borrow_mut();
             ka.clear();
@@ -8853,7 +8853,7 @@ mod tests {
                 "select_key_groups": ["semicolon_quote"],
                 "page_keys": ["pageupdown", "minus_equal"],
                 "highlight_keys": ["arrows", "tab"],
-                // 出厂为空 ⇒ 不占一行（列出来等于说这个功能占了键，而它没有）。
+                // 默认为空 ⇒ 不占一行（列出来等于说这个功能占了键，而它没有）。
                 "select_char_keys": [],
                 // 组合键那批属于**另一张表**，不该混进来。
                 "switch_engine": "ctrl+shift+e",
@@ -9084,7 +9084,7 @@ mod theme_follow_row_tests {
         }
         assert!(enabled(), "loader 灌入新配置后应跟着变");
 
-        // 「恢复默认 / 恢复本页」按清单 key 查 loader，不能碰到影子（出厂 stats.enabled
+        // 「恢复默认 / 恢复本页」按清单 key 查 loader，不能碰到影子（默认 stats.enabled
         // 与此刻配置不同时，碰到就会把联动改成与真实配置不符）。
         let reset = reset_to_core_defaults(&st, vec!["stats.enabled".to_string()]);
         st.current_config = Config::from_value(serde_json::json!({"stats": {"enabled": false}}));
@@ -9192,7 +9192,7 @@ mod theme_follow_row_tests {
             .get("ui.candidate.font_size")
             .unwrap())(&zero);
         assert!(!over.get(), "加载到哨兵 ⇒ 取消勾选");
-        // 取消勾选后再勾：初值是出厂值 18（此刻没有主题数据），不是刚才的 16。
+        // 取消勾选后再勾：初值是默认值 18（此刻没有主题数据），不是刚才的 16。
         over.set(true);
         assert_eq!(
             written(&st, &zero).get_path("ui.candidate.font_size"),

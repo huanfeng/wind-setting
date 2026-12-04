@@ -177,8 +177,8 @@ fn is_bulk_method(method: &str) -> bool {
             | "temp.promoteAll"
             | "temp.clear"
             | "freq.clear"
-            // 补全学习数据的清空同样是 O(n) 改 redb：网址历史条数上限出厂 200，但用户
-            // 可以调到上万（快捷输入历史出厂 1000、0 = 不限）。不进这张表就走 5 秒档，
+            // 补全学习数据的清空同样是 O(n) 改 redb：网址历史条数上限默认 200，但用户
+            // 可以调到上万（快捷输入历史默认 1000、0 = 不限）。不进这张表就走 5 秒档，
             // 数据量大时会「报失败其实成功」。
             | "mailSuffix.clear"
             | "urlHistory.clear"
@@ -2184,7 +2184,7 @@ fn mock_preview_template(params: &Value) -> Value {
     })
 }
 
-/// `dict.systemStats` 的 mock：码表数字取自出厂五笔 86 的实测，拼音取自白霜拼音；混输把
+/// `dict.systemStats` 的 mock：码表数字取自默认五笔 86 的实测，拼音取自白霜拼音；混输把
 /// 两者并排放进 `members`（形状同 core `wind_coordinator::dict_stats_api`）。
 fn mock_system_stats(params: &Value) -> Value {
     let id = params.get("schemaId").and_then(Value::as_str).unwrap_or("");
@@ -2297,7 +2297,7 @@ fn mock_system_stats(params: &Value) -> Value {
     }
 }
 
-/// `comment.library` 的 mock：出厂模板与分配取 core 的真实数据文件，按草稿走与 core 同一份
+/// `comment.library` 的 mock：默认模板与分配取 core 的真实数据文件，按草稿走与 core 同一份
 /// 解析（`wind_config::comment_lib`），截图里「跟随」格的落点才可信。当前方案取 `wubi86`。
 fn mock_comment_library(params: &Value) -> Value {
     use wind_config::comment_lib::{
@@ -2591,7 +2591,7 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
             }
             _ => json!({ "ok": true }),
         },
-        // 与 core 的 EMOJI_MODULES 同序同出厂值，外加一个用户放置的文件。
+        // 与 core 的 EMOJI_MODULES 同序同默认值，外加一个用户放置的文件。
         "emoji.modules" => json!({
             "userDir": "emoji",
             "modules": [
@@ -2640,7 +2640,7 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
         // 全局键 → 覆盖它的方案 id（core `schema.overrideSummary`）。
         "schema.overrideSummary" => json!({ "ui.candidate.layout": ["wubi86"] }),
         // 形状同 core `ThemeAccent`。按 mock `theme.list` 的三个主题各给一套，离线也能看
-        // 跟随效果：jade 取出厂清风·绿真值（亮档主色压白字对比不足，修正路径有活干）；
+        // 跟随效果：jade 取默认清风·绿真值（亮档主色压白字对比不足，修正路径有活干）；
         // mono 给灰（走低饱和回落默认色那条路）；其余（含缺省）按当前主题 default。
         "theme.accent" => match params.get("name").and_then(Value::as_str) {
             Some("jade") => json!({

@@ -941,7 +941,7 @@ fn row_menu_items(mgr: &DictManagerState, disp: usize) -> Vec<MenuItem> {
     let Some(row) = mgr.display_row(disp) else {
         return Vec::new();
     };
-    // 行级能力：同一类别里两种行可以有不同权限（快捷输入的出厂条目不可编辑/删除）。
+    // 行级能力：同一类别里两种行可以有不同权限（快捷输入的默认条目不可编辑/删除）。
     // 菜单与操作列都读它，判据只此一处——两边各判一遍迟早漂移，而症状是
     // 「菜单里能点、点下去报错」。
     let rops = super::spec::row_ops(spec.category, &row);
@@ -1015,7 +1015,7 @@ fn row_menu_items(mgr: &DictManagerState, disp: usize) -> Vec<MenuItem> {
             move |_ctx| m.edit_charset_file(&r.code),
             false,
         ));
-        // 只有自建类能删；出厂类是「恢复默认」（reset_entry 那条）。
+        // 只有自建类能删；默认类是「恢复默认」（reset_entry 那条）。
         if !row.class_builtin {
             let m = mgr.clone();
             let r = row.clone();
@@ -1140,7 +1140,7 @@ fn row_menu_items(mgr: &DictManagerState, disp: usize) -> Vec<MenuItem> {
                 .enabled(movable),
         );
     }
-    // 出厂条目才有「默认」可回到；用户自己加的条目没有，`row_ops` 已把它算进去
+    // 默认条目才有「默认」可回到；用户自己加的条目没有，`row_ops` 已把它算进去
     // （那一项对用户条目恒 false，故整条菜单项不出现，而不是出现后灰着）。
     if spec.ops.reset_entry {
         let m = mgr.clone();
@@ -1500,8 +1500,8 @@ fn build_row_actions(mgr: &DictManagerState, disp: usize) -> Element {
     }
     // 删除词条（确认后执行）。
     //
-    // ⚠️ 判据用 `rops`（行级）而不是 `spec.ops`（类别级）：快捷输入的出厂条目不可删，
-    // 只能停用。用类别级判据会在出厂条目上也摆出删除按钮，而它按下去只会收到一句
+    // ⚠️ 判据用 `rops`（行级）而不是 `spec.ops`（类别级）：快捷输入的默认条目不可删，
+    // 只能停用。用类别级判据会在默认条目上也摆出删除按钮，而它按下去只会收到一句
     // core 的报错——用户看到的是「有这个按钮，但点了就出错」。
     //
     // 主键也要按类别分流：快捷输入是 `(kind, id)`，通用路径发的是 `(code, text)`，
@@ -2125,10 +2125,10 @@ mod tests {
         unsafe { std::env::remove_var("WIND_RPC_MOCK") };
     }
 
-    /// ★★ 快捷输入：**出厂条目不可删、不可改模板**，用户自己加的才可以。
+    /// ★★ 快捷输入：**默认条目不可删、不可改模板**，用户自己加的才可以。
     ///
     /// 这是本页第一个「同类别里两种行权限不同」的域，判据在 `spec::row_ops` 一处，
-    /// 菜单与操作列都读它。曾经操作列漏读、仍用类别级 `spec.ops.remove`，于是出厂条目上
+    /// 菜单与操作列都读它。曾经操作列漏读、仍用类别级 `spec.ops.remove`，于是默认条目上
     /// 也摆出了删除按钮，按下去收到 core 一句「缺少参数 kind」（通用删除路径发的是
     /// `(code, text)`，而快捷输入的主键是 `(kind, id)`）——两个症状同一个根因。
     #[test]
@@ -2143,15 +2143,15 @@ mod tests {
               "moveIndex": 1, "enabled": true, "adjusted": false, "user": true, "sample": "2026/8" }
         ]));
 
-        // 第 0 行：出厂条目——能停用、能恢复默认，但不能删、不能改模板
+        // 第 0 行：默认条目——能停用、能恢复默认，但不能删、不能改模板
         let factory = menu_labels(&row_menu_items(&mgr, 0));
         assert!(
             !factory.iter().any(|l| l == "删除"),
-            "★ 出厂条目不该有删除入口: {factory:?}"
+            "★ 默认条目不该有删除入口: {factory:?}"
         );
         assert!(
             !factory.iter().any(|l| l == "编辑模板…"),
-            "★ 出厂条目的模板不可改: {factory:?}"
+            "★ 默认条目的模板不可改: {factory:?}"
         );
         assert!(
             factory.iter().any(|l| l == "启用"),
@@ -2159,7 +2159,7 @@ mod tests {
         );
         assert!(
             factory.iter().any(|l| l == "恢复此条默认"),
-            "调整过的出厂条目可恢复: {factory:?}"
+            "调整过的默认条目可恢复: {factory:?}"
         );
 
         // 第 1 行：用户条目——可删、可改模板；「恢复此条默认」对它无意义，应禁用

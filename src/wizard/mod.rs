@@ -16,7 +16,7 @@ pub fn open_wizard(app: &Rc<RefCell<AppState>>) {
     let st = app.borrow();
     let layouts = crate::dialogs::schema_manager::fetch_shuangpin_layouts();
     // 布局是方案级的：每个双拼方案（按 scheme 认，不按 id）各读一次。读不到的不进表，
-    // 按出厂布局算。
+    // 按默认布局算。
     let current: std::collections::BTreeMap<String, String> = st
         .schemas
         .iter()

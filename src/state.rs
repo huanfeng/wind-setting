@@ -406,7 +406,7 @@ impl FieldRegistry {
     ///
     /// `caps` 也拿不到默认值时按键的类型兜底（见 [`SYSTEM_BASELINE_KEYS`] 的第二列）：
     /// 布尔键回 `false`（未启用 = 不对系统做任何事），字符串键回空串（core 侧把空串
-    /// 定义为「用出厂值」）。兜底值只在快照与 core 漂移时才用得上。
+    /// 定义为「用默认值」）。兜底值只在快照与 core 漂移时才用得上。
     ///
     /// ★ `sys` 是**注册表实况**（`dota2_compat::probe()`），有就以它为准 —— 基线要回答的
     /// 是「系统现在是什么样」，而那件事 config.toml 并不知道。拿不到（core 没装好、
@@ -652,7 +652,7 @@ pub struct AppState {
     pub card_scheme_names: std::collections::HashMap<crate::scheme_cards::Card, Signal<String>>,
     /// 各卡所绑方案的 id（卡标题旁「完整设置」打开它的方案对话框）；没有绑定时为空串。
     pub card_scheme_ids: std::collections::HashMap<crate::scheme_cards::Card, Signal<String>>,
-    /// 引擎卡各键的方案默认值（`CardSettings::default_patch`），「恢复默认」叠在出厂配置上。
+    /// 引擎卡各键的方案默认值（`CardSettings::default_patch`），「恢复默认」叠在默认配置上。
     /// 放共享单元：恢复按钮的闭包在建树时捕获，绑定换了方案也要读到新值。
     pub card_defaults: Rc<RefCell<Vec<(String, Value)>>>,
     /// 当前编辑中的配置（保存时由写回器填充）。
@@ -671,7 +671,7 @@ pub struct AppState {
     pub system_info: Value,
     /// 配置降级提示文案（顶栏）；空串 = 本次加载没有降级，横幅不显示。
     ///
-    /// 来自 `config.degradation`。降级 = 某一段配置解析失败、已整段回落出厂默认，
+    /// 来自 `config.degradation`。降级 = 某一段配置解析失败、已整段回落默认，
     /// 用户写在配置文件里的那一段**没有生效**——而他在界面上只会看到「我的设置怎么
     /// 变回默认了」，唯一的线索此前只在日志文件里。见 [`crate::pages::degradation_bar`]。
     pub degradation: Signal<String>,
@@ -1058,7 +1058,7 @@ pub(crate) fn register_system_registrations(fields: &Rc<FieldRegistry>) {
     // 名称键可能**尚未注册 getter**：它由 manifest 驱动，用户没翻到「高级」页时那批
     // 控件还没建出来。此时回落到基线（= 加载时的值），意思是「名字没被人动过」，
     // 于是只按开关判脏。⛔ 别回落到空串——那会让「开着 + 没翻页 + 点应用」误判成
-    // 改名，白弹一次 UAC 还把名字改成出厂值。
+    // 改名，白弹一次 UAC 还把名字改成默认值。
     let read_now = {
         let fields = fields.clone();
         move || -> Option<Dota2Intent> {
@@ -1172,7 +1172,7 @@ pub(crate) fn register_schema_registrations(
             // 本 writer 是**整表覆盖**，而构造期那次同步 RPC 在离线/服务未就绪时会失败并
             // 落一张空表。不设这道闸的话，用户点一次「应用设置」就把 keys.key_actions 整
             // 体写成 `{}` ⇒ 方案直达热键 / 往返热键 / special / 五c 收编后的全部引导键
-            // 一次清空；又因 `{}` 恰好等于出厂默认，core 的 `set_user_value` 会判「等于
+            // 一次清空；又因 `{}` 恰好等于默认，core 的 `set_user_value` 会判「等于
             // 默认」把整个键删掉，连痕迹都不留。
             if !loaded.get() {
                 tracing::warn!("keys.key_actions 尚未成功加载，跳过写回（避免整表清空）");
@@ -3175,7 +3175,7 @@ impl AppState {
             // 日志里就得有这一行。要他专门开 debug 级再复现一遍，排查链条太长——这个
             // 问题已经反复过很多次了。
             //
-            // `untouched_settings_produce_no_diff` 只覆盖 mock 数据（出厂默认配置），
+            // `untouched_settings_produce_no_diff` 只覆盖 mock 数据（默认配置），
             // 而误报一律出在**升级上来的存量 config.toml**上：老顺序、历史遗留值、
             // core 已删的键。那个交集离线测试够不着，现场自述是唯一入口
             // （2026-08-27 现场就是这样）。
@@ -3298,7 +3298,7 @@ impl AppState {
     /// 仅改 Signal（控件即时显示默认值），不落盘——用户再「应用设置」持久化。
     pub fn reset_current_page(&self) {
         // ⛔ 曾经是 `Config::from_value({})`（纯 L1、未折算），两处都错：顶码上屏这类
-        // 出厂经 L2 置开的项会被误关，而引导键类字段读的 `keys.key_actions` 恒为空
+        // 默认经 L2 置开的项会被误关，而引导键类字段读的 `keys.key_actions` 恒为空
         // ⇒ 快捷输入的 `;` 一恢复就没了（清空即禁用）。见 [`core_defaults_config`]。
         let seed = crate::manifest::key_action_default_bindings(self);
         let def = crate::manifest::scheme_defaults_config(&seed, &self.card_defaults.borrow());
@@ -3788,7 +3788,7 @@ fn collect_candidate_key_groups(cfg: &Config) -> Vec<KeyGroup> {
 /// 3. `input.temp_pinyin.hotkey` 与 `schema.special_modes[].hotkey`（模式直达热键）。
 ///
 /// 2、3 两类此前**完全没有参与检测**：把某方案的直达热键配成 `Ctrl+Shift+E`（= 切换方案的
-/// 出厂值）在对话框里是点得出来的，配完毫无提示、按下去也只有一个生效。
+/// 默认值）在对话框里是点得出来的，配完毫无提示、按下去也只有一个生效。
 fn collect_hotkey_groups(cfg: &Config) -> Vec<KeyGroup> {
     // 字段表提到了 `key_conflict`：全局按键编辑器的只读组要认同一批字段，两处各抄一份
     // 的话，加一个热键字段只改一处的表现是「冲突检测报得出、列表里查无此项」。
@@ -4159,7 +4159,7 @@ pub(crate) fn degradation_text(v: &Value) -> String {
         .and_then(Value::as_bool)
         .unwrap_or(false)
     {
-        return "⚠ 配置文件整体解析失败，本次全部回落出厂默认值——你的设置本次都没有生效。\
+        return "⚠ 配置文件整体解析失败，本次全部回落默认值——你的设置本次都没有生效。\
                 请检查配置文件的语法，修好后点右下角「重新加载」。"
             .into();
     }
@@ -4171,10 +4171,10 @@ pub(crate) fn degradation_text(v: &Value) -> String {
     if sections.is_empty() {
         // degraded 为真却没有段名：core 的两个字段本该互斥，走到这里说明契约变了。
         // 仍要出提示——「有问题但说不清哪一段」也比一声不吭强。
-        return "⚠ 部分配置本次未生效，已回落出厂默认值。详见日志。".into();
+        return "⚠ 部分配置本次未生效，已回落默认值。详见日志。".into();
     }
     format!(
-        "⚠ 配置的 {} 段解析失败，已整段回落出厂默认值——你在这一段的设置本次没有生效。\
+        "⚠ 配置的 {} 段解析失败，已整段回落默认值——你在这一段的设置本次没有生效。\
          修好配置文件后点右下角「重新加载」。",
         sections.join(" / ")
     )
@@ -4607,7 +4607,7 @@ mod trigger_conflict_tests {
     }
 
     /// 方案直达热键此前**完全没参与检测**：在方案管理对话框里把某方案配成
-    /// `Ctrl+Shift+E`（＝切换方案的出厂值）毫无提示，实际只有一个会生效。
+    /// `Ctrl+Shift+E`（＝切换方案的默认值）毫无提示，实际只有一个会生效。
     #[test]
     fn test_schema_hotkey_conflicts_with_builtin_hotkey() {
         let cfg = Config::from_value(json!({
@@ -4745,11 +4745,11 @@ mod trigger_conflict_tests {
         assert_eq!(check_hotkey_conflicts(&cfg2), None);
     }
 
-    /// **出厂默认必须两级皆空**：既不该有警告条，也不该一打开设置页就弹共存 toast。
+    /// **默认必须两级皆空**：既不该有警告条，也不该一打开设置页就弹共存 toast。
     ///
     /// 基线取 `mockdata/config.json`，它由 `regenerate_mock_config` 从主仓
     /// （`wind-config` 代码默认 ⊕ `data/config.toml`）现算，已有守护测试钉住其与 core 一致。
-    /// 于是本用例实际断言的是**主仓的出厂配置本身没有按键打架**——某天有人把某个默认值
+    /// 于是本用例实际断言的是**主仓的默认配置本身没有按键打架**——某天有人把某个默认值
     /// 改成与别处撞车的键，这里会红，而不是等用户装完发现某个功能按下去没反应。
     ///
     /// 注意默认配置里 `;` 既是内置「快捷」的触发键、又在次选键组 `semicolon_quote` 里：
@@ -4763,21 +4763,21 @@ mod trigger_conflict_tests {
         assert_eq!(
             check_trigger_key_conflicts(&cfg),
             None,
-            "出厂默认的触发键不应互撞"
+            "默认的触发键不应互撞"
         );
         assert_eq!(
             check_candidate_key_conflicts(&cfg),
             None,
-            "出厂默认的候选操作键不应互撞"
+            "默认的候选操作键不应互撞"
         );
         assert_eq!(
             check_hotkey_conflicts(&cfg),
             None,
-            "出厂默认的功能快捷键不应互撞"
+            "默认的功能快捷键不应互撞"
         );
         assert!(
             coexist_of(collect_candidate_key_groups(&cfg)).is_empty(),
-            "出厂默认不该触发共存提示——否则每个新用户第一次打开设置页都会看到它"
+            "默认不该触发共存提示——否则每个新用户第一次打开设置页都会看到它"
         );
     }
 
@@ -6714,7 +6714,7 @@ mod tests {
     /// 于是任何一个 writer 只要写出了与 base **不完全相同**的值，就恒判脏——用户看到的是
     /// 每次关窗都被拦一次，而他确实什么也没改。
     ///
-    /// 最容易犯的一类：base 里**根本没有那个键**（core 侧未落盘 / 出厂预置文件里没写），
+    /// 最容易犯的一类：base 里**根本没有那个键**（core 侧未落盘 / 默认预置文件里没写），
     /// 而 writer 无条件写一个值（哪怕是空数组）⇒ `diff_value` 判为「新增」⇒ 恒脏。
     ///
     /// 本测试把清单里每一项都建一遍（等价于用户把每个页面都翻到），断言 diff 为空。
@@ -6740,7 +6740,7 @@ mod tests {
 
     /// ★★ 论坛 t158：同一条守门，但 `ui.comment_dicts` 换成**真实 core 回包的形状**。
     ///
-    /// 出厂 mock 里这个数组是空的，上面那条因此拦不住：误报只出在配了注释词库的存量
+    /// 默认 mock 里这个数组是空的，上面那条因此拦不住：误报只出在配了注释词库的存量
     /// 配置上——core 序列化出的空壳带 `path: ""` / `schemas: []`、认领不到的空壳、
     /// 省略了 `id` 的手写条目。这里把这几种形态一起塞进去。
     #[test]

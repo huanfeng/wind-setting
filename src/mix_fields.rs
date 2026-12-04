@@ -99,7 +99,7 @@ pub fn patch_mix_mode_field(
     Some(patched)
 }
 
-/// core 侧 `LayoutIntent` 的默认值。`quick_mix` 出厂是 `vertical`（等价旧
+/// core 侧 `LayoutIntent` 的默认值。`quick_mix` 默认是 `vertical`（等价旧
 /// `force_vertical = true`），但**那是实例的默认、不是类型的默认**，故此处只用作
 /// 「数组里根本没有该项」时的兜底，正常路径一律读实际值。
 pub const LAYOUT_FALLBACK: &str = "follow";

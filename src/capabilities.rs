@@ -336,7 +336,7 @@ mod tests {
         "schema.available",
         // ④ 非独立清单项：由各功能键的「全局」勾选经收集器汇总写回。
         "keys.global_hotkeys",
-        // ⑥ 码长约束外追加候选：给没有翻页键的触屏端用，电脑端出厂关、不在设置页暴露。
+        // ⑥ 码长约束外追加候选：给没有翻页键的触屏端用，电脑端默认关、不在设置页暴露。
         "input.scope_relax.always_append",
         // ④' 扩展程序：总开关与扩展列表由手写的「高级 → 扩展程序」卡承载（pages::extensions）——
         //     列表里每个扩展的选项是扩展清单声明的，运行时才知道，清单驱动的控件表达不了。
@@ -364,7 +364,7 @@ mod tests {
         //    见 core 的 docs/design/freq-rerank-model.md §9.1.2。
         "schema.pinyin.frequency.base_scale",
         "schema.pinyin.frequency.recency_peak",
-        // ⑨ （已撤出豁免）schema.pinyin.auto_learn.promote_count 现已在清单内：出厂 0 = 不
+        // ⑨ （已撤出豁免）schema.pinyin.auto_learn.promote_count 现已在清单内：默认 0 = 不
         //    晋升，不暴露就等于拼音自动学到的词永远出不了临时词库，而设置页原来的 hint
         //    还写着「加入用户词库」。码表侧的 auto_phrase.promote_count 一直是暴露的。
         // ⑨' 码表造词的兜底与容量参数，普通用户无判断依据，需要时改配置文件。
@@ -380,11 +380,11 @@ mod tests {
         "schema.codetable.auto_phrase.draft_ttl_hours",
         "schema.codetable.auto_phrase.draft_max_entries",
         "schema.codetable.auto_phrase.draft_flush_batch",
-        // ⑨''''' 英文自动造词的临时词库容量（出厂 5000）。core 侧标注为内部字段；同 ⑨' 的判据：
-        //        容量参数普通用户无判断依据，出厂值足够宽，临时词条也能在「词库 → 英文 → 临时
+        // ⑨''''' 英文自动造词的临时词库容量（默认 5000）。core 侧标注为内部字段；同 ⑨' 的判据：
+        //        容量参数普通用户无判断依据，默认值足够宽，临时词条也能在「词库 → 英文 → 临时
         //        词库」逐条删。开关与晋升次数已在清单内（英文行为 → 自动造词）。
         "schema.english.auto_learn.temp_max_entries",
-        // ⑳' 命令栏整串反查（dict.rev 省略 n，如剪贴板反查 cofc）的字数上限（出厂 16）。
+        // ⑳' 命令栏整串反查（dict.rev 省略 n，如剪贴板反查 cofc）的字数上限（默认 16）。
         //     core 侧标注为内部字段：超长视为「不是一个词」不查，属防御性阈值，普通用户
         //     无判断依据，需要时改配置文件。
         "input.reverse.clip_max_chars",
@@ -412,9 +412,9 @@ mod tests {
         // ⑪ 内部/实验项：顶码上屏的宿主时序策略，仅在宿主表现异常时改配置文件。
         "input.top_commit_mode",
         // ⑪'' 内部项：顶屏（标点 / 非码元字符 / 进临时模式）上屏时是否造词、推临时词晋升计数，
-        //      出厂开。是否让顶屏参与学习属产品口径，普通用户无需调，需要时改配置文件。
+        //      默认开。是否让顶屏参与学习属产品口径，普通用户无需调，需要时改配置文件。
         "input.top_commit_learn",
-        // ⑪''' 内部项：宿主报出密码 InputScope 时强制英文，出厂开。入口是托盘 / 工具栏右键的
+        // ⑪''' 内部项：宿主报出密码 InputScope 时强制英文，默认开。入口是托盘 / 工具栏右键的
         //      「高级 → 密码框强制英文」（菜单切换即写盘），不进设置页；只有宿主误报密码位
         //      （t197，掩码 0x80000001）时才需要关。
         "input.password_force_english",
@@ -438,7 +438,7 @@ mod tests {
         //    普通用户无判断依据，需要时改配置文件。
         "input.auto_pair.state_ttl_secs",
         // ⑭ 加词面板的候选布局（core 侧模式级候选布局改造新增）：加词面板没有独立设置
-        //    分区，且它逐字确认的两行提示本就该竖排——出厂 vertical 即最优解，横排没有
+        //    分区，且它逐字确认的两行提示本就该竖排——默认 vertical 即最优解，横排没有
         //    使用场景。同批的临拼/临英/网址/快捷四项都已进清单，只有它刻意不暴露。
         "input.add_word.candidate_layout",
         // ㉓ 候选窗定位方式（core 新增 `[input.caret]`，2026-09-15）：**排障开关，不是偏好**。
@@ -447,7 +447,7 @@ mod tests {
         //    用户选中着文字时会把选中内容替换掉（t123）。关掉它则坐标退到 GUITHREADINFO/
         //    GetCaretPos 回退链 —— 但很多宿主的那几个 API 给不出正确坐标，关了会换来候选窗错位。
         //    也就是说这四项没有「更好」的一侧，只有「在你这台机器的这个宿主上哪边代价小」，
-        //    普通用户无从判断。出厂值 core 已按场景各自定过：**加词 false**（t123 报的就是它
+        //    普通用户无从判断。默认值 core 已按场景各自定过：**加词 false**（t123 报的就是它
         //    吃掉选中内容，而加词弹的是预览窗、对坐标精度的敏感度低于候选列表），其余三项 true。
         "input.caret.add_word_via_composition",
         "input.caret.temp_pinyin_via_composition",
@@ -460,7 +460,7 @@ mod tests {
         //    textarea 是字节即存储，做任何转换都是在改写用户的数据（t112 那个「正则直通后
         //    行尾从 LF 变成 CR」正是这么来的），且这种失败是静默的。
         //    真正该配的是 **per-app 覆盖**（`compat.toml` 的 `[[commit_newline]]` 段，属另一
-        //    份 schema，不归本清单管）；这里这个只是全局兜底档，出厂 `keep` ＝「不知道宿主
+        //    份 schema，不归本清单管）；这里这个只是全局兜底档，默认 `keep` ＝「不知道宿主
         //    要什么的时候不动用户数据」。把它摆到界面上，等于请普通用户在看不见后果的地方
         //    赌一把——赌输的那一侧还是静默的。
         "input.commit_newline",
@@ -478,14 +478,14 @@ mod tests {
         //
         //    其中 badge_alpha 曾单独留守，理由是它同时是**档位开关**（= 1.0 走实心挖空、
         //    < 1.0 走半透明保留主字，两条互斥的画法），滑块表达不了那个跳变。推翻它的判据
-        //    是**两害相权**：一个用户看不见也改不了的出厂 0.88，比一个末端有跳变、但跳变
+        //    是**两害相权**：一个用户看不见也改不了的默认 0.88，比一个末端有跳变、但跳变
         //    已写进 hint 的滑块更糟。跳变本身没有消失——改 hint 时别把那句话删了。
         // ⑱ 联想的四个「来源开关」（core 侧联想改造新增）：主干六项已在清单内，这四项决定
         //    联想候选**从哪来**，按配置文件里的书写顺序取配额。
         //
         //    bigram 是**尚无实现**的来源，开着也不会出候选——与 ⑧ 的两个死链系数同一处理：
         //    给用户拧了没反应的旋钮，比不放更糟。等数据来源落地后再评估。
-        //    history（联想历史，2026-09 已实现）出厂开、只学用户自己从联想里选过的词，
+        //    history（联想历史，2026-09 已实现）默认开、只学用户自己从联想里选过的词，
         //    没有「需要关它」的常见诉求；清数据走「清空词频」，故仍不放开关。
         //
         //    prefix / punct 已有实现，仍不暴露，判据是「调它需要什么依据」：
@@ -500,7 +500,7 @@ mod tests {
         "input.association.prefix",
         "input.association.punct",
         // ⑲ 拼音语法模型的 weight / model 两个裸键：模型现在随包（wanxiang-mini.gram，
-        //    5.3 MB），出厂 weight / model 已备好，设置页只暴露总开关
+        //    5.3 MB），默认 weight / model 已备好，设置页只暴露总开关
         //    `schema.pinyin.grammar.enabled`（见清单「候选行为」）。weight 是调参用的浮点，
         //    model 是个要填文件名的输入框，拧了要么没感觉要么指向一个不存在的文件——
         //    与 ⑧、⑱ 同一判据，要调的人改 config.toml。
@@ -522,8 +522,8 @@ mod tests {
         "mobile.grammar.enabled",
         "mobile.grammar.weight",
         "mobile.grammar.model",
-        // ㉑ 联想的编码栏标识：纯文案定制项，出厂「联想输入」已够用。
-        //    它只在「编码不嵌入宿主程序」时可见——而嵌入是出厂默认，多数用户根本看不到
+        // ㉑ 联想的编码栏标识：纯文案定制项，默认「联想输入」已够用。
+        //    它只在「编码不嵌入宿主程序」时可见——而嵌入是默认，多数用户根本看不到
         //    这个标识，却要在卡片里常占一行。要改的人手写 config.toml。
         //    ⚠️ 与 ⑱ 那四个来源开关不同，这一项**不是**「改了没反应」——它有实际作用，
         //    只是作用面窄。将来若卡片有余地，可以放回清单（type = "string"）。
@@ -603,7 +603,7 @@ mod tests {
     /// 剥掉**值域自带的语法修饰**，还原成清单 `options` 里那个裸值。
     ///
     /// 目前只有 `ui.toolbar.items` 有这种修饰：`-` 前缀 = 「在这个位置，但不显示」，
-    /// 出厂的 `-s2t` 是**合法条目**而不是一个没登记的值。
+    /// 默认的 `-s2t` 是**合法条目**而不是一个没登记的值。
     ///
     /// ⚠️ **按键名点名而不是对所有 strlist 一律剥 `-`**：别的键里 `-` 完全可能是值的
     /// 一部分（符号表、成对括号那类），一律剥就把真正的漏登记放过去了。加新的带语法
@@ -619,7 +619,7 @@ mod tests {
         }
     }
 
-    /// ★★★ 勾选组（`checkbox_group`）的选项集**必须覆盖 core 的出厂值**。
+    /// ★★★ 勾选组（`checkbox_group`）的选项集**必须覆盖 core 的默认值**。
     ///
     /// 漏一个值的后果有两个，都不会报错、也都不像是清单的问题：
     /// 1. **打开设置什么都不动就恒判「有未保存的更改」**——`is_dirty` 把全部 writer 跑一遍
@@ -627,7 +627,7 @@ mod tests {
     ///    根本没有勾选信号，于是写回值天生就少一项。
     /// 2. 用户只要保存一次，那个值就被**静默吃掉**。
     ///
-    /// 现场：`input.auto_pair.english_pairs` 的出厂值含 `<>`，清单漏了它
+    /// 现场：`input.auto_pair.english_pairs` 的默认值含 `<>`，清单漏了它
     /// （2026-08-27 用户报「进入设置什么也不操作，关闭时提示有内容修改」）。
     #[test]
     fn checkbox_group_options_cover_factory_values() {
@@ -654,13 +654,13 @@ mod tests {
             for v in factory.iter().filter_map(|v| v.as_str()) {
                 let bare = strip_domain_syntax(key, v);
                 if !declared.contains(&bare) {
-                    problems.push(format!("{key} 的出厂值 {v:?} 不在清单选项里"));
+                    problems.push(format!("{key} 的默认值 {v:?} 不在清单选项里"));
                 }
             }
         }
         assert!(
             problems.is_empty(),
-            "这些出厂值会被设置页吃掉，并让「打开就判脏」：{problems:#?}"
+            "这些默认值会被设置页吃掉，并让「打开就判脏」：{problems:#?}"
         );
     }
 

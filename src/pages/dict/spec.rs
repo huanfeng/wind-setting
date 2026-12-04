@@ -25,9 +25,9 @@ pub enum WordCategory {
     Freq,
     /// 候选调整 / 影子规则（按方案·分页，只读 + 撤销）。
     Shadow,
-    /// 快捷输入格式（全局；调序 / 停用 / 恢复，出厂条目不可增删）。
+    /// 快捷输入格式（全局；调序 / 停用 / 恢复，默认条目不可增删）。
     QuickFormat,
-    /// 常用字覆盖（全局；只列**用户改过的字**，出厂那 8104 字不进列表）。
+    /// 常用字覆盖（全局；只列**用户改过的字**，默认那 8104 字不进列表）。
     CommonChars,
     /// 邮箱后缀学习（全局；只读 + 逐条删 + 清空）。
     ///
@@ -37,12 +37,12 @@ pub enum WordCategory {
     MailSuffix,
     /// 网址输入历史（全局；只读 + 逐条删 + 清空）。
     ///
-    /// 出厂**不产生**任何数据（`input.url.history_enabled` 默认关），所以多数用户来到
+    /// 默认**不产生**任何数据（`input.url.history_enabled` 默认关），所以多数用户来到
     /// 这个标签只会看到一张空表，那是对的。
     UrlHistory,
     /// 快捷输入历史（全局；只读 + 逐条删 + 清空）。
     ///
-    /// 与网址历史同一张 core 表的第三个分区。出厂同样**不产生**数据：只有用户在「快捷
+    /// 与网址历史同一张 core 表的第三个分区。默认同样**不产生**数据：只有用户在「快捷
     /// 候选来源」里勾上 `quick_input.history` 之后，快捷输入里上屏的字面文本才会记下来。
     QuickHistory,
     /// 字符集分类（全局；一行一个字符类，改的是**整个类**的属性）。
@@ -52,7 +52,7 @@ pub enum WordCategory {
     /// | | 本类别 | 常用字 |
     /// |---|---|---|
     /// | 作用面 | 整个类，不问词库里有没有 | 一个字 |
-    /// | 跟随出厂更新 | ✅ 出厂给类补了成员一并生效 | ⛔ 只有当时那些 |
+    /// | 跟随默认更新 | ✅ 默认给类补了成员一并生效 | ⛔ 只有当时那些 |
     /// | 优先级 | 低 | **高**，压住前者 |
     ///
     /// 最后一行是「配了没反应」的现成来源，故列表要显示每个类被多少条逐条覆盖压着。
@@ -219,15 +219,15 @@ pub struct WordRow {
     pub block_bulk_editable: bool,
     /// 快捷输入专用：是不是用户自己加的条目（读 `user`）。
     ///
-    /// ⚠️ 与 [`Self::adjusted`] **不是一回事**，行内操作按它分流：出厂条目被调序过也是
+    /// ⚠️ 与 [`Self::adjusted`] **不是一回事**，行内操作按它分流：默认条目被调序过也是
     /// `adjusted`，但它只能停用、能「恢复默认」；用户条目反过来——能改模板、能真删，
     /// 而它没有「默认」可回到（「恢复此条」对它无意义，要禁掉）。
     pub user: bool,
     /// 常用字专用：**用户设定**的判定（读 `common`）。`text` 存那个字本身。
     pub common_now: bool,
-    /// 常用字专用：**出厂**判定（读 `baseCommon`）。
+    /// 常用字专用：**默认**判定（读 `baseCommon`）。
     ///
-    /// 两个都要有，列表才能显示「出厂：常用 → 现在：生僻」这层对照。只给现在的话，
+    /// 两个都要有，列表才能显示「默认：常用 → 现在：生僻」这层对照。只给现在的话，
     /// 用户看到一行「的 · 生僻」根本不知道自己当初改的是什么、改之前是哪一边。
     pub common_base: bool,
     /// 常用字专用：**决定这个字常用性的那个字符类**（读 `class`）。
@@ -242,11 +242,11 @@ pub struct WordRow {
     /// 优先级能改免词频的生效顺序——那个顺序不存在。
     ///
     /// `None` = RPC 没给（只出现在测试夹具里，core 恒返回）。⛔ 不折成 0：0 是合法
-    /// 且**最高**的优先级，缺席显示成 0 会让人以为这个类压过所有出厂类。
+    /// 且**最高**的优先级，缺席显示成 0 会让人以为这个类压过所有默认类。
     pub class_order: Option<i32>,
     /// 字符集分类专用：本类的常用性表态（读 `default`）。`None` = **不表态**。
     ///
-    /// ⚠️ 三态不能压成两态：「不表态」跟随出厂更新，「显式设成常用」会钉死。
+    /// ⚠️ 三态不能压成两态：「不表态」跟随默认更新，「显式设成常用」会钉死。
     /// 压成 bool 之后，用户再也回不到第一种。
     pub class_default: Option<bool>,
     /// 字符集分类专用：免词频（读 `noFreq`）。
@@ -260,7 +260,7 @@ pub struct WordRow {
     pub class_override_count: usize,
     /// 字符集分类专用：本类的成员/范围摘要（码位段 + 离散成员数）。
     pub class_scope: String,
-    /// 字符集分类专用：**出厂类**（读 `builtin`）。出厂类不能删、范围只读，只能
+    /// 字符集分类专用：**默认类**（读 `builtin`）。默认类不能删、范围只读，只能
     /// 「恢复默认」；反之是用户自建类，右键有「删除」。
     pub class_builtin: bool,
     /// 系统词库：分组（已按来源归好；主库为「主词库」）。
@@ -344,7 +344,7 @@ impl WordRow {
                     .map(|n| n as usize),
                 ..Default::default()
             },
-            // 常用字：`text` 就是那个字（主键），两个 bool 分别是现在与出厂的判定。
+            // 常用字：`text` 就是那个字（主键），两个 bool 分别是现在与默认的判定。
             // 没有 `code`——这张表的键不带编码，也不带方案。
             WordCategory::CommonChars => WordRow {
                 text: s("char"),
@@ -479,7 +479,7 @@ impl WordRow {
                 Some(n) => n.to_string(),
                 None => "—".to_string(),
             },
-            // 三态：`None` 是「跟随出厂」，与显式设成常用不是一回事——前者跟着出厂走，
+            // 三态：`None` 是「跟随默认」，与显式设成常用不是一回事——前者跟着默认走，
             // 后者钉死。压成两态之后用户再也回不到第一种。
             WordField::ClassDefault => match self.class_default {
                 Some(v) => common_label(v).to_string(),
@@ -518,7 +518,7 @@ impl WordRow {
     }
 }
 
-/// 常用性的显示文案。两列共用一个函数，避免「出厂」列写「常用」而「现在」列写「常用字」
+/// 常用性的显示文案。两列共用一个函数，避免「默认」列写「常用」而「现在」列写「常用字」
 /// 这种同义不同形的不一致。
 pub fn common_label(common: bool) -> &'static str {
     if common { "常用" } else { "生僻" }
@@ -621,7 +621,7 @@ pub enum WordField {
     Sample,
     /// 常用字：**现在**的判定（用户设定的那一边）。
     CommonNow,
-    /// 常用字：**出厂**的判定。与 [`Self::CommonNow`] 并排显示，用户才看得出改了什么。
+    /// 常用字：**默认**的判定。与 [`Self::CommonNow`] 并排显示，用户才看得出改了什么。
     CommonBase,
     /// 常用字：所属 Unicode 块的中文名（「注音符号」「表意文字描述符」）。
     ///
@@ -632,7 +632,7 @@ pub enum WordField {
     Class,
     /// 字符集分类：本类的仲裁优先级（`order`，数字小的先判定）。
     ClassOrder,
-    /// 字符集分类：本类的常用性表态（常用 / 生僻 / 跟随出厂）。
+    /// 字符集分类：本类的常用性表态（常用 / 生僻 / 跟随默认）。
     ClassDefault,
     /// 字符集分类：免词频 + 生僻模式两个开关的合并展示。
     ClassFlags,
@@ -724,7 +724,7 @@ pub struct OpFlags {
     pub share_text: bool,
     /// 是否支持「恢复此条默认」（快捷输入：清掉这一条的调序与停用）。
     ///
-    /// 与 `reset_default`（整类/整表恢复）分开：出厂条目改坏了，用户想恢复的通常是
+    /// 与 `reset_default`（整类/整表恢复）分开：默认条目改坏了，用户想恢复的通常是
     /// 手上这一条，而不是把整类的排序偏好全丢掉。
     pub reset_entry: bool,
     /// 是否支持**多选**（t63）：首列前挂勾选框，工具栏出「本页全选」。
@@ -1273,8 +1273,8 @@ const COLS_QUICK: &[ColumnSpec] = &[
 ///
 /// 全局（不按方案）：core 那张调整表的键只到格式类别，不带方案。
 ///
-/// **增删只对用户自己的条目**：`kind` 是解析器白名单（不可自创），出厂条目的模板也不可改
-/// ——想要别的写法就停用出厂那条、自己加一条。故 `add`/`edit`/`remove` 三个开关为真，
+/// **增删只对用户自己的条目**：`kind` 是解析器白名单（不可自创），默认条目的模板也不可改
+/// ——想要别的写法就停用默认那条、自己加一条。故 `add`/`edit`/`remove` 三个开关为真，
 /// 但每一行能不能用要看 [`WordRow::user`]（见 `row_ops`），不是整类一刀切。
 ///
 /// 客户端搜索：条目总数二十余条，一次全取，服务端搜索反而多一轮 RPC。
@@ -1294,7 +1294,7 @@ const SPEC_QUICK: CategorySpec = CategorySpec {
         reset_default: true,
         import: true,
         export: true,
-        // 三个「按行才知道能不能用」的能力：出厂条目一律不可编辑/删除。
+        // 三个「按行才知道能不能用」的能力：默认条目一律不可编辑/删除。
         add: true,
         edit: true,
         remove: true,
@@ -1310,7 +1310,7 @@ const SPEC_QUICK: CategorySpec = CategorySpec {
         // 整类恢复；「整表」由状态层对每个类别各调一次。
         reset_default: "quick.resetKind",
         add: "quick.add",
-        // 改的是**模板**，故落在 update 上；出厂条目会被 core 拒绝。
+        // 改的是**模板**，故落在 update 上；默认条目会被 core 拒绝。
         update: "quick.setText",
         remove: "quick.delete",
         ..RpcNames::EMPTY
@@ -1435,7 +1435,7 @@ const SPEC_CHARSETS: CategorySpec = CategorySpec {
         // 改默认判定走右键菜单里三个明确的目标态（见 `view.rs`），那不依赖 `edit`。
         // 改范围要新建自己的类（手写一份 charsets/*.yaml），不是这个列表能做完的事。
         //
-        // 撤销对这个类的全部调整，回到出厂。
+        // 撤销对这个类的全部调整，回到默认。
         reset_entry: true,
         // 「+ 添加」= 新建一个空分类（只填基本信息，见 `charset_new`）。
         add: true,
@@ -1691,14 +1691,14 @@ pub fn sys_entries_spec(tables: bool, narrow: bool) -> &'static CategorySpec {
 ///
 /// ★ 存在的理由：快捷输入是本页第一个「同一类别里，两种行有不同权限」的域。
 /// [`CategorySpec::ops`] 是**类别级**的能力声明（这一类有没有这个功能），到了行级还要
-/// 再过一道——否则用户会看到出厂条目上亮着「删除」，点下去收一句 core 的报错。
+/// 再过一道——否则用户会看到默认条目上亮着「删除」，点下去收一句 core 的报错。
 ///
 /// 其余类别没有行级差异，原样返回。
 pub fn row_ops(cat: WordCategory, row: &WordRow) -> OpFlags {
     let base = spec_for(cat).ops;
     match cat {
         WordCategory::QuickFormat => OpFlags {
-            // 出厂条目：只能停用/调序/恢复默认
+            // 默认条目：只能停用/调序/恢复默认
             edit: row.user,
             remove: row.user,
             // 用户条目没有「默认」可回到——「恢复此条」对它无意义
@@ -1729,7 +1729,7 @@ impl CategorySpec {
     /// 编辑、删除。按默认宽度排，后面的按钮会被挤出可视区（列不会自动加宽，只会截断），
     /// 用户看到的是「有些行的删除按钮不见了」。
     ///
-    /// 出厂条目只有四个（无编辑无删除，见 `row_ops`），但列宽是**整列**的，
+    /// 默认条目只有四个（无编辑无删除，见 `row_ops`），但列宽是**整列**的，
     /// 必须按最宽的那种行算。
     pub fn actions_weight(&self) -> f32 {
         match self.category {
@@ -2052,14 +2052,14 @@ mod tests {
 
     /// 快捷输入的能力声明：可调序 / 可停用 / 可恢复 / 可增删改（后三者按行再过一道）。
     ///
-    /// **没有 clear**：清空会连出厂条目一起没了，而它们不可删——这一类没有「清空」的语义。
+    /// **没有 clear**：清空会连默认条目一起没了，而它们不可删——这一类没有「清空」的语义。
     #[test]
     fn quick_format_spec_allows_reorder_and_user_entries() {
         let q = spec_for(WordCategory::QuickFormat);
         assert!(q.ops.reorder && q.ops.set_enabled && q.ops.reset_entry);
         assert!(q.ops.import && q.ops.export);
         assert!(q.ops.add && q.ops.edit && q.ops.remove, "自定义条目");
-        assert!(!q.ops.clear, "出厂条目不可删，故没有「清空」");
+        assert!(!q.ops.clear, "默认条目不可删，故没有「清空」");
         assert!(!q.scoped_by_schema, "全局，不按方案");
         assert!(!q.paged, "二十余条，一次全取");
         assert!(q.client_search, "客户端过滤，省一轮 RPC");
@@ -2073,10 +2073,10 @@ mod tests {
         assert_eq!(q.rpc.remove, "quick.delete");
     }
 
-    /// ★★ 行级能力：出厂条目**只能停用**，用户条目**不能「恢复默认」**。
+    /// ★★ 行级能力：默认条目**只能停用**，用户条目**不能「恢复默认」**。
     ///
     /// 这是本页第一个「同类别里两种行权限不同」的域。类别级 `ops` 声明的是「这一类有没有
-    /// 这个功能」，到了行级还要再过一道——否则出厂条目上会亮着「删除」，点下去收一句
+    /// 这个功能」，到了行级还要再过一道——否则默认条目上会亮着「删除」，点下去收一句
     /// core 的报错，而用户完全不明白为什么。
     #[test]
     fn row_ops_split_factory_and_user_entries() {
@@ -2095,8 +2095,8 @@ mod tests {
             ..Default::default()
         };
         let f = row_ops(WordCategory::QuickFormat, &factory);
-        assert!(!f.edit, "出厂模板不可改");
-        assert!(!f.remove, "出厂条目只能停用");
+        assert!(!f.edit, "默认模板不可改");
+        assert!(!f.remove, "默认条目只能停用");
         assert!(f.reset_entry, "调整过，可恢复默认");
         assert!(f.set_enabled && f.reorder, "停用与调序两类都能做");
 
@@ -2105,7 +2105,7 @@ mod tests {
         assert!(!u.reset_entry, "★ 用户条目没有「默认」可回到");
         assert!(u.set_enabled && u.reorder);
 
-        // 没调整过的出厂条目：没什么可恢复的
+        // 没调整过的默认条目：没什么可恢复的
         let untouched = WordRow {
             kind: "date".into(),
             code: "date.iso".into(),

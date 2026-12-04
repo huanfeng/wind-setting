@@ -156,7 +156,7 @@ pub fn switch_key_note(enabled: bool, switch_key: &str, uses: &CtrlUses) -> Stri
     conflict_note(switch_key, uses).unwrap_or_default()
 }
 
-/// 拼 [`CtrlUses`] 要的几张全局表（取不到的项不放，按 core 出厂值）。
+/// 拼 [`CtrlUses`] 要的几张全局表（取不到的项不放，按 core 默认值）。
 const KEYS_READ: [&str; 7] = [
     "toggle_mode_keys",
     "session_actions",
@@ -358,11 +358,11 @@ mod tests {
         assert_eq!(switch_key_note(false, "alt", &busy), "");
     }
 
-    /// 读不到的表按 core 出厂值：出厂不撞。
+    /// 读不到的表按 core 默认值：默认值不撞。
     #[test]
     fn missing_tables_fall_back_to_factory() {
         let u = uses_from_reader(&|_| Value::Null);
         assert_eq!(conflict_note("ctrl", &u), None);
-        assert!(u.session.contains_key("semicolon"), "出厂选词键组照样展开");
+        assert!(u.session.contains_key("semicolon"), "默认选词键组照样展开");
     }
 }

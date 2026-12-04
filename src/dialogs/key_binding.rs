@@ -242,9 +242,9 @@ pub fn verb_allowed(shape: KeyShape, value: &str) -> bool {
         // 此前这里与 core 各持一份逐条追加的六项白名单，组合键能配的功能恒比单键少一大截。
         // 那不是设计结论：组合键这条通路在按键链上位次**更早**（英文模式分水岭之前）、
         // 不与输入争键、可全局拦截，本该是限制最少的一条。两份手写清单还漂移过一次——
-        // `softkeyboard` 漏在这里，而它**是出厂配置**（`data/config.toml` 的
+        // `softkeyboard` 漏在这里，而它**是默认配置**（`data/config.toml` 的
         // `key_actions = { "ctrl+shift+k" = "softkeyboard" }`）⇒ 全新安装打开这个对话框，
-        // 出厂那条就红着「组合键不支持」（2026-08-31 由只读组的截图自查撞出来）。
+        // 默认那条就红着「组合键不支持」（2026-08-31 由只读组的截图自查撞出来）。
         //
         // ⚠ 仍是两份手写清单（跨仓，没有编译期约束），但现在两边都是「全放行」而不是
         // 「逐条列举」，漂移面小了一个量级。守门测试见 `combo_verbs_match_core_whitelist`。
@@ -264,7 +264,7 @@ pub fn verb_allowed(shape: KeyShape, value: &str) -> bool {
 
 /// 「辅助码触发键绑在反引号上」的专属提示，**两张表共用**。
 ///
-/// 全拼方案出厂 `separator = "auto"` 且 `'` 作选词键 ⇒ 反引号恒为音节分隔符，绑在它上面
+/// 全拼方案默认 `separator = "auto"` 且 `'` 作选词键 ⇒ 反引号恒为音节分隔符，绑在它上面
 /// 走不到 `enter_aux_code`。core 那边只 warn 一句，用户看到的是「配了完全没反应」。
 ///
 /// 两种形态的后果不同，文案也不同：专用触发键是**彻底没反应**（门卫拒绝后该键落回分隔符），
@@ -318,7 +318,7 @@ const ALT_WINDOW_KEYS: &[(&str, &str)] = &[
 ///
 /// ⚠️ **`Ctrl+Shift+<数字>` 与 `左Alt+Shift+<数字>` 刻意不列**，虽然它们出自同一个系统
 /// 对话框（每个输入法的「启用键序列」槽）：那些槽**默认未分配**，只在装了多个输入法时
-/// 才可能被 Windows 指派；而本仓出厂的 `delete_candidate` 用的正是 `ctrl+shift+number`
+/// 才可能被 Windows 指派；而本仓默认的 `delete_candidate` 用的正是 `ctrl+shift+number`
 /// 模板 —— 给这一族挂「系统可能占用」会把一个**本程序自己占着**的键说成是 Windows 占的，
 /// 指错方向比不提示更坏。真要提示那族，该提的是重复绑定，不是系统占用。
 const IME_LANGUAGE_HOTKEYS: &[(&str, &str)] = &[
@@ -343,7 +343,7 @@ const IME_LANGUAGE_HOTKEYS: &[(&str, &str)] = &[
 /// （Session 表更窄：只有 `shift+` 前缀且 `session_base_keys()` 里没有 space，两档一条都
 /// 命中不了，故不接这个提示 —— 那个前提由 `session_table_cannot_hit_system_keys` 钉住。）
 ///
-/// ★ 第二档措辞必须留有余地：出厂的 `toggle_punct` 用的就是 `Ctrl+.`，实测能用。
+/// ★ 第二档措辞必须留有余地：默认的 `toggle_punct` 用的就是 `Ctrl+.`，实测能用。
 /// 写成「不要用」会把一批可用配置吓退，而那比不提示更糟。
 ///
 /// ★★ 第二档是**全串精确匹配**，`Ctrl+Shift+Space` 不会命中 —— 这是有意的：Windows 的
@@ -774,7 +774,7 @@ pub fn session_verb_categories() -> Vec<VerbCategory> {
                 },
             ],
         ),
-        // 辅助码同时在**两张表**里：`key_actions` 那份是既有的（双拼出厂
+        // 辅助码同时在**两张表**里：`key_actions` 那份是既有的（双拼默认
         // `backtick = "aux_code"`），本表这份让 Tab / PageDown / 方向键那一批也绑得上——
         // `key_action_name_to_vk` 解析不出它们，写进 `key_actions` 会被静默丢弃。
         //
@@ -1514,7 +1514,7 @@ impl KeyPicker {
                 String::new()
             }
             BindingTable::Lead => {
-                // 辅助码专属：全拼方案出厂 `separator = "auto"`，反引号恒为音节分隔符，
+                // 辅助码专属：全拼方案默认 `separator = "auto"`，反引号恒为音节分隔符，
                 // 而分隔符臂在按键 match 里排在 `key_actions` 裁决**之前**——绑在它上面
                 // 根本走不到 `enter_aux_code`。core 那边只 warn 一句，用户看到的是
                 // 「配了完全没反应」。这条不放进 `verb_allowed` 过滤：它只对拼音方案成立，
@@ -2108,8 +2108,8 @@ mod tests {
 
     /// 组合键的值域必须与 core 的 `hotkey_action_entry` 对齐。
     ///
-    /// ★ 判据取自**出厂配置**而不是凭记忆列举：`data/config.toml` 里出厂就有
-    /// `"ctrl+shift+k" = "softkeyboard"`，任何让出厂配置显示成「不支持」的闸门
+    /// ★ 判据取自**默认配置**而不是凭记忆列举：`data/config.toml` 里默认就有
+    /// `"ctrl+shift+k" = "softkeyboard"`，任何让默认配置显示成「不支持」的闸门
     /// 都是错的——那是全新安装打开对话框第一眼就能看到的红字。
     ///
     /// ⚠️ 这一侧与 core 那侧没有编译期约束（跨仓、两份手写）。2026-09-18 合流后两边
@@ -2767,7 +2767,7 @@ mod tests {
             "ctrl+enter",
             // 多一个修饰键就是另一个键：Windows 的默认值是光 Ctrl+Space。
             "ctrl+shift+space",
-            // 出厂 delete_candidate 用的就是这一族，刻意不列（见 IME_LANGUAGE_HOTKEYS 注释）。
+            // 默认 delete_candidate 用的就是这一族，刻意不列（见 IME_LANGUAGE_HOTKEYS 注释）。
             "ctrl+shift+1",
             "alt+shift+1",
             // 单键与修饰键根本不该进这个判断。
@@ -2800,8 +2800,8 @@ mod tests {
 
     /// 两档措辞的**确定性不同**，不能混为一谈。
     ///
-    /// ★ `Ctrl+.` 是出厂 `toggle_punct` 的键、实测能用。若把第二档也写成「收不到」，
-    /// 等于告诉用户出厂配置是坏的。
+    /// ★ `Ctrl+.` 是默认 `toggle_punct` 的键、实测能用。若把第二档也写成「收不到」，
+    /// 等于告诉用户默认配置是坏的。
     #[test]
     fn two_tiers_word_their_certainty_differently() {
         for key in ["win+a", "alt+tab", "alt+space", "alt+f4"] {
@@ -2816,7 +2816,7 @@ mod tests {
             assert_eq!(risk, SystemKeyRisk::MayBeTaken);
             assert!(
                 text.contains("多数情况下仍能正常用"),
-                "第二档必须留有余地（出厂 toggle_punct 用的就是 Ctrl+.）：{text}"
+                "第二档必须留有余地（默认 toggle_punct 用的就是 Ctrl+.）：{text}"
             );
             assert!(!text.contains("收不到"), "第二档不得写成确定收不到：{text}");
         }
