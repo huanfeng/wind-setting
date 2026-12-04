@@ -352,6 +352,8 @@ pub struct UniversalState {
     pub(super) poll_left: Rc<Cell<u32>>,
     /// 词条编辑对话框（见 `universal_edit`）。
     pub edit: super::universal_edit::EntryDialog,
+    /// 导入确认对话框（见 `universal_import`）。
+    pub import: super::universal_import::ImportDialog,
 }
 
 impl UniversalState {
@@ -369,6 +371,7 @@ impl UniversalState {
             error: signal(String::new()),
             poll_left: Rc::new(Cell::new(0)),
             edit: super::universal_edit::EntryDialog::new(),
+            import: super::universal_import::ImportDialog::new(),
         }
     }
 }

@@ -110,18 +110,25 @@ fn nav_row(mgr: &DictManagerState, d: UDictInfo) -> Element {
     .on_context_menu(move || m_menu.universal_menu_items(&id_menu))
 }
 
-/// 中栏底栏：删除、打开目录。
+/// 中栏底栏：导入（独占一行），删除与打开目录并排。
 pub(crate) fn build_nav_footer(mgr: &DictManagerState) -> Element {
-    let (m_del, e_del, m_dir) = (mgr.clone(), mgr.clone(), mgr.clone());
-    Element::col()
+    let (m_del, e_del, m_dir, m_imp) = (mgr.clone(), mgr.clone(), mgr.clone(), mgr.clone());
+    let buttons = Element::col()
         .width_match()
-        .child(Element::divider())
+        .spacing(6)
+        .padding_xy(SIDE_PAD + ROW_PAD_X, 8)
+        .child(
+            Element::button("导入…")
+                .small()
+                .width_match()
+                .tooltip(crate::text_file::UTF8_ONLY)
+                .on_click(move |ctx| m_imp.pick_universal_import_file(ctx)),
+        )
         .child(
             Element::row()
                 .width_match()
                 .cross(Align::Center)
                 .spacing(6)
-                .padding_xy(SIDE_PAD + ROW_PAD_X, 8)
                 .child(
                     Element::button("删除")
                         .small()
@@ -141,7 +148,11 @@ pub(crate) fn build_nav_footer(mgr: &DictManagerState) -> Element {
                         .weight(1.0)
                         .on_click(move |_| m_dir.open_universal_dir()),
                 ),
-        )
+        );
+    Element::col()
+        .width_match()
+        .child(Element::divider())
+        .child(buttons)
 }
 
 impl DictManagerState {
@@ -196,6 +207,13 @@ pub fn build_pane(mgr: &DictManagerState) -> Element {
                 .fg_role(Role::TextMuted)
                 .max_lines(3),
         )
+        .child({
+            let m = mgr.clone();
+            Element::button("导入词库…")
+                .small()
+                .tooltip(crate::text_file::UTF8_ONLY)
+                .on_click(move |ctx| m.pick_universal_import_file(ctx))
+        })
         .visible_when(move || !has_list());
 
     let content = Element::col()
@@ -543,4 +561,75 @@ fn build_pagination(mgr: &DictManagerState) -> Element {
                 .enabled_when(move || e_next.universal_has_next())
                 .on_click(move |_| m_next.universal_next_page()),
         )
+}
+
+/// 导入确认对话框：说明行（文件、条数、将生效的方案）、显示名、导入后启用、提示。
+pub(crate) fn build_import_dialog(mgr: &DictManagerState) -> Element {
+    use super::dialogs::{dialog_body, dialog_footer, dialog_frame, dialog_header};
+    let d = mgr.uni.import.clone();
+    let (err, warn) = (d.name_error, d.warn);
+    let m_sub = mgr.clone();
+    let name_row = Element::row()
+        .width_match()
+        .cross(Align::Center)
+        .spacing(8)
+        .child(
+            Element::label("显示名")
+                .font_size(12.5)
+                .fg_role(Role::TextMuted)
+                .width(52),
+        )
+        .child(
+            Element::text_input(d.name, "通用词库的名字")
+                .weight(1.0)
+                .on_submit(move |_| m_sub.submit_universal_import()),
+        );
+    let (name_v, m_name) = (d.name, mgr.clone());
+    let body = dialog_body()
+        .child(
+            Element::label_signal(d.info)
+                .font_size(12.5)
+                .fg_role(Role::Text)
+                .width_match()
+                .max_lines(6),
+        )
+        .child(name_row)
+        .child(
+            Element::label_signal(err)
+                .font_size(12.0)
+                .fg_role(Role::Danger)
+                .width_match()
+                .max_lines(1)
+                .visible_when(move || !err.get().is_empty()),
+        )
+        .child(Element::checkbox("导入后启用", d.enable).small())
+        .child(
+            Element::label_signal(warn)
+                .font_size(12.0)
+                .fg_role(Role::Warning)
+                .width_match()
+                .max_lines(3)
+                .visible_when(move || !warn.get().is_empty()),
+        )
+        .child(reactive_effect(
+            move || name_v.version(),
+            move || m_name.on_universal_import_name_changed(),
+        ));
+    let (m_cancel, m_ok, m_ready) = (mgr.clone(), mgr.clone(), mgr.clone());
+    let footer = dialog_footer()
+        .child(Element::leaf().weight(1.0))
+        .child(
+            Element::button("取消")
+                .small()
+                .outline_soft()
+                .on_click(move |_| m_cancel.cancel_universal_import()),
+        )
+        .child(
+            Element::button("导入")
+                .small()
+                .on_click(move |_| m_ok.submit_universal_import())
+                .enabled_when(move || m_ready.universal_import_ready()),
+        );
+    let content = dialog_frame(460, dialog_header(d.title), body, Some(footer));
+    Element::dialog(d.visible, content)
 }
