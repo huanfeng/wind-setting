@@ -27,7 +27,7 @@ use super::schema_key_actions::KeyActionFields;
 use super::session_actions::SessionActionFields;
 
 const DIALOG_W: i32 = 640;
-const DIALOG_H: i32 = 330;
+const DIALOG_H: i32 = 290;
 
 /// 顶部说明。⛔ 单行字面量。
 const INTRO: &str = "此页的配置只是辅助生成自定义按键的配置，具体的细节请在「全局自定义按键」「全局自定义输入中按键」中设置。";
@@ -219,26 +219,24 @@ impl CommonKeysEnv {
 
 /// 构建对话框。内容是即时生效的开关，底部只有「关闭」。
 pub fn build_dialog(visible: Signal<bool>, env: CommonKeysEnv) -> Element {
-    let mut rows = Element::col().width_match().spacing(4);
+    let mut rows = Element::col().width_match();
+    let mut first = true;
     let mut syncs: Vec<Rc<dyn Fn()>> = Vec::new();
 
     for f in FEATURES.iter().filter(|f| env.available(f)) {
         let on = signal(false);
-        let note = signal(String::new());
+        let desc = signal(f.desc.to_string());
 
         let (e_sync, f_sync) = (env.clone(), *f);
         syncs.push(Rc::new(move || {
             let state = feature_state(&f_sync, &|t, k| e_sync.get(t, k));
-            let mut text = String::new();
+            let mut text = f_sync.desc.to_string();
             if let FeatureState::Overrides(what) = &state {
-                text = format!("目前 {what} 已有设置，开启会改成本功能。");
+                text.push_str(&format!(" 目前 {what} 已有设置，开启会改成本功能。"));
             }
             if f_sync.needs_grid_expand && !(e_sync.grid_expand_on)() {
-                if !text.is_empty() {
-                    text.push(' ');
-                }
                 text.push_str(&format!(
-                    "还需要在「{}」里打开「翻页时展开候选」，否则按 ↓ 只会翻页。",
+                    " 还需要在「{}」里打开「翻页时展开候选」，否则按 ↓ 只会翻页。",
                     e_sync.grid_expand_where
                 ));
             }
@@ -246,8 +244,8 @@ pub fn build_dialog(visible: Signal<bool>, env: CommonKeysEnv) -> Element {
             if on.get() != want {
                 on.set(want);
             }
-            if note.get() != text {
-                note.set(text);
+            if desc.get() != text {
+                desc.set(text);
             }
         }));
 
@@ -258,41 +256,13 @@ pub fn build_dialog(visible: Signal<bool>, env: CommonKeysEnv) -> Element {
             });
         });
 
-        rows = rows.child(
-            Element::row()
-                .width_match()
-                .cross(Align::Start)
-                .spacing(14)
-                .padding_xy(4, 10)
-                .child(
-                    Element::col()
-                        .weight(1.0)
-                        .spacing(3)
-                        .child(
-                            Element::label(f.title)
-                                .font_size(14.0)
-                                .font_weight(600)
-                                .fg_role(Role::Text)
-                                .width_match(),
-                        )
-                        .child(
-                            Element::label(f.desc)
-                                .font_size(12.0)
-                                .fg_role(Role::TextMuted)
-                                .width_match()
-                                .max_lines(3),
-                        )
-                        .child(
-                            Element::label_signal(note)
-                                .font_size(12.0)
-                                .fg_role(Role::Warning)
-                                .width_match()
-                                .max_lines(3)
-                                .visible_when(move || !note.get().is_empty()),
-                        ),
-                )
-                .child(Element::col().cross(Align::Center).child(switch)),
-        );
+        if !first {
+            rows = rows.child(crate::widgets::row_divider());
+        }
+        first = false;
+        rows = rows.child(crate::widgets::card_pad(
+            crate::widgets::setting_row_desc_signal(f.title, desc, switch),
+        ));
     }
 
     // 表变化（含别处改动）与每次打开对话框时重算：展开开关在别的页改了，这里也要跟上。
@@ -308,16 +278,11 @@ pub fn build_dialog(visible: Signal<bool>, env: CommonKeysEnv) -> Element {
 
     let content = Element::col()
         .width_match()
-        .spacing(10)
-        .padding_xy(16, 10)
-        .child(
-            Element::label(INTRO)
-                .font_size(12.0)
-                .fg_role(Role::TextMuted)
-                .width_match()
-                .max_lines(3),
-        )
-        .child(Element::divider())
+        .padding_xy(0, 2)
+        .child(crate::widgets::card_pad(
+            crate::manifest::dialog_notice_row(signal(INTRO.to_string())),
+        ))
+        .child(crate::widgets::row_divider())
         .child(rows)
         .child(effect);
 
