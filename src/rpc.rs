@@ -161,10 +161,10 @@ fn is_bulk_method(method: &str) -> bool {
             | "universal.update"
             | "universal.saveEntries"
             | "universal.entries"
-            // 短语集：整份解析预览 / 整写
-            | "phraseSets.import"
-            | "phraseSets.update"
-            | "phraseSets.preview"
+            // 短语组：整份解析预览 / 整写
+            | "phraseGroups.import"
+            | "phraseGroups.update"
+            | "phraseGroups.preview"
             | "backup.create"
             | "backup.inspect"
             | "backup.restore"
@@ -422,13 +422,13 @@ mod tests {
     fn universal_and_phrase_set_bulk_methods_use_long_timeout() {
         for m in [
             "universal.entries",
-            "phraseSets.import",
-            "phraseSets.update",
-            "phraseSets.preview",
+            "phraseGroups.import",
+            "phraseGroups.update",
+            "phraseGroups.preview",
         ] {
             assert_eq!(timeout_for(m), BULK_TIMEOUT, "{m}");
         }
-        assert_eq!(timeout_for("phraseSets.list"), CALL_TIMEOUT);
+        assert_eq!(timeout_for("phraseGroups.list"), CALL_TIMEOUT);
     }
 
     #[test]
@@ -2759,8 +2759,8 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
             { "code": "dd", "text": "（＾＿＾）", "position": 0, "weight": 1000, "enabled": false, "isSystem": false }
         ]),
         "phrase.listSystem" => json!([
-            { "code": "rq", "text": "$date", "weight": 1000, "position": 0, "enabled": true, "isSystem": true },
-            { "code": "dd", "text": "（＾＿＾）", "weight": 1000, "position": 0, "enabled": false, "isSystem": true }
+            { "code": "rq", "text": "$date", "weight": 1000, "position": 0, "enabled": true, "isSystem": true, "group": "datetime" },
+            { "code": "dd", "text": "（＾＿＾）", "weight": 1000, "position": 0, "enabled": false, "isSystem": true, "group": "symbols" }
         ]),
         "phrase.listUser" => json!({ "items": [
             { "code": "bj", "text": "北京", "weight": 1000, "position": 0, "enabled": true, "isSystem": false },
@@ -3141,29 +3141,44 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
         "universal.saveEntries" => json!({ "entries": 3 }),
         "universal.setEnabled" | "universal.setScope" | "universal.delete" => json!({ "ok": true }),
         "universal.status" => json!([]),
-        // 短语集：一个本地的，一个市场装的（本地改过、含运行指令）。
-        "phraseSets.list" => json!([
-            { "id": "my-phrases", "label": "我的短语", "enabled": true, "entries": 3,
-              "effects": 0, "file": "phrase_sets/my-phrases.toml", "modified": false },
-            { "id": "cmds", "label": "常用命令", "enabled": false, "entries": 5, "effects": 2,
-              "file": "phrase_sets/cmds.toml",
+        // 短语组：两个随包的（日期时间默认关、不在五笔生效）、一个本地的、一个市场装的（本地改过、
+        // 含运行指令、开关与默认不同）。
+        "phraseGroups.list" => json!([
+            { "id": "datetime", "label": "日期时间", "layer": "builtin", "enabled": false,
+              "offSchemas": ["wubi86"], "defaultEnabled": false, "defaultOffSchemas": ["wubi86"],
+              "entries": 4, "effects": 0, "file": "phrases/datetime.phrases.toml",
+              "modified": false, "shadowsBuiltin": false },
+            { "id": "symbols", "label": "符号", "layer": "builtin", "enabled": true,
+              "offSchemas": [], "defaultEnabled": true, "defaultOffSchemas": [],
+              "entries": 6, "effects": 0, "file": "phrases/symbols.phrases.toml",
+              "modified": false, "shadowsBuiltin": false },
+            { "id": "my-phrases", "label": "我的短语", "layer": "user", "enabled": true,
+              "offSchemas": [], "defaultEnabled": true, "defaultOffSchemas": [],
+              "entries": 3, "effects": 0, "file": "data/phrases/my-phrases.phrases.toml",
+              "modified": false, "shadowsBuiltin": false },
+            { "id": "cmds", "label": "常用命令", "layer": "user", "enabled": false,
+              "offSchemas": ["wubi86"], "defaultEnabled": true, "defaultOffSchemas": [],
+              "entries": 5, "effects": 2, "file": "data/phrases/cmds.phrases.toml",
               "origin": { "kind": "market", "marketId": "cmds", "version": "1.0",
                           "sha256": "", "url": "https://market.windinput.com/api/v1/packages/cmds/download.wpkg" },
-              "modified": true }
+              "modified": true, "shadowsBuiltin": false }
         ]),
-        "phraseSets.preview" => json!({
+        "phraseGroups.preview" => json!({
             "label": "常用命令", "entries": 5, "effects": 2,
             "examples": [
                 { "code": "ie", "text": "$[open(https://example.com)]", "functions": ["open"] },
                 { "code": "sh", "text": "$[proc.run(calc)]", "functions": ["proc.run"] }
             ]
         }),
-        "phraseSets.import" => json!({
+        "phraseGroups.import" => json!({
             "id": params.get("id").and_then(|v| v.as_str()).unwrap_or("new-set"),
             "entries": 5
         }),
-        "phraseSets.update" => json!({ "entries": 5 }),
-        "phraseSets.setEnabled" | "phraseSets.delete" => json!({ "ok": true }),
+        "phraseGroups.update" => json!({ "entries": 5 }),
+        "phraseGroups.setEnabled"
+        | "phraseGroups.setScope"
+        | "phraseGroups.reset"
+        | "phraseGroups.delete" => json!({ "ok": true }),
         "userDicts.entries" => json!({ "items": [
             { "code": "yzwg", "text": "一针见血", "weight": 0, "enabled": true },
             { "code": "ggtt", "text": "一五一十", "weight": 0, "enabled": true }

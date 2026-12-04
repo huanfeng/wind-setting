@@ -284,10 +284,14 @@ mod tests {
         let labels = right_click(&mut tree, side.x + 60, side.y + 10 + 26 + item_h / 2);
         assert_eq!(labels, ["打开数据目录"]);
 
-        // 中栏第一项（系统短语）：上内边距 10 + 栏顶 28 + 间距 4 之后的第一行。系统短语只读，
-        // 没有编辑与导入导出，只剩打开数据目录。
-        let labels = right_click(&mut tree, nav.x + 60, nav.y + 10 + 28 + 4 + item_h / 2);
-        assert_eq!(labels, ["打开数据目录"]);
+        // 中栏第一项（用户短语）与第二项（系统短语）：上内边距 10 + 栏顶 28 + 间距 4 之后依次是
+        // 30 高的行（行距 1）。系统短语点选后右键只给导入短语组。
+        let row_h = 30;
+        let top = nav.y + 10 + 28 + 4;
+        let labels = right_click(&mut tree, nav.x + 60, top + row_h / 2);
+        assert_eq!(labels, ["编辑文件", "导入…", "导出…", "─", "打开数据目录"]);
+        let labels = right_click(&mut tree, nav.x + 60, top + row_h + 1 + row_h / 2);
+        assert_eq!(labels, ["从文件导入短语组…"]);
         unsafe { std::env::remove_var("WIND_RPC_MOCK") };
     }
 

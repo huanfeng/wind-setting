@@ -200,6 +200,87 @@ pub(crate) fn group_title(text: &str) -> Element {
         .padding_xy(ITEM_PAD_X, 5)
 }
 
+/// 折叠三角的宽度。
+const CHEVRON_W: i32 = 20;
+
+/// 三角：收起朝右、展开朝下（同 windui 折叠头的形状）。
+struct Chevron {
+    expanded: bool,
+}
+
+impl windui::core::Widget for Chevron {
+    fn measure(
+        &self,
+        _avail: windui::geometry::Size,
+        _style: &windui::style::Style,
+        _text: &mut dyn windui::text::TextEngine,
+    ) -> windui::geometry::Size {
+        windui::geometry::Size::new(CHEVRON_W, 12)
+    }
+
+    fn paint(
+        &self,
+        bounds: windui::geometry::Rect,
+        _content: windui::geometry::Rect,
+        _focused: bool,
+        _enabled: bool,
+        canvas: &mut dyn windui::render::Canvas,
+        _style: &windui::style::Style,
+    ) {
+        let color = windui::theme::current().palette.text_disabled;
+        let cx = bounds.x as f32 + bounds.w as f32 / 2.0;
+        let cy = bounds.y as f32 + bounds.h as f32 / 2.0;
+        let pts: [(f32, f32); 3] = if self.expanded {
+            [(cx - 4.0, cy - 2.0), (cx, cy + 3.0), (cx + 4.0, cy - 2.0)]
+        } else {
+            [(cx - 2.0, cy - 4.0), (cx + 2.0, cy), (cx - 2.0, cy + 4.0)]
+        };
+        canvas.draw_polyline(&pts, 1.6, &windui::render::Paint::fill(color));
+    }
+}
+
+/// 折叠三角（可点）：`height` 为所在行高，点击区随行高。
+pub(crate) fn fold_chevron(expanded: bool, height: i32, on_toggle: impl Fn() + 'static) -> Element {
+    Element::row()
+        .width(CHEVRON_W)
+        .height(height)
+        .cross(Align::Center)
+        .clickable()
+        .on_click(move |_| on_toggle())
+        .child(Element::leaf().widget(Chevron { expanded }))
+}
+
+/// 可折叠的分组标题：同 [`group_title`] 的样式，整行点击切换，右侧三角。收起时里面有选中项
+/// （`holds_selection`）则标题着强调色，免得选中态凭空消失。
+pub(crate) fn fold_group_title(
+    text: &str,
+    expanded: bool,
+    holds_selection: bool,
+    on_toggle: impl Fn() + Clone + 'static,
+) -> Element {
+    let on_row = on_toggle.clone();
+    Element::row()
+        .width_match()
+        .height(26)
+        .cross(Align::Center)
+        .padding_xy(ITEM_PAD_X, 0)
+        .clickable()
+        .on_click(move |_| on_row())
+        .child(
+            Element::label(text)
+                .font_size(11.0)
+                .font_weight(600)
+                .fg_role(if holds_selection {
+                    Role::Accent
+                } else {
+                    Role::TextDisabled
+                })
+                .weight(1.0)
+                .max_lines(1),
+        )
+        .child(fold_chevron(expanded, 26, on_toggle))
+}
+
 /// 一个词库类型条目。
 fn nav_item(mgr: &DictManagerState, idx: usize, name: &str, tag: &str) -> Element {
     let sel = mgr.domain;

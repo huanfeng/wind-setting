@@ -15,7 +15,8 @@
 
 use windui::prelude::*;
 
-use super::sidebar::{SIDE_PAD, group_title, selectable};
+use super::phrase_groups::PGroupInfo;
+use super::sidebar::{SIDE_PAD, fold_chevron, fold_group_title, group_title, selectable};
 use super::spec::{LogicalTab, WordCategory};
 use super::state::DictManagerState;
 use super::sys_cats::{SYS_TITLE, SysCat};
@@ -48,14 +49,24 @@ pub enum NavNode {
     SysGroup,
     /// 分组下唯一的条目「词库列表」：点开右栏的词库表（不是类别，不切子标签、无菜单）。
     SysList,
+    /// 命令短语域的「系统短语」：可折叠，点它看全部系统短语（子标签下标）。
+    PhraseRoot(usize),
+    /// 「系统短语」下的一个短语组（组 id）。
+    PhraseGroup(String),
 }
 
 impl NavNode {
     /// 节点所在的子标签下标。
     pub fn tab(&self) -> usize {
         match self {
-            NavNode::Tab(i) | NavNode::LibGroup(i) | NavNode::Main(i) | NavNode::Lib(i, _) => *i,
-            NavNode::Heading | NavNode::SysGroup | NavNode::SysList => usize::MAX,
+            NavNode::Tab(i)
+            | NavNode::LibGroup(i)
+            | NavNode::Main(i)
+            | NavNode::Lib(i, _)
+            | NavNode::PhraseRoot(i) => *i,
+            NavNode::Heading | NavNode::SysGroup | NavNode::SysList | NavNode::PhraseGroup(_) => {
+                usize::MAX
+            }
         }
     }
 
@@ -81,7 +92,16 @@ pub struct NavEntry {
     pub count: Option<u64>,
     /// 分库：有解析问题。
     pub warn: bool,
+    /// 本行是可折叠分组的头：折叠键。
+    pub fold: Option<&'static str>,
+    /// 本行挂在这个折叠键的分组下（收起时不出）。
+    pub under: Option<&'static str>,
 }
+
+/// 折叠键：中栏里能收起的分组。
+pub(crate) const FOLD_USER_LIBS: &str = "user-libs";
+pub(crate) const FOLD_SYS_DICTS: &str = "sys-dicts";
+pub(crate) const FOLD_PHRASE_SYS: &str = "phrase-sys";
 
 impl NavEntry {
     fn plain(node: NavNode, title: &str, depth: u8) -> Self {
@@ -92,8 +112,61 @@ impl NavEntry {
             enabled: None,
             count: None,
             warn: false,
+            fold: None,
+            under: None,
         }
     }
+
+    fn folding(mut self, key: &'static str) -> Self {
+        self.fold = Some(key);
+        self
+    }
+
+    fn under(mut self, key: &'static str) -> Self {
+        self.under = Some(key);
+        self
+    }
+}
+
+/// 去掉收起分组下的子项。
+pub(crate) fn visible_entries(
+    entries: Vec<NavEntry>,
+    collapsed: &std::collections::HashSet<&'static str>,
+) -> Vec<NavEntry> {
+    entries
+        .into_iter()
+        .filter(|e| !e.under.is_some_and(|k| collapsed.contains(k)))
+        .collect()
+}
+
+/// 命令短语域的中栏：「用户短语」、可折叠的「系统短语」及其下各短语组。
+pub fn phrase_nav_entries(tabs: &[LogicalTab], groups: &[PGroupInfo]) -> Vec<NavEntry> {
+    let mut out = Vec::new();
+    let find = |t: LogicalTab| tabs.iter().position(|x| *x == t);
+    if let Some(i) = find(LogicalTab::PhraseUser) {
+        out.push(NavEntry::plain(
+            NavNode::Tab(i),
+            LogicalTab::PhraseUser.title(),
+            0,
+        ));
+    }
+    if let Some(i) = find(LogicalTab::PhraseSystem) {
+        out.push(
+            NavEntry::plain(NavNode::PhraseRoot(i), LogicalTab::PhraseSystem.title(), 0)
+                .folding(FOLD_PHRASE_SYS),
+        );
+        out.extend(groups.iter().map(|g| NavEntry {
+            node: NavNode::PhraseGroup(g.id.clone()),
+            title: g.label.clone(),
+            depth: 1,
+            enabled: Some(g.enabled),
+            count: Some(g.entries),
+            warn: false,
+            fold: None,
+            under: Some(FOLD_PHRASE_SYS),
+        }));
+    }
+    out
 }
 
 /// 「用户词库」分组之后其余类别的分组标题。
@@ -133,8 +206,11 @@ pub fn nav_entries(
         match (tab, libs) {
             (LogicalTab::UserDict, Some(libs)) => {
                 grouped = true;
-                out.push(NavEntry::plain(NavNode::LibGroup(i), tab.title(), 0));
-                let mut main = NavEntry::plain(NavNode::Main(i), MAIN_LABEL, 1);
+                out.push(
+                    NavEntry::plain(NavNode::LibGroup(i), tab.title(), 0).folding(FOLD_USER_LIBS),
+                );
+                let mut main =
+                    NavEntry::plain(NavNode::Main(i), MAIN_LABEL, 1).under(FOLD_USER_LIBS);
                 main.count = main_count;
                 out.push(main);
                 out.extend(libs.iter().map(|l| NavEntry {
@@ -144,6 +220,8 @@ pub fn nav_entries(
                     enabled: Some(l.enabled),
                     count: Some(l.entries),
                     warn: !l.issues.is_empty(),
+                    fold: None,
+                    under: Some(FOLD_USER_LIBS),
                 }));
             }
             _ => {
@@ -164,13 +242,16 @@ pub fn nav_entries(
 
 /// 「系统词库」分组标题 + 其下的「词库列表」（没有勾选框那一列，不缩进，同「其他」下的类别）。
 fn push_sys_group(out: &mut Vec<NavEntry>) {
-    out.push(NavEntry::plain(NavNode::SysGroup, SYS_TITLE, 0));
-    out.push(NavEntry::plain(NavNode::SysList, SYS_LIST_TITLE, 0));
+    out.push(NavEntry::plain(NavNode::SysGroup, SYS_TITLE, 0).folding(FOLD_SYS_DICTS));
+    out.push(NavEntry::plain(NavNode::SysList, SYS_LIST_TITLE, 0).under(FOLD_SYS_DICTS));
 }
 
 impl DictManagerState {
     /// 当前数据域的中栏。
     pub fn nav_entries_now(&self) -> Vec<NavEntry> {
+        if self.in_phrase_domain() {
+            return phrase_nav_entries(&self.tabs_for_domain(), &self.pgroups.list.get());
+        }
         let libs = self.libs.list.get();
         nav_entries(
             &self.tabs_for_domain(),
@@ -178,6 +259,33 @@ impl DictManagerState {
             self.libs.main_count.get(),
             &self.cats.list.get(),
         )
+    }
+
+    /// 中栏实际显示的行：收起的分组不带子项。
+    pub fn nav_visible_entries(&self) -> Vec<NavEntry> {
+        visible_entries(self.nav_entries_now(), &self.nav_collapsed.borrow())
+    }
+
+    pub fn nav_fold_collapsed(&self, key: &str) -> bool {
+        self.nav_collapsed.borrow().contains(key)
+    }
+
+    /// 展开 / 收起一个分组（会话内保持），重建中栏。
+    pub fn toggle_nav_fold(&self, key: &'static str) {
+        {
+            let mut set = self.nav_collapsed.borrow_mut();
+            if !set.remove(key) {
+                set.insert(key);
+            }
+        }
+        self.bump_nav_epoch();
+    }
+
+    /// 分组下有选中的子项（收起时标题代它着色）。
+    pub fn nav_fold_holds_selection(&self, key: &str) -> bool {
+        self.nav_entries_now()
+            .iter()
+            .any(|e| e.under == Some(key) && self.is_nav_selected(&e.node))
     }
 
     /// 中栏底栏的「词库统计」是否可用：只有方案域（全局域没有系统词库）。
@@ -200,7 +308,10 @@ impl DictManagerState {
     /// 节点是否选中。组标题从不高亮（选中的是它下面的主词库）。右栏开着系统词库时只有
     /// 「词库列表」高亮。
     pub fn is_nav_selected(&self, node: &NavNode) -> bool {
-        if self.psets.current.get().is_some() {
+        if let NavNode::PhraseGroup(id) = node {
+            return self.pgroups.current.get().as_deref() == Some(id.as_str());
+        }
+        if self.pgroups.current.get().is_some() {
             return false;
         }
         if self.cats.open.get() {
@@ -209,7 +320,8 @@ impl DictManagerState {
         let cur = self.current_tab_index();
         match node {
             NavNode::SysList => false,
-            NavNode::Tab(i) => cur == *i,
+            NavNode::Tab(i) | NavNode::PhraseRoot(i) => cur == *i,
+            NavNode::PhraseGroup(_) => false,
             NavNode::LibGroup(_) | NavNode::Heading | NavNode::SysGroup => false,
             NavNode::Main(i) => cur == *i && self.libs.current.get().is_none(),
             NavNode::Lib(i, n) => cur == *i && self.libs.current.get().as_deref() == Some(n),
@@ -222,13 +334,21 @@ impl DictManagerState {
         match node {
             NavNode::LibGroup(_) | NavNode::Heading | NavNode::SysGroup => return,
             NavNode::SysList => {
-                self.clear_pset_selection();
+                self.clear_pgroup_selection();
                 self.open_sys_cats();
+                return;
+            }
+            NavNode::PhraseGroup(id) => {
+                self.select_pgroup(id);
                 return;
             }
             _ => {}
         }
-        self.clear_pset_selection();
+        if self.clear_pgroup_selection() {
+            // 同一子标签：不会触发重载，表格要自己退回全部系统短语
+            self.refresh_pane_titles();
+            self.rebuild_list();
+        }
         // 先收起系统词库再选分库：选分库会按「当前类别」重载
         let was_open = self.cats.open.get();
         self.cats.close();
@@ -250,6 +370,12 @@ impl DictManagerState {
     /// 右栏标题的两段：(类别或分组名, 对象名)，界面上以「 · 」相连；没有对象的类别副标题为空。
     /// 用户词库分了库时对象是「主词库」或分库名；系统词库是「词库列表」或某本库的名字。
     pub(crate) fn pane_titles_now(&self) -> (String, String) {
+        if let Some(id) = self.selected_pgroup_id() {
+            return (
+                LogicalTab::PhraseSystem.title().to_string(),
+                self.pgroup_label(&id),
+            );
+        }
         match self.current_category() {
             WordCategory::SysDicts => return (SYS_TITLE.into(), SYS_LIST_TITLE.into()),
             WordCategory::SysEntries => return (SYS_TITLE.into(), self.sys_view_title()),
@@ -281,6 +407,8 @@ impl DictManagerState {
         }
         self.select_nav(node);
         match node {
+            NavNode::PhraseRoot(_) => self.pgroup_group_menu_items(),
+            NavNode::PhraseGroup(id) => self.pgroup_menu_items(id),
             NavNode::LibGroup(_) => self.lib_add_menu_items(),
             NavNode::Heading | NavNode::SysGroup | NavNode::SysList => Vec::new(),
             NavNode::Lib(_, name) => self.lib_menu_items(name),
@@ -395,7 +523,7 @@ fn build_nav_footer(mgr: &DictManagerState) -> Option<Element> {
         return Some(super::universal_view::build_nav_footer(mgr));
     }
     if mgr.in_phrase_domain() {
-        return Some(super::phrase_sets_view::build_nav_footer(mgr));
+        return Some(super::phrase_groups_view::build_nav_footer(mgr));
     }
     if !mgr.has_nav_stats() {
         return None;
@@ -464,22 +592,36 @@ fn build_list(mgr: &DictManagerState) -> Element {
         return super::universal_view::build_nav_list(mgr);
     }
     let mut col = Element::col().width_match().spacing(1);
-    for e in mgr.nav_entries_now() {
+    for e in mgr.nav_visible_entries() {
         col = col.child(if e.node.is_heading() {
             heading_row(mgr, &e)
+        } else if let NavNode::PhraseGroup(id) = &e.node {
+            super::phrase_groups_view::nav_row(mgr, id)
         } else {
             nav_row(mgr, e)
         });
     }
-    if mgr.in_phrase_domain() {
-        col = col.child(super::phrase_sets_view::build_nav_group(mgr));
+    if mgr.in_phrase_domain() && mgr.pgroups.list.get().is_empty() {
+        col = col.child(super::phrase_groups_view::empty_note());
     }
     col
 }
 
 /// 分组标题：同左栏「全局 / 输入方案」。「用户词库」那条右键给新建 / 导入分库。
 fn heading_row(mgr: &DictManagerState, e: &NavEntry) -> Element {
-    let el = group_title(&e.title);
+    let el = match e.fold {
+        Some(key) => {
+            let collapsed = mgr.nav_fold_collapsed(key);
+            let m = mgr.clone();
+            fold_group_title(
+                &e.title,
+                !collapsed,
+                collapsed && mgr.nav_fold_holds_selection(key),
+                move || m.toggle_nav_fold(key),
+            )
+        }
+        None => group_title(&e.title),
+    };
     match e.node {
         NavNode::LibGroup(_) => {
             let (m, node) = (mgr.clone(), e.node.clone());
@@ -497,9 +639,16 @@ fn nav_row(mgr: &DictManagerState, e: NavEntry) -> Element {
     let toggle = e
         .enabled
         .map(|on| (signal(on), mgr.clone(), e.node.clone()));
+    let fold_mgr = mgr.clone();
+    let fold = e.fold;
     selectable(
         ROW_H,
-        move || m_sel.is_nav_selected(&n_sel),
+        move || {
+            m_sel.is_nav_selected(&n_sel)
+                || fold.is_some_and(|k| {
+                    m_sel.nav_fold_collapsed(k) && m_sel.nav_fold_holds_selection(k)
+                })
+        },
         move || m_click.select_nav(&n_click),
         move |active| {
             let mut row = Element::row()
@@ -566,6 +715,14 @@ fn nav_row(mgr: &DictManagerState, e: NavEntry) -> Element {
                         .fg_role(Role::TextDisabled)
                         .max_lines(1),
                 );
+            }
+            if let Some(key) = e.fold {
+                let m = fold_mgr.clone();
+                row = row.child(fold_chevron(
+                    !fold_mgr.nav_fold_collapsed(key),
+                    ROW_H,
+                    move || m.toggle_nav_fold(key),
+                ));
             }
             row
         },
@@ -1032,7 +1189,7 @@ mod tests {
             st.domain.set(super::super::state::DOMAIN_QUICK);
             assert!(!st.has_nav_stats(), "全局域没有系统词库");
             assert!(build_nav_footer(&st).is_none(), "全局域不出整条栏");
-            // 命令短语域的底栏是「导入短语集」，不是词库统计
+            // 命令短语域的底栏是「导入短语组」，不是词库统计
             st.domain.set(super::super::state::DOMAIN_PHRASE);
             assert!(build_nav_footer(&st).is_some());
         });
@@ -1196,6 +1353,151 @@ mod tests {
                 labels(&st.nav_menu_items(&NavNode::Tab(1))),
                 ["编辑文件", "导入…", "导出…", "─", "打开数据目录"],
                 "临时词库也能编辑文件"
+            );
+        });
+    }
+    // ── 两级折叠 ───────────────────────────────────────────
+
+    fn shown(st: &DictManagerState) -> Vec<String> {
+        st.nav_visible_entries()
+            .into_iter()
+            .map(|e| e.title)
+            .collect()
+    }
+
+    #[test]
+    fn collapsing_hides_children_and_expanding_restores_them() {
+        with_mock(|| {
+            let st = state();
+            let full = shown(&st);
+            assert!(full.contains(&"主词库".to_string()) && full.contains(&"成语".to_string()));
+            let epoch = st.nav_epoch.get();
+            st.toggle_nav_fold(FOLD_USER_LIBS);
+            assert_ne!(st.nav_epoch.get(), epoch, "重建中栏");
+            let t = shown(&st);
+            assert!(t.contains(&"用户词库".to_string()), "标题行仍在");
+            assert!(!t.contains(&"主词库".to_string()) && !t.contains(&"成语".to_string()));
+            assert!(t.contains(&"临时词库".to_string()), "其它分组不受影响");
+            st.toggle_nav_fold(FOLD_USER_LIBS);
+            assert_eq!(shown(&st), full);
+        });
+    }
+
+    /// 选中项被收起：选中不变（右栏照旧），标题代它着色；展开后恢复。
+    #[test]
+    fn collapsing_the_selected_childs_group_keeps_the_selection() {
+        with_mock(|| {
+            let st = state();
+            assert!(st.is_nav_selected(&NavNode::Main(0)));
+            assert!(st.nav_fold_holds_selection(FOLD_USER_LIBS));
+            st.toggle_nav_fold(FOLD_USER_LIBS);
+            assert!(st.is_nav_selected(&NavNode::Main(0)), "选中不丢");
+            assert!(st.nav_fold_holds_selection(FOLD_USER_LIBS));
+            assert!(!st.nav_fold_holds_selection(FOLD_SYS_DICTS));
+            st.toggle_nav_fold(FOLD_USER_LIBS);
+            assert!(!st.nav_fold_collapsed(FOLD_USER_LIBS));
+        });
+    }
+
+    #[test]
+    fn system_dict_group_folds_too() {
+        with_mock(|| {
+            let st = cats_state();
+            assert!(shown(&st).contains(&SYS_LIST_TITLE.to_string()));
+            click(&st, &NavNode::SysList);
+            st.toggle_nav_fold(FOLD_SYS_DICTS);
+            assert!(!shown(&st).contains(&SYS_LIST_TITLE.to_string()));
+            assert!(shown(&st).contains(&SYS_TITLE.to_string()));
+            assert!(st.nav_fold_holds_selection(FOLD_SYS_DICTS), "词库列表开着");
+        });
+    }
+
+    fn group(id: &str, label: &str, enabled: bool) -> PGroupInfo {
+        PGroupInfo {
+            id: id.into(),
+            label: label.into(),
+            enabled,
+            entries: 4,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn phrase_domain_lists_user_phrases_then_system_phrases_with_groups() {
+        let tabs = [LogicalTab::PhraseSystem, LogicalTab::PhraseUser];
+        let v = phrase_nav_entries(&tabs, &[group("a", "甲", true), group("b", "乙", false)]);
+        assert_eq!(
+            titles(&v),
+            [
+                ("用户短语".into(), 0),
+                ("系统短语".into(), 0),
+                ("甲".into(), 1),
+                ("乙".into(), 1),
+            ]
+        );
+        assert_eq!(v[0].node, NavNode::Tab(1), "子标签下标仍是 系统=0 用户=1");
+        assert_eq!(v[1].node, NavNode::PhraseRoot(0));
+        assert!(!v[1].node.is_heading(), "「系统短语」可点选，看全部");
+        assert_eq!(v[1].fold, Some(FOLD_PHRASE_SYS));
+        assert_eq!(v[2].node, NavNode::PhraseGroup("a".into()));
+        assert_eq!((v[2].enabled, v[2].count), (Some(true), Some(4)));
+        assert_eq!(v[3].enabled, Some(false));
+        assert!(v[2].under == Some(FOLD_PHRASE_SYS) && v[0].under.is_none());
+        // 没有短语组：只剩两个标签
+        assert_eq!(phrase_nav_entries(&tabs, &[]).len(), 2);
+    }
+
+    #[test]
+    fn phrase_groups_fold_under_system_phrases() {
+        with_mock(|| {
+            let st = DictManagerState::new();
+            st.on_nav_changed();
+            let full = shown(&st);
+            assert_eq!(
+                full,
+                [
+                    "用户短语",
+                    "系统短语",
+                    "日期时间",
+                    "符号",
+                    "我的短语",
+                    "常用命令"
+                ]
+            );
+            st.select_pgroup("cmds");
+            st.toggle_nav_fold(FOLD_PHRASE_SYS);
+            assert_eq!(shown(&st), ["用户短语", "系统短语"]);
+            assert!(st.pgroup_open(), "收起不改选中");
+            assert!(st.nav_fold_holds_selection(FOLD_PHRASE_SYS));
+            st.toggle_nav_fold(FOLD_PHRASE_SYS);
+            assert_eq!(shown(&st), full);
+        });
+    }
+
+    #[test]
+    fn phrase_nav_menus() {
+        with_mock(|| {
+            let st = DictManagerState::new();
+            st.on_nav_changed();
+            assert_eq!(
+                labels(&st.nav_menu_items(&NavNode::PhraseRoot(0))),
+                ["从文件导入短语组…"]
+            );
+            assert_eq!(
+                labels(&st.nav_menu_items(&NavNode::PhraseGroup("cmds".into()))),
+                [
+                    "启用",
+                    "恢复默认",
+                    "检查更新",
+                    "─",
+                    "删除…",
+                    "─",
+                    "从文件导入短语组…"
+                ]
+            );
+            assert!(
+                st.is_nav_selected(&NavNode::PhraseGroup("cmds".into())),
+                "右键先选中"
             );
         });
     }

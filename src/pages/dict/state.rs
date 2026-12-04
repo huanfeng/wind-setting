@@ -131,6 +131,8 @@ pub struct DictManagerState {
     /// 中栏是为哪个数据域建的；重载时与当前域不同就重建。不借 `last_domain`：`navigate_to`
     /// 会预先对齐它，换域的跳转（导入后带过去、深链）就看不出换过域。
     nav_built_for: Rc<Cell<usize>>,
+    /// 中栏里收起的分组（折叠键，见 `category_nav`），会话内保持。
+    pub(super) nav_collapsed: Rc<RefCell<std::collections::HashSet<&'static str>>>,
     /// 「带目标打开」挂起的落点：导航 effect 下一帧跑 [`Self::on_nav_changed`] 时会把系统词库
     /// 收起，于是定位要等它跑完再落到「系统词库 → 词库列表」。见 [`Self::open_sys_list_of`]。
     pending_sys_list: Rc<Cell<bool>>,
@@ -195,8 +197,8 @@ pub struct DictManagerState {
     pub libs: super::user_libs::UserLibsState,
     /// 通用词库域，见 [`super::universal`]。
     pub uni: super::universal::UniversalState,
-    /// 命令短语域的短语集，见 [`super::phrase_sets`]。
-    pub psets: super::phrase_sets::PhraseSetState,
+    /// 命令短语域的短语组，见 [`super::phrase_groups`]。
+    pub pgroups: super::phrase_groups::PhraseGroupState,
     /// 「系统词库」（中栏节点与右栏一二级），见 [`super::sys_cats`]。
     pub cats: super::sys_cats::SysCatsState,
     /// 「词库统计」对话框（见 `stats_dialog`）。
@@ -512,8 +514,8 @@ pub(super) enum PendingAction {
     DeleteUserLib(String),
     /// 删除一个通用词库（id）。
     DeleteUniversal(String),
-    /// 删除一个短语集（id）。
-    DeletePhraseSet(String),
+    /// 删除一个短语组（id）。
+    DeletePhraseGroup(String),
     /// 首次编辑市场装的通用词库前的提醒（库 id，确认后要做的事）。
     UniversalEditAck(String, super::universal_edit::AckNext),
     /// 在线更新会覆盖本地修改的确认（待更新的内容在 `universal_market`）。
@@ -687,6 +689,7 @@ impl DictManagerState {
             sub_tab_memory: Rc::new(RefCell::new(HashMap::new())),
             last_domain: Rc::new(Cell::new(0)),
             nav_built_for: Rc::new(Cell::new(usize::MAX)),
+            nav_collapsed: Default::default(),
             pending_sys_list: Rc::new(Cell::new(false)),
             rows: Rc::new(RefCell::new(Vec::new())),
             table_rows: signal(vec![]),
@@ -714,7 +717,7 @@ impl DictManagerState {
             edit_dialog: signal(false),
             libs: super::user_libs::UserLibsState::new(),
             uni: super::universal::UniversalState::new(),
-            psets: super::phrase_sets::PhraseSetState::new(),
+            pgroups: super::phrase_groups::PhraseGroupState::new(),
             cats: super::sys_cats::SysCatsState::new(),
             stats: super::stats_dialog::StatsDialog::new(),
             feedback: signal(None),
@@ -1345,6 +1348,7 @@ impl DictManagerState {
     pub fn visible_rows(&self) -> Vec<WordRow> {
         let rows = self.rows.borrow();
         let phrase_sys = self.current_tab().phrase_system();
+        let group = self.selected_pgroup_id();
         let client_search = self.current_spec().client_search;
         let q = self.search.get();
         let q = q.trim().to_lowercase();
@@ -1353,6 +1357,7 @@ impl DictManagerState {
                 Some(sys) => r.is_system == sys,
                 None => true,
             })
+            .filter(|r| group.as_deref().is_none_or(|g| r.group == g))
             .filter(|r| {
                 if !client_search || q.is_empty() {
                     return true;
@@ -1482,6 +1487,17 @@ impl DictManagerState {
         }
     }
 
+    /// 右栏标题随当前选中重算。
+    pub(crate) fn refresh_pane_titles(&self) {
+        let (title, subtitle) = self.pane_titles_now();
+        if self.pane_title.get() != title {
+            self.pane_title.set(title);
+        }
+        if self.pane_subtitle.get() != subtitle {
+            self.pane_subtitle.set(subtitle);
+        }
+    }
+
     /// 拉取当前类别数据（走真实/mock RPC），刷新列表。
     pub fn reload(&self) {
         self.refresh_storage_notice();
@@ -1491,19 +1507,13 @@ impl DictManagerState {
         }
         self.ensure_user_libs();
         self.ensure_sys_cats();
-        let (title, subtitle) = self.pane_titles_now();
-        if self.pane_title.get() != title {
-            self.pane_title.set(title);
+        if self.in_phrase_domain() {
+            self.refresh_phrase_groups();
         }
-        if self.pane_subtitle.get() != subtitle {
-            self.pane_subtitle.set(subtitle);
-        }
+        self.refresh_pane_titles();
         let note = self.domain_note_now();
         if self.domain_note.get() != note {
             self.domain_note.set(note);
-        }
-        if self.in_phrase_domain() {
-            self.refresh_phrase_sets();
         }
         if self.in_universal() {
             self.reload_universal();
@@ -1637,7 +1647,10 @@ impl DictManagerState {
         if !to_sys_list {
             self.cats.close();
         }
-        self.clear_pset_selection();
+        // 选中的短语组只在「系统短语」子标签上留着（选组时先切到它）
+        if cur_domain != prev_domain || self.current_tab() != LogicalTab::PhraseSystem {
+            self.clear_pgroup_selection();
+        }
         if cur_domain != prev_domain {
             // 切域：记住旧域当前子标签（此刻 sub_tab 仍是旧域的值），恢复新域上次停留的子标签
             // （无记录则回第一个）。restored 与当前不同时 set 会再触发一次本 effect（回声）——
@@ -2945,7 +2958,7 @@ impl DictManagerState {
             Some(PendingAction::Batch(act)) => self.run_batch(act),
             Some(PendingAction::DeleteUserLib(name)) => self.do_delete_user_lib(&name),
             Some(PendingAction::DeleteUniversal(id)) => self.do_delete_universal(&id),
-            Some(PendingAction::DeletePhraseSet(id)) => self.do_delete_pset(&id),
+            Some(PendingAction::DeletePhraseGroup(id)) => self.do_delete_pgroup(&id),
             Some(PendingAction::UniversalEditAck(id, next)) => self.ack_universal_edit(&id, next),
             Some(PendingAction::UniversalUpdate) => self.confirm_universal_update(),
             Some(PendingAction::PurgeSchema(id)) => self.do_purge_schema(&id),

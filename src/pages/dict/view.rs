@@ -295,6 +295,7 @@ pub fn build_page_for(mgr: DictManagerState) -> Element {
                 }),
         )
         .child(build_lib_notice(&mgr))
+        .child(super::phrase_groups_view::build_info_card_host(&mgr))
         .child(toolbar)
         .child(charset_hint)
         .child(star_hint)
@@ -305,19 +306,15 @@ pub fn build_page_for(mgr: DictManagerState) -> Element {
 
     // 通用词库域的右栏自成一套（见 `universal_view`），与通用表格二选一。
     let (v_main, v_uni) = (mgr.clone(), mgr.clone());
-    let v_pset = mgr.clone();
-    let main_col = main_col.visible_when(move || !v_main.in_universal() && !v_main.pset_open());
+    let main_col = main_col.visible_when(move || !v_main.in_universal());
     let uni_pane =
         super::universal_view::build_pane(&mgr).visible_when(move || v_uni.in_universal());
-    let pset_pane =
-        super::phrase_sets_view::build_pane(&mgr).visible_when(move || v_pset.pset_open());
 
     // effect/toast 为不可见/浮层节点，叠在 stack 里避免占据 col 间距。
     Element::stack()
         .fill()
         .child(main_col)
         .child(uni_pane)
-        .child(pset_pane)
         .child(effect)
         .child(search_effect)
         .child(temp_filter_effect)
@@ -460,7 +457,8 @@ fn build_toolbar(mgr: &DictManagerState) -> Element {
         .small()
         .outline_soft()
         .on_click(move |_| m_reset.request_reset_default())
-        .visible_when(move || v_reset.current_spec().ops.reset_default);
+        // 它清的是全部系统短语的调整；看某个短语组时不出，免得以为只清这一组
+        .visible_when(move || v_reset.current_spec().ops.reset_default && !v_reset.pgroup_open());
 
     // 导入/导出入口在标题行（见 build_page_for 的 title_row），工具栏不再放置。
 

@@ -1,62 +1,54 @@
-//! 短语集的界面：命令短语域中栏的「短语集」分组与底栏、右栏只读信息卡、确认对话框。
-//! 状态见 `phrase_sets`。
+//! 短语组的界面：命令短语域中栏「系统短语」下的各组行与底栏、右栏上方的信息卡、确认对话框。
+//! 状态见 `phrase_groups`；两级折叠的中栏骨架见 `category_nav`。
 
 use windui::prelude::*;
 
-use super::phrase_sets::{PSetInfo, nav_subtitle, origin_text};
-use super::sidebar::{SIDE_PAD, group_title, selectable};
+use super::category_nav::NavNode;
+use super::phrase_groups::{PGroupInfo, nav_subtitle, origin_text};
+use super::sidebar::{SIDE_PAD, selectable};
 use super::state::DictManagerState;
 use super::universal_market::UpdateView;
+use crate::state::SchemaInfo;
 
 const NAV_ROW_H: i32 = 44;
 const ROW_PAD_X: i32 = 10;
 const CARD_LABEL_W: i32 = 72;
+/// 组行相对「系统短语」标题的缩进。
+const INDENT: i32 = 6;
 
-/// 分组标题。
-pub(crate) const GROUP_TITLE: &str = "短语集";
-
-/// 没有短语集时中栏的说明。
-const EMPTY_NOTE: &str = "还没有短语集。可从市场安装，或从 .toml 文件导入。";
+/// 没有短语组时中栏的说明。
+const EMPTY_NOTE: &str = "还没有短语组。可从市场安装，或从 .toml 文件导入。";
 
 // ── 中栏 ─────────────────────────────────────────────────
 
-/// 「短语集」分组：标题（右键导入）+ 各短语集一行。
-pub(crate) fn build_nav_group(mgr: &DictManagerState) -> Element {
-    let m_menu = mgr.clone();
-    let mut col = Element::col()
+pub(crate) fn empty_note() -> Element {
+    Element::label(EMPTY_NOTE)
+        .font_size(12.0)
+        .fg_role(Role::TextMuted)
         .width_match()
-        .spacing(1)
-        .child(group_title(GROUP_TITLE).on_context_menu(move || m_menu.pset_group_menu_items()));
-    let list = mgr.psets.list.get();
-    if list.is_empty() {
-        return col.child(
-            Element::label(EMPTY_NOTE)
-                .font_size(12.0)
-                .fg_role(Role::TextMuted)
-                .width_match()
-                .max_lines(3)
-                .padding_xy(ROW_PAD_X, 6),
-        );
-    }
-    for d in list {
-        col = col.child(nav_row(mgr, d));
-    }
-    col
+        .max_lines(3)
+        .padding_xy(ROW_PAD_X, 6)
 }
 
-fn nav_row(mgr: &DictManagerState, d: PSetInfo) -> Element {
+/// 「系统短语」下的一个短语组行：勾选框 + 显示名 + 副文字。
+pub(crate) fn nav_row(mgr: &DictManagerState, id: &str) -> Element {
+    let Some(d) = mgr.pgroups.list.get().into_iter().find(|d| d.id == id) else {
+        return Element::leaf().height(0);
+    };
     let (m_sel, m_click, m_menu) = (mgr.clone(), mgr.clone(), mgr.clone());
-    let (id_sel, id_click, id_menu) = (d.id.clone(), d.id.clone(), d.id.clone());
+    let node = NavNode::PhraseGroup(d.id.clone());
+    let (id_click, id_menu) = (d.id.clone(), d.id.clone());
     let on = signal(d.enabled);
     let (m_on, id_on) = (mgr.clone(), d.id.clone());
-    let mut sub = nav_subtitle(&d);
-    if let Some(UpdateView::Available(_)) = mgr.pset_update_view(&d.id) {
-        sub.push_str(" · 有更新");
-    }
+    let update = matches!(
+        mgr.pgroup_update_view(&d.id),
+        Some(UpdateView::Available(_))
+    );
+    let sub = nav_subtitle(&d, update);
     selectable(
         NAV_ROW_H,
-        move || m_sel.psets.current.get().as_deref() == Some(id_sel.as_str()),
-        move || m_click.select_pset(&id_click),
+        move || m_sel.is_nav_selected(&node),
+        move || m_click.select_pgroup(&id_click),
         move |active| {
             let (m_on, id_on) = (m_on.clone(), id_on.clone());
             Element::row()
@@ -66,6 +58,8 @@ fn nav_row(mgr: &DictManagerState, d: PSetInfo) -> Element {
                 .cross(Align::Center)
                 .spacing(4)
                 .padding_xy(ROW_PAD_X, 0)
+                .tooltip(format!("{}\n{}", d.label, sub))
+                .child(Element::leaf().width(INDENT))
                 .child(
                     Element::row().width(20).cross(Align::Center).child(
                         Element::checkbox("", on)
@@ -74,7 +68,7 @@ fn nav_row(mgr: &DictManagerState, d: PSetInfo) -> Element {
                             .on_toggle(move |_| {
                                 let next = !on.get();
                                 on.set(next);
-                                if !m_on.set_pset_enabled(&id_on, next) {
+                                if !m_on.set_pgroup_enabled(&id_on, next) {
                                     on.set(!next);
                                 }
                             }),
@@ -108,10 +102,10 @@ fn nav_row(mgr: &DictManagerState, d: PSetInfo) -> Element {
                 )
         },
     )
-    .on_context_menu(move || m_menu.pset_menu_items(&id_menu))
+    .on_context_menu(move || m_menu.nav_menu_items(&NavNode::PhraseGroup(id_menu.clone())))
 }
 
-/// 中栏底栏：导入短语集。
+/// 中栏底栏：导入短语组。
 pub(crate) fn build_nav_footer(mgr: &DictManagerState) -> Element {
     let m = mgr.clone();
     Element::col()
@@ -123,59 +117,76 @@ pub(crate) fn build_nav_footer(mgr: &DictManagerState) -> Element {
                 .cross(Align::Center)
                 .padding_xy(SIDE_PAD + ROW_PAD_X, 8)
                 .child(
-                    Element::button("导入短语集…")
+                    Element::button("导入短语组…")
                         .small()
                         .outline_soft()
                         .width_match()
                         .tooltip(crate::text_file::UTF8_ONLY)
-                        .on_click(move |ctx| m.pick_pset_file(ctx)),
+                        .on_click(move |ctx| m.pick_pgroup_file(ctx)),
                 ),
         )
 }
 
 impl DictManagerState {
-    /// 「短语集」标题的右键菜单。
-    pub fn pset_group_menu_items(&self) -> Vec<MenuItem> {
+    /// 「系统短语」标题的右键菜单。
+    pub fn pgroup_group_menu_items(&self) -> Vec<MenuItem> {
         let m = self.clone();
         vec![MenuItem::run(
-            "从文件导入短语集…",
-            move |ctx| m.pick_pset_file(ctx),
+            "从文件导入短语组…",
+            move |ctx| m.pick_pgroup_file(ctx),
             false,
         )]
     }
 
-    /// 一个短语集的右键菜单（右键先选中它）：停用 / 启用、检查更新（仅市场来源）、删除。
-    pub fn pset_menu_items(&self, id: &str) -> Vec<MenuItem> {
-        self.select_pset(id);
-        let Some(d) = self.psets.list.get().into_iter().find(|d| d.id == id) else {
+    /// 一个短语组的右键菜单（调用前已选中它）：停用 / 启用、恢复默认（有改动时）、
+    /// 检查更新（市场来源）、删除（用户层）。
+    pub fn pgroup_menu_items(&self, id: &str) -> Vec<MenuItem> {
+        let Some(d) = self.pgroups.list.get().into_iter().find(|d| d.id == id) else {
             return Vec::new();
         };
         let (m_on, id_on, next) = (self.clone(), d.id.clone(), !d.enabled);
         let mut items = vec![MenuItem::run(
             if d.enabled { "停用" } else { "启用" },
             move |_| {
-                m_on.set_pset_enabled(&id_on, next);
+                m_on.set_pgroup_enabled(&id_on, next);
             },
             false,
         )];
+        if d.deviates() {
+            let (m_rs, id_rs) = (self.clone(), d.id.clone());
+            items.push(MenuItem::run(
+                "恢复默认",
+                move |_| m_rs.reset_pgroup(&id_rs),
+                false,
+            ));
+        }
         if d.market().is_some() {
             let (m_up, id_up) = (self.clone(), d.id.clone());
             items.push(MenuItem::run(
                 "检查更新",
-                move |_| m_up.check_pset_update(&id_up),
+                move |_| m_up.check_pgroup_update(&id_up),
                 false,
             ));
         }
-        let (m_del, id_del) = (self.clone(), d.id.clone());
+        if d.user {
+            let (m_del, id_del) = (self.clone(), d.id.clone());
+            items.push(MenuItem::separator());
+            items.push(
+                MenuItem::run(
+                    "删除…",
+                    move |_| m_del.request_delete_pgroup(&id_del),
+                    false,
+                )
+                .danger(),
+            );
+        }
         items.push(MenuItem::separator());
-        items.push(
-            MenuItem::run("删除…", move |_| m_del.request_delete_pset(&id_del), false).danger(),
-        );
+        items.extend(self.pgroup_group_menu_items());
         items
     }
 }
 
-// ── 右栏 ─────────────────────────────────────────────────
+// ── 右栏信息卡 ───────────────────────────────────────────
 
 fn card_row(label: &str, value: Element) -> Element {
     Element::row()
@@ -199,15 +210,28 @@ fn card_text(text: impl Into<String>, role: Role) -> Element {
         .width_match()
 }
 
+/// 生效方案勾选框：(方案 id, 名字, 勾着)。所有方案都列（含混输，按它自己的 id）；
+/// 不在 `offSchemas` 里的就勾着。
+pub(crate) fn scope_checks(schemas: &[SchemaInfo], off: &[String]) -> Vec<(String, String, bool)> {
+    schemas
+        .iter()
+        .filter(|s| !s.hidden)
+        .map(|s| {
+            let name = if s.name.is_empty() { &s.id } else { &s.name };
+            (s.id.clone(), name.clone(), !off.contains(&s.id))
+        })
+        .collect()
+}
+
 /// 来源一行：市场装的后面跟检查更新的按钮与进度。
-fn source_row(mgr: &DictManagerState, d: &PSetInfo) -> Element {
+fn source_row(mgr: &DictManagerState, d: &PGroupInfo) -> Element {
     let text = card_text(origin_text(d), Role::Text).weight(1.0);
     if d.market().is_none() {
         return text;
     }
     let note = |t: String, role: Role| Element::label(t).font_size(12.5).fg_role(role).max_lines(1);
     let (m, id) = (mgr.clone(), d.id.clone());
-    let tail = match mgr.pset_update_view(&d.id) {
+    let tail = match mgr.pgroup_update_view(&d.id) {
         Some(UpdateView::Checking) => note("正在检查…".into(), Role::TextMuted),
         Some(UpdateView::Downloading(v)) => note(format!("正在下载 v{v}…"), Role::TextMuted),
         Some(UpdateView::Available(v)) => Element::row()
@@ -217,7 +241,7 @@ fn source_row(mgr: &DictManagerState, d: &PSetInfo) -> Element {
             .child(
                 Element::button("更新")
                     .small()
-                    .on_click(move |_| m.download_pset_update(&id)),
+                    .on_click(move |_| m.download_pgroup_update(&id)),
             ),
         latest => {
             let mut row = Element::row().cross(Align::Center).spacing(8);
@@ -228,7 +252,7 @@ fn source_row(mgr: &DictManagerState, d: &PSetInfo) -> Element {
                 Element::button("检查更新")
                     .small()
                     .outline_soft()
-                    .on_click(move |_| m.check_pset_update(&id)),
+                    .on_click(move |_| m.check_pgroup_update(&id)),
             )
         }
     };
@@ -241,29 +265,69 @@ fn source_row(mgr: &DictManagerState, d: &PSetInfo) -> Element {
 }
 
 fn build_info_card(mgr: &DictManagerState) -> Element {
-    let Some(d) = mgr.selected_pset() else {
+    let Some(d) = mgr.selected_pgroup() else {
         return Element::leaf().height(0);
     };
+    let on = signal(d.enabled);
+    let (m_on, id_on) = (mgr.clone(), d.id.clone());
+    let enable = Element::checkbox("启用此短语组", on)
+        .small()
+        .on_toggle(move |_| {
+            let next = !on.get();
+            on.set(next);
+            if !m_on.set_pgroup_enabled(&id_on, next) {
+                on.set(!next);
+            }
+        });
+
+    let schemas = mgr.schemas.borrow().clone();
+    let checks = scope_checks(&schemas, &d.off_schemas);
+    let scope = if checks.is_empty() {
+        card_text("没有可选的方案", Role::TextMuted)
+    } else {
+        let mut flow = Element::flow().width_match().spacing(14).run_spacing(4);
+        for (sid, name, checked) in checks {
+            let sig = signal(checked);
+            let (m, id) = (mgr.clone(), d.id.clone());
+            flow = flow.child(Element::checkbox(name, sig).small().on_toggle(move |_| {
+                let next = !sig.get();
+                sig.set(next);
+                if !m.set_pgroup_scope(&id, &sid, next) {
+                    sig.set(!next);
+                }
+            }));
+        }
+        flow
+    };
+
+    let (m_rs, id_rs) = (mgr.clone(), d.id.clone());
+    let deviates = d.deviates();
+    let mut buttons = Element::row().cross(Align::Center).spacing(8).child(
+        Element::button("恢复默认")
+            .small()
+            .outline_soft()
+            .tooltip("开关与生效方案回到文件里写的默认")
+            .on_click(move |_| m_rs.reset_pgroup(&id_rs))
+            .enabled(deviates),
+    );
+    if d.user {
+        let (m_del, id_del) = (mgr.clone(), d.id.clone());
+        buttons = buttons.child(
+            Element::button("删除…")
+                .small()
+                .outline_soft()
+                .danger()
+                .on_click(move |_| m_del.request_delete_pgroup(&id_del)),
+        );
+    }
+
     let mut card = crate::widgets::card_frame()
         .width_match()
         .padding_xy(14, 10)
         .spacing(8)
         .child(card_row("来源", source_row(mgr, &d)).cross(Align::Center))
-        .child(card_row(
-            "状态",
-            card_text(
-                if d.enabled { "已启用" } else { "已停用" },
-                if d.enabled {
-                    Role::Text
-                } else {
-                    Role::TextMuted
-                },
-            ),
-        ))
-        .child(card_row(
-            "条数",
-            card_text(format!("{} 条", d.entries), Role::Text),
-        ))
+        .child(card_row("状态", enable).cross(Align::Center))
+        .child(card_row("生效方案", scope))
         .child(card_row(
             "运行指令",
             card_text(
@@ -282,63 +346,16 @@ fn build_info_card(mgr: &DictManagerState) -> Element {
     if !d.file.is_empty() {
         card = card.child(card_row("文件", card_text(d.file.clone(), Role::TextMuted)));
     }
-    card
+    card.child(buttons)
 }
 
-/// 右栏：标题 + 只读信息卡 + 说明。条目不在这里编辑。
-pub fn build_pane(mgr: &DictManagerState) -> Element {
-    let m_card = mgr.clone();
-    let card =
-        Element::host_signal(mgr.psets.card_epoch, move |_| build_info_card(&m_card)).width_match();
-    let m_name = mgr.clone();
-    let name = Element::host_signal(mgr.psets.card_epoch, move |_| {
-        let Some(d) = m_name.selected_pset() else {
-            return Element::leaf().width(0);
-        };
-        Element::row()
-            .height(30)
-            .cross(Align::Center)
-            .spacing(6)
-            .child(Element::label("·").font_size(14.0).fg_role(Role::TextMuted))
-            .child(
-                Element::label(d.label)
-                    .font_size(14.0)
-                    .fg_role(Role::TextMuted)
-                    .max_lines(1)
-                    .truncate(Truncate::End),
-            )
-    })
-    .weight(1.0);
-    Element::col()
-        .fill()
-        .bg_role(Role::SurfaceAlt)
-        .padding_xy(20, 16)
-        .spacing(12)
-        .child(
-            Element::row()
-                .width_match()
-                .height(30)
-                .cross(Align::Center)
-                .spacing(6)
-                .child(
-                    Element::label("短语集")
-                        .font_size(15.0)
-                        .font_weight(600)
-                        .fg_role(Role::Text)
-                        .max_lines(1),
-                )
-                .child(name),
-        )
-        .child(card)
-        .child(
-            Element::label(
-                "短语集的条目由输入法合并进短语层，不在这里编辑；要修改请直接编辑它的文件。",
-            )
-            .font_size(12.0)
-            .fg_role(Role::TextMuted)
-            .width_match()
-            .max_lines(3),
-        )
+/// 右栏上方的信息卡（选中某个短语组时显示，随 `card_epoch` 重建）。
+pub(crate) fn build_info_card_host(mgr: &DictManagerState) -> Element {
+    let m = mgr.clone();
+    let vis = mgr.clone();
+    Element::host_signal(mgr.pgroups.card_epoch, move |_| build_info_card(&m))
+        .width_match()
+        .visible_when(move || vis.pgroup_open())
 }
 
 // ── 确认对话框 ───────────────────────────────────────────
@@ -346,7 +363,7 @@ pub fn build_pane(mgr: &DictManagerState) -> Element {
 /// 安装 / 导入 / 更新确认：来源、条数、运行指令与示例、显示名（正文没有名字时）、安装后启用。
 pub(crate) fn build_confirm_dialog(mgr: &DictManagerState) -> Element {
     use super::dialogs::{dialog_body, dialog_footer, dialog_frame, dialog_header};
-    let d = mgr.psets.dialog.clone();
+    let d = mgr.pgroups.dialog.clone();
     let (warn, updating, editable) = (d.warn, d.updating, d.name_editable);
     let m_sub = mgr.clone();
     let name_row = Element::row()
@@ -360,9 +377,9 @@ pub(crate) fn build_confirm_dialog(mgr: &DictManagerState) -> Element {
                 .width(52),
         )
         .child(
-            Element::text_input(d.name, "短语集的名字")
+            Element::text_input(d.name, "短语组的名字")
                 .weight(1.0)
-                .on_submit(move |_| m_sub.submit_pset_import()),
+                .on_submit(move |_| m_sub.submit_pgroup_import()),
         );
     let body = dialog_body()
         .child(
@@ -393,13 +410,13 @@ pub(crate) fn build_confirm_dialog(mgr: &DictManagerState) -> Element {
             Element::button("取消")
                 .small()
                 .outline_soft()
-                .on_click(move |_| m_cancel.cancel_pset_import()),
+                .on_click(move |_| m_cancel.cancel_pgroup_import()),
         )
         .child(
             Element::button(d.ok_label)
                 .small()
-                .on_click(move |_| m_ok.submit_pset_import())
-                .enabled_when(move || m_ready.pset_import_ready()),
+                .on_click(move |_| m_ok.submit_pgroup_import())
+                .enabled_when(move || m_ready.pgroup_import_ready()),
         );
     let content = dialog_frame(480, dialog_header(d.title), body, Some(footer));
     Element::dialog(d.visible, content)

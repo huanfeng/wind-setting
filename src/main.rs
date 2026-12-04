@@ -1045,7 +1045,7 @@ mod tests {
         );
     }
 
-    /// 短语集链接：官方域起后台下载，不切页；非官方域、缺 id 在发请求前拒掉。
+    /// 短语组链接：官方域起后台下载，不切页；非官方域、缺 id 在发请求前拒掉。
     #[test]
     fn route_protocol_phrases_downloads_from_official_host_only() {
         let err = |url: &str| {
@@ -1059,11 +1059,11 @@ mod tests {
         };
         assert_eq!(
             err("windinput://import/phrases?url=https://evil.com/a.toml&id=a"),
-            "短语集链接必须来自 windinput.com 官方域名"
+            "短语组链接必须来自 windinput.com 官方域名"
         );
         assert_eq!(
             err("windinput://import/phrases?url=https://market.windinput.com/a"),
-            "链接缺少短语集 id，没有安装"
+            "链接缺少短语组 id，没有安装"
         );
         let state = Rc::new(RefCell::new(state::AppState::empty()));
         route_protocol(
@@ -1074,7 +1074,7 @@ mod tests {
             state.borrow().feedback.get(),
             Some((
                 ToastKind::Info,
-                "正在下载短语集，完成后在词库窗确认安装".to_string()
+                "正在下载短语组，完成后在词库窗确认安装".to_string()
             ))
         );
     }

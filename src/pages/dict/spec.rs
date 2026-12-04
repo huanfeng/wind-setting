@@ -270,7 +270,7 @@ pub struct WordRow {
     /// 字符集分类专用：**出厂类**（读 `builtin`）。出厂类不能删、范围只读，只能
     /// 「恢复默认」；反之是用户自建类，右键有「删除」。
     pub class_builtin: bool,
-    /// 系统词库：分组（已按来源归好；主库为「主词库」）。
+    /// 系统词库：分组（已按来源归好；主库为「主词库」）。系统短语：所属短语组 id。
     pub group: String,
     /// 系统词库：能不能关（主库与方案设为必选的不能）。
     pub togglable: bool,
@@ -293,6 +293,7 @@ impl WordRow {
                 enabled: b("enabled"),
                 is_system: b("isSystem"),
                 overrides_system: b("overridesSystem"),
+                group: s("group"),
                 ..Default::default()
             },
             WordCategory::UserDict | WordCategory::UserLib => WordRow {
