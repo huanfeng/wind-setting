@@ -966,13 +966,10 @@ pub struct AppState {
     /// 「打开设置时自动检查更新」勾选框的绑定信号，初值取自 `setting_config.update.auto_check`。
     /// windui 的 checkbox 只写信号无回调，故由对话框挂一个 `reactive_effect` 节点落盘。
     pub update_auto_check_sig: Signal<bool>,
-    /// 「接收测试版」勾选框的绑定信号。由关到开要先过确认（见 `update_beta_confirm_sig`），
-    /// 故信号被勾上后，持久化节点会先把它退回去，等用户确认才真正写入。
-    pub update_include_beta_sig: Signal<bool>,
+    /// 更新通道下拉框的绑定信号：0 = 正式版，1 = 测试版。
+    pub update_channel_sig: Signal<usize>,
     /// 已落盘的「接收测试版」值（本机状态文件，不随设备组同步）。
     pub update_include_beta: bool,
-    /// 「开启接收测试版」确认条是否展示。
-    pub update_beta_confirm_sig: Signal<bool>,
     /// 发布说明（已清洗）。
     pub update_notes: Signal<String>,
     /// 后台线程 → UI 线程的消息发送端，由 `main()` 在 App 构建期注入。
@@ -1390,9 +1387,8 @@ impl AppState {
             update_message: signal(String::new()),
             update_size_text: signal(String::new()),
             update_auto_check_sig: signal(setting_load_update_auto_check),
-            update_include_beta_sig: signal(setting_load_update_include_beta),
+            update_channel_sig: signal(usize::from(setting_load_update_include_beta)),
             update_include_beta: setting_load_update_include_beta,
-            update_beta_confirm_sig: signal(false),
             update_notes: signal(String::new()),
             update_tx: RefCell::new(None),
             update_cancel: Arc::new(AtomicBool::new(false)),
@@ -1549,7 +1545,6 @@ impl AppState {
         self.update_notes.set(String::new());
         self.update_progress.set(0.0);
         self.update_progress_text.set(String::new());
-        self.update_beta_confirm_sig.set(false);
         if self.setting_config.update.network_consent {
             self.begin_update_check();
         } else {
@@ -1833,18 +1828,26 @@ impl AppState {
         }
     }
 
-    /// 「接收测试版」勾选框变更。由关到开 → 先退回勾选并弹确认条，不落盘；
-    /// 关 → 直接落盘，对话框正摆着测试版时按新口径重查。
-    pub fn on_update_include_beta_toggled(&mut self, want: bool) {
+    /// 更新通道下拉框变更（0 正式版 / 1 测试版）。落盘后立刻按新口径重查：
+    /// 切到测试版时让用户马上看到结果；切回正式版时，对话框正摆着测试版的「发现新版本」就必须重查，
+    /// 不能留着「立即更新」去装那个 beta。
+    pub fn on_update_channel_changed(&mut self, idx: usize) {
+        let want = idx == 1;
         if want == self.update_include_beta {
             return;
         }
-        if want {
-            self.update_include_beta_sig.set(false);
-            self.update_beta_confirm_sig.set(true);
+        self.set_update_include_beta(want);
+        // 下载 / 安装进行中只记下选择，不重查，免得打断正在做的事
+        if matches!(
+            self.update_phase.get(),
+            crate::update::UpdatePhase::Downloading | crate::update::UpdatePhase::Installing
+        ) {
             return;
         }
-        self.set_update_include_beta(false);
+        if want {
+            self.begin_update_check();
+            return;
+        }
         let offered = self
             .update_check
             .borrow()
@@ -1853,15 +1856,6 @@ impl AppState {
         if crate::update::recheck_after_beta_off(self.update_phase.get(), offered.as_deref()) {
             self.begin_update_check();
         }
-    }
-
-    /// 确认条上点「开启」。
-    pub fn confirm_update_include_beta(&mut self) {
-        self.update_beta_confirm_sig.set(false);
-        self.update_include_beta_sig.set(true);
-        self.set_update_include_beta(true);
-        // 开关刚变，立刻按新口径重查一次，用户不必再手点
-        self.begin_update_check();
     }
 
     fn set_update_include_beta(&mut self, enabled: bool) {
@@ -6196,55 +6190,56 @@ mod tests {
         }
     }
 
-    /// 对话框正摆着测试版的「发现新版本」时关掉「接收测试版」：必须重查，不能留着
+    /// 对话框正摆着测试版的「发现新版本」时切回正式版：必须重查，不能留着
     /// 「立即更新」去装那个 beta。重查在测试里没有升级通道，落到 Error，离开 HasUpdate 即可。
     #[test]
-    fn beta_switch_off_while_offering_beta_rechecks() {
+    fn channel_back_to_stable_while_offering_beta_rechecks() {
         use crate::update::UpdatePhase;
         let mut st = AppState::empty();
         st.update_include_beta = true;
-        st.update_include_beta_sig.set(true);
+        st.update_channel_sig.set(1);
         st.update_phase.set(UpdatePhase::HasUpdate);
         *st.update_check.borrow_mut() = Some(check_result("2.0.0-beta.1"));
-        st.on_update_include_beta_toggled(false);
+        st.on_update_channel_changed(0);
         assert!(!st.update_include_beta);
         assert_ne!(st.update_phase.get(), UpdatePhase::HasUpdate);
     }
 
     #[test]
-    fn beta_switch_off_while_offering_stable_keeps_offer() {
+    fn channel_back_to_stable_while_offering_stable_keeps_offer() {
         use crate::update::UpdatePhase;
         let mut st = AppState::empty();
         st.update_include_beta = true;
-        st.update_include_beta_sig.set(true);
+        st.update_channel_sig.set(1);
         st.update_phase.set(UpdatePhase::HasUpdate);
         *st.update_check.borrow_mut() = Some(check_result("2.0.0"));
-        st.on_update_include_beta_toggled(false);
+        st.on_update_channel_changed(0);
         assert!(!st.update_include_beta);
         assert_eq!(st.update_phase.get(), UpdatePhase::HasUpdate);
     }
 
-    /// 由关到开仍只弹确认条，不落盘、不重查。
+    /// 切到测试版直接生效（不再有确认条），并立刻按新口径重查。
     #[test]
-    fn beta_switch_on_only_asks_for_confirmation() {
+    fn channel_to_beta_applies_immediately_and_rechecks() {
         use crate::update::UpdatePhase;
         let mut st = AppState::empty();
         st.update_phase.set(UpdatePhase::HasUpdate);
         *st.update_check.borrow_mut() = Some(check_result("2.0.0"));
-        st.on_update_include_beta_toggled(true);
-        assert!(!st.update_include_beta);
-        assert!(st.update_beta_confirm_sig.get());
-        assert!(!st.update_include_beta_sig.get());
-        assert_eq!(st.update_phase.get(), UpdatePhase::HasUpdate);
+        st.on_update_channel_changed(1);
+        assert!(st.update_include_beta);
+        assert_ne!(st.update_phase.get(), UpdatePhase::HasUpdate);
     }
 
-    /// 确认条显示着就关掉对话框，下次打开不该还挂着它。
+    /// 选中项没变就什么都不做。
     #[test]
-    fn open_update_dialog_resets_beta_confirm_bar() {
-        let st = AppState::empty();
-        st.update_beta_confirm_sig.set(true);
-        st.open_update_dialog();
-        assert!(!st.update_beta_confirm_sig.get());
+    fn channel_unchanged_is_a_noop() {
+        use crate::update::UpdatePhase;
+        let mut st = AppState::empty();
+        st.update_phase.set(UpdatePhase::HasUpdate);
+        *st.update_check.borrow_mut() = Some(check_result("2.0.0"));
+        st.on_update_channel_changed(0);
+        assert!(!st.update_include_beta);
+        assert_eq!(st.update_phase.get(), UpdatePhase::HasUpdate);
     }
 
     /// 过期的检查结果不许覆盖当前状态。

@@ -15,11 +15,12 @@ use crate::update::{self, UpdatePhase};
 
 /// 对话框宽度。发布说明常有较长条目，比常规对话框宽一档可减少折行。
 const DIALOG_W: i32 = 620;
-/// 发布说明区高度上限：超出即滚动。
-///
-/// 用 `max_height` 而非固定高，短说明（多数版本只有两三条）时对话框自然收缩，
-/// 不会留一大片空白；长说明则封顶在此高度，按钮行始终留在视野内。
-const NOTES_MAX_H: i32 = 220;
+/// 发布说明区高度上限：超出即滚动，按钮行始终留在视野内。
+const NOTES_MAX_H: i32 = 200;
+/// 正文区固定高度：各阶段（同意、检查中、有更新、已最新、下载中、出错）共用，
+/// 对话框一打开就是完整尺寸，阶段切换时窗口大小不再忽大忽小。
+/// 须不小于「有更新」「已最新」两页的自然高度（标题 + 说明上限 [`NOTES_MAX_H`] + 边距）。
+const BODY_H: i32 = 300;
 
 pub fn build_update_dialog(app_state: &Rc<RefCell<AppState>>) -> Element {
     let st = app_state.borrow();
@@ -42,27 +43,34 @@ pub fn build_update_dialog(app_state: &Rc<RefCell<AppState>>) -> Element {
         .shadow(Shadow::new(0.0, 16.0, 40.0, Color::rgba(0, 0, 0, 130)))
         .child(title_row())
         .child(Element::divider())
-        .child(consent_body().visible_when(is(UpdatePhase::Consent)))
-        .child(checking_body().visible_when(is(UpdatePhase::Checking)))
-        .child(has_update_body(message, size_text, notes).visible_when(is(UpdatePhase::HasUpdate)))
-        .child(no_update_body(message, notes).visible_when(is(UpdatePhase::NoUpdate)))
         .child(
-            downloading_body(message, progress, progress_text)
-                .visible_when(is(UpdatePhase::Downloading)),
+            Element::col()
+                .width_match()
+                .height(BODY_H)
+                .child(consent_body().visible_when(is(UpdatePhase::Consent)))
+                .child(checking_body().visible_when(is(UpdatePhase::Checking)))
+                .child(
+                    has_update_body(message, size_text, notes)
+                        .visible_when(is(UpdatePhase::HasUpdate)),
+                )
+                .child(no_update_body(message, notes).visible_when(is(UpdatePhase::NoUpdate)))
+                .child(
+                    downloading_body(message, progress, progress_text)
+                        .visible_when(is(UpdatePhase::Downloading)),
+                )
+                .child(simple_body(message).visible_when(is(UpdatePhase::Ready)))
+                .child(
+                    downloading_body(message, progress, progress_text)
+                        .visible_when(is(UpdatePhase::Installing)),
+                )
+                .child(simple_body(message).visible_when(is(UpdatePhase::Installed)))
+                .child(error_body(message).visible_when(is(UpdatePhase::Error))),
         )
-        .child(simple_body(message).visible_when(is(UpdatePhase::Ready)))
-        .child(
-            downloading_body(message, progress, progress_text)
-                .visible_when(is(UpdatePhase::Installing)),
-        )
-        .child(simple_body(message).visible_when(is(UpdatePhase::Installed)))
-        .child(error_body(message).visible_when(is(UpdatePhase::Error)))
         .child(Element::divider())
-        .child(beta_section(app_state, phase))
         .child(footer(app_state, phase, visible))
-        // 不可见叶子：checkbox 只写信号无回调，靠它把变更落盘
+        // 不可见叶子：checkbox / 下拉框只写信号无回调，靠它把变更落盘
         .child(auto_check_persister(app_state))
-        .child(include_beta_persister(app_state));
+        .child(channel_persister(app_state));
 
     Element::dialog(visible, frame)
 }
@@ -81,62 +89,14 @@ fn auto_check_persister(app_state: &Rc<RefCell<AppState>>) -> Element {
     )
 }
 
-/// 把「接收测试版」勾选框的变更交给 `AppState` 处理（关 → 落盘，开 → 先确认）。机制同上。
-fn include_beta_persister(app_state: &Rc<RefCell<AppState>>) -> Element {
-    let sig = app_state.borrow().update_include_beta_sig;
+/// 把更新通道下拉框的变更交给 `AppState` 处理（落盘并按新口径重查）。机制同上。
+fn channel_persister(app_state: &Rc<RefCell<AppState>>) -> Element {
+    let sig = app_state.borrow().update_channel_sig;
     let st = app_state.clone();
     crate::pages::dict::reactive::reactive_effect(
         move || sig.version(),
-        move || st.borrow_mut().on_update_include_beta_toggled(sig.get()),
+        move || st.borrow_mut().on_update_channel_changed(sig.get()),
     )
-}
-
-/// 「接收测试版」设置区：开关 + 一行说明，开启前的确认条。仅在有结论的两个阶段展示（同「自动检查」）。
-fn beta_section(app_state: &Rc<RefCell<AppState>>, phase: Signal<UpdatePhase>) -> Element {
-    let (beta, confirm) = {
-        let st = app_state.borrow();
-        (st.update_include_beta_sig, st.update_beta_confirm_sig)
-    };
-    let shown = move || matches!(phase.get(), UpdatePhase::HasUpdate | UpdatePhase::NoUpdate);
-    let ok_state = app_state.clone();
-    Element::col()
-        .width_match()
-        .spacing(4)
-        .padding_xy(16, 0)
-        .child(Element::checkbox("接收测试版", beta).font_size(12.0))
-        .child(
-            Element::label("测试版可能不稳定；关闭后不会降级，会在下一个正式版发布时升上来")
-                .font_size(11.0)
-                .fg_role(Role::TextMuted)
-                .width_match()
-                .max_lines(2),
-        )
-        .child(
-            Element::row()
-                .width_match()
-                .cross(Align::Center)
-                .spacing(8)
-                .child(
-                    Element::label("开启后会优先提示比正式版更新的测试版，确认开启？")
-                        .font_size(12.0)
-                        .fg_role(Role::Text)
-                        .max_lines(2),
-                )
-                .child(Element::leaf().weight(1.0))
-                .child(
-                    Element::button("开启")
-                        .small()
-                        .on_click(move |_| ok_state.borrow_mut().confirm_update_include_beta()),
-                )
-                .child(
-                    Element::button("取消")
-                        .small()
-                        .outline_soft()
-                        .on_click(move |_| confirm.set(false)),
-                )
-                .visible_when(move || confirm.get()),
-        )
-        .visible_when(shown)
 }
 
 /// 标题行。Dev 变体加徽章 —— 用户须一眼看出自己在升级哪条产品线。
@@ -332,7 +292,10 @@ fn footer(
     visible: Signal<bool>,
 ) -> Element {
     let is = move |p: UpdatePhase| move || phase.get() == p;
-    let auto_check = app_state.borrow().update_auto_check_sig;
+    let (auto_check, channel) = {
+        let st = app_state.borrow();
+        (st.update_auto_check_sig, st.update_channel_sig)
+    };
 
     let consent_state = app_state.clone();
     let recheck_state = app_state.clone();
@@ -342,11 +305,7 @@ fn footer(
     let install_state = app_state.clone();
     let skip_state = app_state.clone();
 
-    // 「自动检查」在有结论的两个阶段（有更新／已最新）显示 —— 用户此刻最容易想到调整它。
-    // 检查中/下载中不显示，避免在进行中的操作旁放一个会改行为的开关。
-    let show_auto_check =
-        move || matches!(phase.get(), UpdatePhase::HasUpdate | UpdatePhase::NoUpdate);
-
+    // 「自动检查」与更新通道下拉框所有阶段都显示：按钮行高度恒定，窗口不随阶段变大变小。
     // 关闭按钮的文案由阶段派生。windui 没有 derived signal，故用本仓惯用的
     // `reactive_effect`（隐藏叶子轮询 version）把 phase 的变化搬到文案信号上。
     // 下载中不更新：那一阶段按钮本就不可见，留着上一次的文案即可。
@@ -365,11 +324,8 @@ fn footer(
         .cross(Align::Center)
         .padding_xy(16, 12)
         .spacing(8)
-        .child(
-            Element::checkbox("打开设置时自动检查更新", auto_check)
-                .font_size(12.0)
-                .visible_when(show_auto_check),
-        )
+        .child(Element::checkbox("打开设置时自动检查更新", auto_check).font_size(12.0))
+        .child(Element::dropdown(vec!["正式版", "测试版"], channel).font_size(12.0))
         .child(Element::leaf().weight(1.0))
         // 关闭按钮全阶段共用一个：六个阶段里它只是文案不同（暂不／稍后再说／关闭），
         // 行为完全一样。文案绑信号（windui 0.12 起控件文案可收 `Signal<String>`），
