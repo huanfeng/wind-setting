@@ -46,6 +46,11 @@
     },
     {
       "default": false,
+      "key": "schema.codetable.top_on_empty",
+      "type": "bool"
+    },
+    {
+      "default": false,
       "key": "schema.codetable.clear_on_empty_max",
       "type": "bool"
     },

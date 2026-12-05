@@ -129,6 +129,15 @@ label = "标点顶码上屏"
 hint = "输入标点时自动上屏首选"
 
 [[items]]
+key = "schema.codetable.top_on_empty"
+group = "schema"
+section = "上屏行为"
+on_card = false
+type = "toggle"
+label = "空码顶功"
+hint = "再打一码后整串没有候选时，把前面那段的高亮候选顶上屏，这一码留下续打；还能续打成更长编码的不顶"
+
+[[items]]
 key = "schema.codetable.show_code_hint"
 group = "schema"
 section = "上屏行为"
