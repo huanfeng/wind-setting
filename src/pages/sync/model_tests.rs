@@ -347,6 +347,8 @@ fn platform_names_are_mapped() {
     assert_eq!(platform_text("macos"), "macOS");
     assert_eq!(platform_text("linux"), "Linux");
     assert_eq!(platform_text("android"), "Android");
+    assert_eq!(platform_text("harmonyos"), "HarmonyOS");
+    assert_eq!(platform_text("harmonyos_pc"), "HarmonyOS 电脑");
     assert_eq!(platform_text("haiku"), "haiku");
     assert_eq!(platform_text(""), "未知平台");
 }
@@ -2043,4 +2045,15 @@ fn official_usage_rows_match_the_account_line() {
             ("总容量".to_string(), "500.0 MB".to_string()),
         ]
     );
+}
+
+/// 鸿蒙（含电脑形态 harmonyos_pc）与安卓同属移动端：电脑上恢复 / 加入时不列出它们。
+#[test]
+fn harmonyos_platforms_are_mobile_class() {
+    for p in ["android", "ios", "harmonyos", "harmonyos_pc"] {
+        assert_eq!(platform_class(p), PlatformClass::Mobile, "{p}");
+    }
+    for p in ["windows", "macos", "linux"] {
+        assert_eq!(platform_class(p), PlatformClass::Desktop, "{p}");
+    }
 }

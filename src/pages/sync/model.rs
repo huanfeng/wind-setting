@@ -1710,6 +1710,8 @@ pub(crate) fn platform_text(p: &str) -> String {
         "macos" => "macOS".to_string(),
         "linux" => "Linux".to_string(),
         "android" => "Android".to_string(),
+        "harmonyos" => "HarmonyOS".to_string(),
+        "harmonyos_pc" => "HarmonyOS 电脑".to_string(),
         "ios" => "iOS".to_string(),
         "" => "未知平台".to_string(),
         other => other.to_string(),
@@ -1899,7 +1901,7 @@ pub(crate) enum IdentityChoice {
     NewGroup,
 }
 
-/// 设备类别：桌面（windows/macos/linux）与移动（android/ios）分开，
+/// 设备类别：桌面（windows/macos/linux）与移动（android/ios/harmonyos）分开，
 /// 因为配置与主题只在同类设备间同步，恢复/加入到另一类的设备没有意义。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PlatformClass {
@@ -1911,7 +1913,8 @@ pub(crate) enum PlatformClass {
 pub(crate) fn platform_class(p: &str) -> PlatformClass {
     match p {
         "windows" | "macos" | "linux" => PlatformClass::Desktop,
-        "android" | "ios" => PlatformClass::Mobile,
+        // 鸿蒙电脑形态（harmonyos_pc）跑的是手机端 App，与核心 class_of_platform 一致归移动端
+        "android" | "ios" | "harmonyos" | "harmonyos_pc" => PlatformClass::Mobile,
         _ => PlatformClass::Other,
     }
 }
