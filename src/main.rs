@@ -350,6 +350,11 @@ fn main() {
     {
         return;
     }
+    // 带了 `--transfer` 却开不出小窗（本构建没开互传开关，或 id 不合规）：没有已开的设置进程可转交，
+    // 就此退出，不冷启动整个设置窗。
+    if cli::transfer_without_window(&args) {
+        return;
+    }
 
     // 采样日志在单例闸门**之后**才清空：二次实例（切页深链）也会走到 main，
     // 放在闸门前会把首实例的采样记录一次次抹掉。
@@ -574,7 +579,7 @@ fn main() {
         let st = single_instance_state.borrow();
         if st.main_window_closed.get()
             && !cli::parse_compat_request(&argv)
-            && cli::parse_transfer(&argv).is_none()
+            && !cli::has_transfer_arg(&argv)
         {
             st.request_main_window();
         }

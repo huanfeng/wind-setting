@@ -7,7 +7,7 @@
 //! - 接受 / 拒绝 / 取消 / 发送：`sync.command` 的 `transfer_*`，各自在后台线程等回执，不占同步页的 busy；
 //! - 接收设置（目录、两个上限）属于剪贴板设置，走与剪贴板卡同一条 setSettings 路（整份覆盖，不能另起一份）。
 //!
-//! 没有清理记录的命令，「清理记录」暂不给。
+//! 「清理记录」走 `transfer_clear`：同步进程删掉已结束的记录，待确认与进行中的保留。
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -43,6 +43,9 @@ pub(super) const ROW_SEND: &str = "发送文件";
 const SEND_DESC: &str = "发给同一互通圈里在线的设备（开发测试入口）";
 pub(super) const BTN_SEND: &str = "选择文件发送…";
 pub(super) const BTN_OPEN_DIR: &str = "打开接收目录";
+pub(super) const BTN_CLEAR: &str = "清理记录…";
+const CLEAR_DESC: &str =
+    "删除已结束（完成、拒绝、取消、失败）的传输记录；待确认与进行中的保留。收到的文件不受影响。";
 pub(super) const ROW_DIR: &str = "接收目录";
 pub(super) const ROW_AUTO: &str = "自动接收上限";
 const AUTO_DESC: &str = "不超过它的文件直接接收，超过的要你确认；可执行文件总要确认";
@@ -507,12 +510,40 @@ fn now_ms() -> u64 {
         .map_or(0, |d| d.as_millis() as u64)
 }
 
+/// 清理记录成功后的提示（回执 `{removed}`）。
+pub(crate) fn clear_done_text(v: &Value) -> String {
+    match v.get("removed").and_then(Value::as_u64).unwrap_or(0) {
+        0 => "没有可清理的记录".to_string(),
+        n => format!("已清理 {n} 条记录"),
+    }
+}
+
+/// 实时列表去掉清理时已结束的项：服务那份内存列表不随记录一起清，不滤掉它们会马上又冒出来。
+pub(crate) fn visible_live(live: &[Live], cleared: &HashSet<String>) -> Vec<Live> {
+    live.iter()
+        .filter(|l| {
+            matches!(l.state, TransferState::Pending | TransferState::Active)
+                || !cleared.contains(&l.id)
+        })
+        .cloned()
+        .collect()
+}
+
+/// 实时列表里已结束的 id（清理时记下，之后不再显示）。
+pub(crate) fn ended_ids(live: &[Live]) -> HashSet<String> {
+    live.iter()
+        .filter(|l| !matches!(l.state, TransferState::Pending | TransferState::Active))
+        .map(|l| l.id.clone())
+        .collect()
+}
+
 fn op_label(op: &str) -> &'static str {
     match op {
         "transfer_accept" => "接受",
         "transfer_reject" => "拒绝",
         "transfer_cancel" => "取消",
         "transfer_send" => "发送",
+        "transfer_clear" => "清理记录",
         _ => "操作",
     }
 }
@@ -563,6 +594,13 @@ pub(crate) struct XferUi {
     send_busy: Signal<bool>,
     /// 读附近设备在途。
     send_loading: Signal<bool>,
+    clear_dialog: Signal<bool>,
+    clear_busy: Signal<bool>,
+    clear_err: Signal<String>,
+    /// 清理时已结束的 id：服务的实时列表里还留着，不再显示。
+    cleared: Rc<RefCell<HashSet<String>>>,
+    /// 清理在途时记下的已结束 id，成功后并入 `cleared`。
+    pending_clear: Rc<RefCell<HashSet<String>>>,
 }
 
 impl Default for XferUi {
@@ -602,6 +640,11 @@ impl XferUi {
             send_err: signal(String::new()),
             send_busy: signal(false),
             send_loading: signal(false),
+            clear_dialog: signal(false),
+            clear_busy: signal(false),
+            clear_err: signal(String::new()),
+            cleared: Rc::new(RefCell::new(HashSet::new())),
+            pending_clear: Rc::new(RefCell::new(HashSet::new())),
         }
     }
 
@@ -683,7 +726,8 @@ impl XferUi {
     }
 
     fn rebuild_rows(&self) {
-        let rows = self.live.with(|l| merge_rows(&self.records.borrow(), l));
+        let live = self.live.with(|l| visible_live(l, &self.cleared.borrow()));
+        let rows = merge_rows(&self.records.borrow(), &live);
         if self.rows.get() != rows {
             self.rows.set(rows);
             self.rows_rev.update(|n| *n += 1);
@@ -835,6 +879,10 @@ impl SyncUi {
             self.on_send_reply(ctx, r);
             return;
         }
+        if op == "transfer_clear" {
+            self.on_clear_reply(ctx, r);
+            return;
+        }
         if let Err(e) = &r {
             ctx.toast_err(format!("{}失败：{e}", op_label(op)));
         }
@@ -862,6 +910,66 @@ impl SyncUi {
                 self.xfer.list_loading.set(false);
                 self.refresh_transfer_list();
             }
+        }
+    }
+
+    // ── 清理记录 ──
+
+    fn open_xfer_clear_dialog(&self) {
+        self.xfer.clear_err.set(String::new());
+        self.xfer.clear_dialog.set(true);
+    }
+
+    fn clear_xfer_records(&self) {
+        let x = &self.xfer;
+        if x.clear_busy.get() {
+            return;
+        }
+        let Some(tx) = self.tx.borrow().clone() else {
+            return;
+        };
+        x.clear_busy.set(true);
+        x.clear_err.set(String::new());
+        // 回执前先记下此刻已结束的项，成功后才生效
+        let ended = x.live.with(|l| ended_ids(l));
+        *x.pending_clear.borrow_mut() = ended;
+        std::thread::spawn(move || {
+            let result = rpc::call_core(
+                "sync.command",
+                &json!({ "op": "transfer_clear", "args": {} }),
+            );
+            let _ = tx.send(SyncMsg::Transfer {
+                op: "transfer_clear",
+                id: String::new(),
+                result,
+            });
+        });
+    }
+
+    /// 清理回执：成功关框、提示条数、重取记录；失败把原因留在框里。
+    pub(crate) fn on_clear_result(&self, r: &Result<Value, String>) -> Option<String> {
+        let x = &self.xfer;
+        x.clear_busy.set(false);
+        let ended = std::mem::take(&mut *x.pending_clear.borrow_mut());
+        match r {
+            Ok(v) => {
+                x.cleared.borrow_mut().extend(ended);
+                x.clear_dialog.set(false);
+                x.rebuild_rows();
+                self.refresh_transfer_list();
+                self.refresh_status();
+                Some(clear_done_text(v))
+            }
+            Err(e) => {
+                x.clear_err.set(format!("清理失败：{e}"));
+                None
+            }
+        }
+    }
+
+    fn on_clear_reply(&self, ctx: &mut EventCtx, r: Result<Value, String>) {
+        if let Some(t) = self.on_clear_result(&r) {
+            ctx.toast_ok(t);
         }
     }
 
@@ -1032,7 +1140,7 @@ impl SyncUi {
         }
     }
 
-    /// mock 截图钩子：`WIND_RPC_MOCK_SYNC_XFER=send|recv` 直接打开对应对话框。
+    /// mock 截图钩子：`WIND_RPC_MOCK_SYNC_XFER=send|recv|clear` 直接打开对应对话框。
     pub(super) fn mock_transfer_jump(&self, to: &str) {
         match to {
             "send" => {
@@ -1042,6 +1150,7 @@ impl SyncUi {
                     .set("/home/me/文档/季度报告.pdf".to_string());
             }
             "recv" => self.open_recv_dialog(),
+            "clear" => self.open_xfer_clear_dialog(),
             _ => {}
         }
     }
@@ -1087,12 +1196,17 @@ pub(super) fn transfer_card(ui: &SyncUi) -> Element {
         }
         col
     });
+    let u_clear = ui.clone();
     let refresh = move || {
-        let u = u_refresh.clone();
-        btn2("刷新").on_click(move |_| {
-            u.refresh_status();
-            u.refresh_transfer_list();
-        })
+        let (u, uc) = (u_refresh.clone(), u_clear.clone());
+        Element::row()
+            .cross(Align::Center)
+            .spacing(8)
+            .child(btn2(BTN_CLEAR).on_click(move |_| uc.open_xfer_clear_dialog()))
+            .child(btn2("刷新").on_click(move |_| {
+                u.refresh_status();
+                u.refresh_transfer_list();
+            }))
     };
     crate::widgets::section_items_with_action(
         NAV_NAME,
@@ -1223,7 +1337,36 @@ fn list_row_el(
 
 /// 本卡的两个对话框。
 pub(super) fn transfer_dialogs(ui: &SyncUi) -> Vec<Element> {
-    vec![recv_dialog(ui), send_dialog(ui)]
+    vec![recv_dialog(ui), send_dialog(ui), clear_dialog(ui)]
+}
+
+fn clear_dialog(ui: &SyncUi) -> Element {
+    let x = &ui.xfer;
+    let (visible, busy, err) = (x.clear_dialog, x.clear_busy, x.clear_err);
+    let u_ok = ui.clone();
+    let b = body().child(muted(CLEAR_DESC)).child(
+        Element::label_signal(err)
+            .font_size(12.5)
+            .fg_role(Role::Danger)
+            .width_match()
+            .max_lines(3)
+            .visible_when(move || !err.get().is_empty()),
+    );
+    let footer = Element::row()
+        .spacing(8)
+        .child(btn2("取消").on_click(move |_| visible.set(false)))
+        .child(
+            Element::button("清理")
+                .small()
+                .danger()
+                .enabled_when(move || !busy.get())
+                .on_click(move |_| u_ok.clear_xfer_records()),
+        );
+    Element::dialog_closable(
+        visible,
+        dialog_frame_w(440, "清理传输记录", b, footer),
+        move |_| visible.set(false),
+    )
 }
 
 fn body() -> Element {

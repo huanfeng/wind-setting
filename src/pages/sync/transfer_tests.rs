@@ -218,6 +218,60 @@ fn progress_is_clamped_and_zero_size_safe() {
     assert_eq!(progress(200, 100), 1.0);
 }
 
+// ───────────────────────────── 清理记录 ─────────────────────────────
+
+#[test]
+fn clear_text_reports_removed_count() {
+    assert_eq!(clear_done_text(&json!({ "removed": 3 })), "已清理 3 条记录");
+    assert_eq!(
+        clear_done_text(&json!({ "removed": 0 })),
+        "没有可清理的记录"
+    );
+    assert_eq!(clear_done_text(&json!({})), "没有可清理的记录");
+}
+
+/// 服务的实时列表不随记录一起清：清理时已结束的不再显示，待确认与进行中的照旧。
+#[test]
+fn cleared_ended_items_stay_hidden_but_live_ones_show() {
+    let done = live("d", TransferState::Done, Direction::In);
+    let act = live("a", TransferState::Active, Direction::In);
+    let pend = live("p", TransferState::Pending, Direction::In);
+    let all = vec![done, act, pend];
+    let cleared = ended_ids(&all);
+    assert_eq!(cleared.len(), 1);
+    let ids: Vec<_> = visible_live(&all, &cleared)
+        .into_iter()
+        .map(|l| l.id)
+        .collect();
+    assert_eq!(ids, ["a", "p"]);
+    // 同 id 又进行起来（不会发生，但别吞掉进行中的）
+    let mut again = live("d", TransferState::Active, Direction::In);
+    again.done = 1;
+    assert_eq!(visible_live(&[again], &cleared).len(), 1);
+}
+
+#[cfg(feature = "any-file")]
+#[test]
+fn clear_result_hides_ended_and_keeps_error_in_dialog() {
+    let ui = SyncUi::new();
+    ui.apply_status(&json!({ "transfers": [
+        { "id": "d", "name": "d.bin", "size": 1, "peer": "p", "dir": "in", "state": "done", "done": 1 },
+        { "id": "a", "name": "a.bin", "size": 1, "peer": "p", "dir": "in", "state": "active", "done": 0 }
+    ]}));
+    assert_eq!(ui.xfer.rows.get().len(), 2);
+    *ui.xfer.pending_clear.borrow_mut() = ended_ids(&ui.xfer.live.get());
+    assert_eq!(ui.on_clear_result(&Err("同步进程未运行".into())), None);
+    assert_eq!(ui.xfer.clear_err.get(), "清理失败：同步进程未运行");
+    assert_eq!(ui.xfer.rows.get().len(), 2, "失败不动列表");
+    *ui.xfer.pending_clear.borrow_mut() = ended_ids(&ui.xfer.live.get());
+    assert_eq!(
+        ui.on_clear_result(&Ok(json!({ "removed": 5 }))).as_deref(),
+        Some("已清理 5 条记录")
+    );
+    let ids: Vec<_> = ui.xfer.rows.get().into_iter().map(|r| r.id).collect();
+    assert_eq!(ids, ["a"]);
+}
+
 // ───────────────────────────── 小窗 ─────────────────────────────
 
 fn link_ok() -> LinkView {

@@ -2654,6 +2654,7 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
             }),
             Some("reset_remote") => json!({ "ok": true, "key": MOCK_SYNC_RESET_KEY }),
             Some("transfer_list") => mock_transfer_records(),
+            Some("transfer_clear") => json!({ "removed": 4 }),
             Some("transfer_send") => json!({ "id": "desk-7f3k-1795000300000-9a9a" }),
             // 设备名册：本组三台（本机、macOS、读不出的）、另一台电脑的组、手机自成一组
             // （配置与主题只在同类设备间同步，core 的组按设备类别分）；remove_device 无状态，只回 ok。
