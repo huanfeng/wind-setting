@@ -506,9 +506,21 @@ fn page_label(page: &str) -> &'static str {
     }
 }
 
+/// 同步页的传输卡（互传文件，开发期开关 `ANY_FILE` 开着才有这张卡，也才进索引）。
+const TRANSFER_ENTRY: Handwritten = Handwritten {
+    id: "sync:transfer",
+    anchor: "sync:transfer",
+    page: "sync",
+    title: "传输",
+    section: "传输",
+    keywords: "互传 互传文件 发送文件 接收文件 接收目录 接收设置 自动接收上限 单文件上限 传输记录 transfer",
+    feature: "sync",
+};
+
 fn handwritten_entries(manifest: &Manifest) -> Vec<SearchEntry> {
     HANDWRITTEN
         .iter()
+        .chain(wind_sync_ipc::ANY_FILE.then_some(&TRANSFER_ENTRY))
         // 被定制版 `feature:` 藏掉的卡片：页面上没有落点，搜到了点过去什么都没有。
         .filter(|h| h.feature.is_empty() || !manifest.feature_hidden(h.feature))
         .filter(|h| {

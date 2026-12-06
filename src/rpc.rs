@@ -512,6 +512,33 @@ mod tests {
         );
     }
 
+    /// 互传的假数据形状同服务与同步进程：界面解析得出，截图有东西可看。
+    #[test]
+    fn mock_transfers_parse_as_service_and_record_shapes() {
+        use crate::pages::sync::transfer::{parse_live, parse_records, parse_send_peers};
+        let live = parse_live(&mock_reply("sync.status"));
+        if !wind_sync_ipc::ANY_FILE {
+            assert!(live.is_none(), "开关关时状态里没有传输列表");
+            return;
+        }
+        let live = live.expect("有传输列表");
+        assert_eq!(live.len(), 3);
+        assert!(
+            live.iter()
+                .any(|l| l.id == MOCK_TRANSFER_PENDING && l.risky)
+        );
+        let recs = parse_records(&mock_reply_with(
+            "sync.command",
+            &json!({ "op": "transfer_list" }),
+        ));
+        assert_eq!(recs.len(), 4);
+        let peers = parse_send_peers(&mock_reply_with(
+            "sync.command",
+            &json!({ "op": "clip_peers" }),
+        ));
+        assert_eq!(peers[0].0, "laptop-2x9k-1a2b", "发送用实例号");
+    }
+
     #[test]
     fn mock_sync_status_has_usage() {
         let v = mock_reply("sync.status");
@@ -1814,6 +1841,39 @@ fn mock_error(method: &str, params: &Value) -> Option<String> {
     }
 }
 
+/// 互传小窗与传输卡的样例 id（`--transfer` 截图用这个）。
+const MOCK_TRANSFER_PENDING: &str = "laptop-2x9k-1795000000000-ab12";
+
+/// `sync.status` 的 `transfers`（服务的 `TransferItem`，最近在前）。
+fn mock_transfers() -> Value {
+    let now = chrono::Utc::now().timestamp_millis();
+    json!([
+        { "id": MOCK_TRANSFER_PENDING, "name": "setup-tool.exe", "size": 48_234_496u64,
+          "peer": "笔记本", "dir": "in", "state": "pending", "done": 0,
+          "expires_at_ms": now + 272_000, "risky": true },
+        { "id": "phone-81ab-1794999990000-cd34", "name": "旅行照片.zip", "size": 157_286_400u64,
+          "peer": "Pixel 8", "dir": "in", "state": "active", "done": 62_914_560u64 },
+        { "id": "desk-7f3k-1794999900000-ef56", "name": "季度报告.pdf", "size": 2_411_724u64,
+          "peer": "笔记本", "dir": "out", "state": "done", "done": 2_411_724u64 }
+    ])
+}
+
+/// `transfer_list`（同步进程的传输记录，最近在前）。
+fn mock_transfer_records() -> Value {
+    let now = chrono::Utc::now().timestamp_millis();
+    json!([
+        { "id": "desk-7f3k-1794999900000-ef56", "dir": "out", "peer": "笔记本", "name": "季度报告.pdf",
+          "size": 2_411_724u64, "ts": now - 120_000, "state": "done", "path": "" },
+        { "id": "phone-81ab-1794990000000-aa01", "dir": "in", "peer": "Pixel 8", "name": "会议纪要.docx",
+          "size": 86_016u64, "ts": now - 3_600_000, "state": "done",
+          "path": "/home/me/Downloads/清风接收/会议纪要.docx" },
+        { "id": "laptop-2x9k-1794900000000-bb02", "dir": "in", "peer": "笔记本", "name": "安装包.msi",
+          "size": 734_003_200u64, "ts": now - 26 * 3_600_000, "state": "rejected", "path": "" },
+        { "id": "desk-7f3k-1794800000000-cc03", "dir": "out", "peer": "Pixel 8", "name": "视频素材.mp4",
+          "size": 1_288_490_188u64, "ts": now - 3 * 86_400_000, "state": "failed", "path": "" }
+    ])
+}
+
 /// 见 [`mock_error`]：`compat.*` 的 `process` 为此值时 mock 报错。
 pub(crate) const MOCK_COMPAT_FAIL_PROCESS: &str = "fail.exe";
 
@@ -2504,6 +2564,10 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
                 }
                 _ => {}
             }
+            // 互传（开发期开关开着时服务才给）：待确认的可执行文件、进行中、刚结束的各一项。
+            if wind_sync_ipc::ANY_FILE {
+                v["transfers"] = mock_transfers();
+            }
             v
         }
         "sync.getSettings"
@@ -2584,11 +2648,13 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
                 json!({ "ok": true, "host_device": "laptop-2x9k", "key_check": "mock" })
             }
             Some("clip_peers") => json!({
-                "peers": [{ "dev": "laptop-2x9k" }],
+                "peers": [{ "dev": "laptop-2x9k", "key": "laptop-2x9k-1a2b" }],
                 "pairing": [{ "dev": "phone-81ab" }],
                 "window": null
             }),
             Some("reset_remote") => json!({ "ok": true, "key": MOCK_SYNC_RESET_KEY }),
+            Some("transfer_list") => mock_transfer_records(),
+            Some("transfer_send") => json!({ "id": "desk-7f3k-1795000300000-9a9a" }),
             // 设备名册：本组三台（本机、macOS、读不出的）、另一台电脑的组、手机自成一组
             // （配置与主题只在同类设备间同步，core 的组按设备类别分）；remove_device 无状态，只回 ok。
             Some("list_devices") => {

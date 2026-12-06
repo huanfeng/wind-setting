@@ -180,7 +180,7 @@ pub(crate) fn notify_plan(saved: &Form, idx: usize) -> Option<(ClipForm, Vec<Ste
     (saved.clip.notify != n).then(|| {
         let clip = ClipForm {
             notify: n,
-            ..saved.clip
+            ..saved.clip.clone()
         };
         (clip, clip_option_steps(saved, |c| c.notify = n))
     })
@@ -192,7 +192,7 @@ pub(crate) fn advanced_plan(saved: &Form, draft_mb: f64) -> Option<(ClipForm, Ve
     (saved.clip.image_max_mb != mb).then(|| {
         let clip = ClipForm {
             image_max_mb: mb,
-            ..saved.clip
+            ..saved.clip.clone()
         };
         (clip, clip_option_steps(saved, |c| c.image_max_mb = mb))
     })
@@ -515,6 +515,7 @@ impl ClipUi {
 impl SyncUi {
     /// 已保存的设置落到剪贴板卡；开着就保证轮询线程在跑。
     pub(super) fn apply_clip_form(&self, f: &Form) {
+        self.apply_xfer_form(f);
         self.clip.enabled.set(f.clip.enabled);
         self.clip.auto_write.set(f.clip.auto_write);
         self.clip.images.set(f.clip.images);
@@ -583,6 +584,17 @@ impl SyncUi {
             .set(status_note(enabled, peers, conflict, cfg!(windows)).unwrap_or_default());
     }
 
+    /// 剪贴板设置这会儿能不能写（传输卡的接收设置也走这条路）。
+    pub(super) fn clip_can_send(&self) -> bool {
+        self.can_send_now()
+    }
+
+    /// 写一份剪贴板设置；回执成功后它成为已保存值（见 [`Self::on_clip_command`]）。
+    pub(super) fn clip_send_option(&self, clip: ClipForm, steps: Vec<Step>) {
+        self.clip.sent.set(Some(clip));
+        self.run_steps("clip", steps);
+    }
+
     fn can_send_now(&self) -> bool {
         !self.busy.get() && self.tx.borrow().is_some() && !self.login_waiting()
     }
@@ -600,7 +612,7 @@ impl SyncUi {
             ClipSwitchAct::Send(steps) if self.can_send_now() => {
                 self.clip.sent.set(Some(ClipForm {
                     enabled: false,
-                    ..saved.clip
+                    ..saved.clip.clone()
                 }));
                 self.clip.enabled.set(false);
                 self.run_steps("clip_disable", steps);
@@ -627,7 +639,7 @@ impl SyncUi {
         let has_key = self.last_status.borrow().has_key;
         self.clip.sent.set(Some(ClipForm {
             enabled: true,
-            ..saved.clip
+            ..saved.clip.clone()
         }));
         self.clip.enabled.set(true);
         self.run_steps("clip_enable", clip_enable_steps(&saved, has_key));
@@ -642,7 +654,7 @@ impl SyncUi {
         }
         self.clip.sent.set(Some(ClipForm {
             auto_write: on,
-            ..saved.clip
+            ..saved.clip.clone()
         }));
         self.run_steps("clip", clip_option_steps(&saved, |c| c.auto_write = on));
     }
@@ -656,7 +668,7 @@ impl SyncUi {
         }
         self.clip.sent.set(Some(ClipForm {
             images: on,
-            ..saved.clip
+            ..saved.clip.clone()
         }));
         self.run_steps("clip", clip_option_steps(&saved, |c| c.images = on));
     }
@@ -717,7 +729,7 @@ impl SyncUi {
             // 设置可能已写下而密钥没生成：静默收回（只留「开启剪贴板同步失败」一条提示）
             self.clip.sent.set(Some(ClipForm {
                 enabled: false,
-                ..saved.clip
+                ..saved.clip.clone()
             }));
             self.run_steps(
                 ROLLBACK_OP,

@@ -57,6 +57,26 @@ pub fn parse_compat_request(argv: &[String]) -> bool {
     false
 }
 
+/// 互传确认小窗的请求 id（`--transfer <id>` / `--transfer=<id>`）。只在 `ANY_FILE` 开启时认；
+/// id 来自对端，不合 [`wind_sync_ipc::transfer_id_is_plain`] 的一律不认。
+pub fn parse_transfer(argv: &[String]) -> Option<String> {
+    if !wind_sync_ipc::ANY_FILE {
+        return None;
+    }
+    let mut it = argv.iter();
+    while let Some(a) = it.next() {
+        let id = if let Some(v) = a.strip_prefix("--transfer=") {
+            v
+        } else if a == "--transfer" {
+            it.next()?.as_str()
+        } else {
+            continue;
+        };
+        return wind_sync_ipc::transfer_id_is_plain(id).then(|| id.to_string());
+    }
+    None
+}
+
 /// 从 argv 提取协议 URL(`windinput://` 前缀,大小写不敏感)。
 pub fn parse_protocol(argv: &[String]) -> Option<String> {
     argv.iter()
@@ -228,6 +248,36 @@ mod tests {
 
     fn a(s: &[&str]) -> Vec<String> {
         s.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[cfg(feature = "any-file")]
+    #[test]
+    fn transfer_id_is_taken_only_when_plain() {
+        assert_eq!(
+            parse_transfer(&a(&["wind_setting", "--transfer", "desk-1-ab12"])),
+            Some("desk-1-ab12".to_string())
+        );
+        assert_eq!(
+            parse_transfer(&a(&["x", "--transfer=a_b.c"])),
+            Some("a_b.c".to_string())
+        );
+        assert_eq!(parse_transfer(&a(&["x", "--transfer"])), None, "缺值");
+        assert_eq!(parse_transfer(&a(&["x", "--transfer", "-x"])), None);
+        assert_eq!(parse_transfer(&a(&["x", "--transfer", "a b"])), None);
+        assert_eq!(parse_transfer(&a(&["x", "--transfer", "../x"])), None);
+        assert_eq!(parse_transfer(&a(&["x", "--page", "sync"])), None);
+        assert_eq!(
+            parse_target(&a(&["x", "--transfer", "t-1"])),
+            None,
+            "不是切页"
+        );
+    }
+
+    /// 开关关着：`--transfer` 一律不认（与没有这个参数时一样）。
+    #[cfg(not(feature = "any-file"))]
+    #[test]
+    fn transfer_arg_is_ignored_without_feature() {
+        assert_eq!(parse_transfer(&a(&["x", "--transfer", "t-1"])), None);
     }
 
     #[test]

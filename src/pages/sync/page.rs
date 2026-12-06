@@ -86,11 +86,28 @@ pub fn build_page(_app: &Rc<RefCell<AppState>>, state: &AppState) -> Vec<Card> {
         content_card(&ui),
         security_card(&ui),
     ];
-    NAV.iter()
+    let mut out: Vec<Card> = NAV
+        .iter()
         .zip(cards)
         .enumerate()
         .map(|(i, (name, el))| (Some(*name), el, vis(move || card_shown(i, cfg.get()))))
-        .collect()
+        .collect();
+    // 互传文件（开发期开关）：紧跟剪贴板卡，同它一样不需要存储
+    if wind_sync_ipc::ANY_FILE {
+        out.insert(
+            super::clip::NAV_IDX + 1,
+            (
+                Some(super::transfer::NAV_NAME),
+                anchor::wrap(
+                    super::transfer::transfer_card(&ui),
+                    super::transfer::ANCHOR,
+                    state.jump,
+                ),
+                vis(|| true),
+            ),
+        );
+    }
+    out
 }
 
 fn vis(f: impl Fn() -> bool + 'static) -> Vis {

@@ -69,6 +69,7 @@ mod theme_follow;
 mod theme_gallery;
 #[allow(dead_code)]
 mod theme_import;
+mod transfer_window;
 mod tsf_log;
 #[allow(dead_code)]
 mod update;
@@ -103,6 +104,8 @@ pub enum UiRequest {
     OpenCompatWindow,
     /// 重新开出主窗（主窗已关、词库窗还开着时点「设置」）。
     OpenMainWindow,
+    /// 打开（或前置）互传确认小窗（二次实例带 `--transfer <id>`）。
+    OpenTransferWindow(String),
 }
 
 /// 设置窗尺寸。`App::new` 与主窗重建两条路共用一份，免得各写各的、改一边漏一边。
@@ -179,8 +182,12 @@ fn main_window_single_key(dict_as_main: bool) -> &'static str {
 ///
 /// 词库 / 兼容窗当首窗时不挂：之后开出的设置主窗由 [`open_main_window`] 自挂一份，
 /// 两份同时跑就是每 2 秒取两次。
-fn app_hosts_settings_shell(dict_as_main: bool, compat_as_main: bool) -> bool {
-    !dict_as_main && !compat_as_main
+fn app_hosts_settings_shell(
+    dict_as_main: bool,
+    compat_as_main: bool,
+    transfer_as_main: bool,
+) -> bool {
+    !dict_as_main && !compat_as_main && !transfer_as_main
 }
 
 /// 主窗的窗口级快捷键处理器。绑定表与分派都在 `shortcuts`——加一条快捷键在那里加一行即可。
@@ -447,9 +454,24 @@ fn main() {
     if compat_as_main {
         app_state.borrow().mark_main_window_closed();
     }
+    // `--transfer <id>`（服务拉起的互传确认）同理：`App` 的窗口就是那个小窗，不建设置窗。
+    let transfer_as_main = if dict_as_main || compat_as_main {
+        None
+    } else {
+        cli::parse_transfer(&args)
+    };
+    if transfer_as_main.is_some() {
+        app_state.borrow().mark_main_window_closed();
+    }
     // 标题与尺寸都跟着这一趟承载的界面走：设置窗要多留一栏二级导航的宽度，词库窗不要
     // （见 [`DICT_W`]）。此前两者同尺寸，只有标题在这里分叉。
-    let (title, (win_w, win_h), (win_min_w, win_min_h)) = if compat_as_main {
+    let (title, (win_w, win_h), (win_min_w, win_min_h)) = if transfer_as_main.is_some() {
+        (
+            transfer_window::TITLE,
+            (transfer_window::W, transfer_window::H),
+            (transfer_window::W, transfer_window::H),
+        )
+    } else if compat_as_main {
         (
             compat_window::TITLE,
             (COMPAT_W, COMPAT_H),
@@ -467,10 +489,12 @@ fn main() {
     memstat::mark("[App::new 前]");
     let app = App::new(title, win_w, win_h)
         // 单例键要跟着这一趟承载的界面走（见 `main_window_single_key`）。
-        .single_window(if compat_as_main {
-            compat_window::SINGLE_KEY
+        .single_window(if let Some(id) = &transfer_as_main {
+            transfer_window::single_key(id)
+        } else if compat_as_main {
+            compat_window::SINGLE_KEY.to_string()
         } else {
-            main_window_single_key(dict_as_main)
+            main_window_single_key(dict_as_main).to_string()
         })
         .frameless()
         .centered()
@@ -521,6 +545,9 @@ fn main() {
         } else if cli::parse_compat_request(&argv) {
             // 应用兼容不是主窗的一页，走开窗；单例键已存在时（含它承载在 App 窗口里）只是激活。
             single_instance_state.borrow().request_compat_window();
+        } else if let Some(id) = cli::parse_transfer(&argv) {
+            // 互传确认小窗：同一 id 只前置已有的那个（单例键见 `transfer_window::single_key`）。
+            single_instance_state.borrow().request_transfer_window(id);
         } else if let Some(idx) = cli::parse_target(&argv) {
             let st = single_instance_state.borrow();
             // 已运行的实例通常方案列表早已就绪，深链会立即生效；若恰好撞上启动
@@ -543,9 +570,12 @@ fn main() {
         //
         // 主窗还在的话这里什么都不做：单实例监听自己会把它拉到前台。
         //
-        // 要的是应用兼容窗时不重建：用户没要设置窗，多冒一个只会添乱。
+        // 要的是应用兼容窗或互传小窗时不重建：用户没要设置窗，多冒一个只会添乱。
         let st = single_instance_state.borrow();
-        if st.main_window_closed.get() && !cli::parse_compat_request(&argv) {
+        if st.main_window_closed.get()
+            && !cli::parse_compat_request(&argv)
+            && cli::parse_transfer(&argv).is_none()
+        {
             st.request_main_window();
         }
     });
@@ -665,6 +695,7 @@ fn main() {
                 open_main_window(ctx, &ui_state);
             }
         }
+        UiRequest::OpenTransferWindow(id) => transfer_window::open(ctx, &ui_state, &id),
     });
     app_state.borrow().set_ui_tx(ui_tx);
 
@@ -717,7 +748,12 @@ fn main() {
         }
     }
 
-    let ui = if compat_as_main {
+    let ui = if let Some(id) = &transfer_as_main {
+        // 同应用兼容窗：不建设置外壳，静态色控件与界面细节信号要自己注册。
+        crate::widgets::init_dark_sig(app_state.borrow().dark);
+        crate::widgets::init_look(app_state.borrow().look);
+        transfer_window::build_content(app_state.clone(), id)
+    } else if compat_as_main {
         // 同词库窗：不建设置外壳，静态色控件的亮暗双态要自己补上。
         crate::widgets::init_dark_sig(app_state.borrow().dark);
         // 界面细节信号同理：不注册的话卡片拿到孤立的缺省信号，不跟随 `[ui.look]`。
@@ -756,7 +792,11 @@ fn main() {
     // `open_main_window` 里另挂一份）。对话框关着或没勾时回调什么都不做——不写信号就不出帧
     // （见 `App::on_interval` 的文档），代价只是每 2 秒一次平台定时器唤醒。
     // 首窗不是设置主窗时不挂，保证任何时刻只有一份（见 `app_hosts_settings_shell`）。
-    if app_hosts_settings_shell(dict_as_main, compat_as_main) {
+    if transfer_as_main.is_some() {
+        // 小窗走秒（倒计时）与定时重读状态；它当首窗时设置主窗的诊断定时器不挂。
+        app = app.on_interval(transfer_window::TICK, transfer_window::ticker(&app_state));
+    }
+    if app_hosts_settings_shell(dict_as_main, compat_as_main, transfer_as_main.is_some()) {
         let tick_state = app_state.clone();
         app = app.on_interval(pages::memory::TICK, move |_ctx| {
             pages::memory::on_tick(&tick_state)
@@ -795,8 +835,8 @@ fn main() {
             st.dict_mgr.end_all_edits();
             return true;
         }
-        // 应用兼容窗的改动即时落盘，同样没有「未保存改动」。
-        if compat_as_main {
+        // 应用兼容窗的改动即时落盘，同样没有「未保存改动」；互传小窗关掉不等于拒绝，直接放行。
+        if compat_as_main || transfer_as_main.is_some() {
             return true;
         }
         // 清单只算一次，它自己就是守卫的判据（同子窗那份）。
@@ -1174,9 +1214,10 @@ mod tests {
     /// 之后开出的主窗由 `open_main_window` 自挂一份，两份同时跑就是每 2 秒取两次。
     #[test]
     fn app_level_memory_tick_only_when_first_window_is_settings() {
-        assert!(app_hosts_settings_shell(false, false));
-        assert!(!app_hosts_settings_shell(true, false));
-        assert!(!app_hosts_settings_shell(false, true));
+        assert!(app_hosts_settings_shell(false, false, false));
+        assert!(!app_hosts_settings_shell(true, false, false));
+        assert!(!app_hosts_settings_shell(false, true, false));
+        assert!(!app_hosts_settings_shell(false, false, true));
     }
 
     #[test]
