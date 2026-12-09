@@ -4513,12 +4513,15 @@ mod trigger_conflict_tests {
         assert!(msg.contains("翻页键"));
         assert!(msg.contains("以词定字"));
 
-        // tab(高亮移动) 与 shift_tab(翻页) 归一后应冲突。
-        let cfg2 = Config::from_value(json!({
-            "keys": { "highlight_keys": ["tab"], "page_keys": ["shift_tab"] }
-        }));
-        let msg2 = check_candidate_key_conflicts(&cfg2).expect("tab/shift_tab 应冲突");
-        assert!(msg2.contains("Tab"));
+        // 同一对物理键同时用于高亮移动与翻页时，警告应指出具体按键。
+        for (highlight, page, label) in [("tab", "shift_tab", "Tab"), ("arrows", "arrows", "↑↓")]
+        {
+            let cfg = Config::from_value(json!({
+                "keys": { "highlight_keys": [highlight], "page_keys": [page] }
+            }));
+            let msg = check_candidate_key_conflicts(&cfg).expect("高亮移动与翻页应冲突");
+            assert!(msg.contains(label), "实际提示：{msg}");
+        }
 
         // 跨域不算冲突：触发键 ; 与 候选次选键 ; ' 分属不同场景，不应报冲突。
         let cfg3 = Config::from_value(json!({

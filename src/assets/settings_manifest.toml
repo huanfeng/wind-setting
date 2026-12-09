@@ -2967,10 +2967,13 @@ group = "keys"
 section = "候选操作"
 type = "checkbox_group"
 label = "高亮移动按键"
-hint = "在候选列表中移动选中项"
+hint = "在候选列表中移动选中项。启用 ← → 后，仍可用 Ctrl+← / Ctrl+→ 移动编码区光标。"
 [[items.options]]
 value = "arrows"
 label = "方向键 ↑ ↓"
+[[items.options]]
+value = "left_right"
+label = "方向键 ← →"
 [[items.options]]
 value = "tab"
 label = "Tab / Shift+Tab"
@@ -2981,7 +2984,7 @@ group = "keys"
 section = "候选操作"
 type = "checkbox_group"
 label = "翻页快捷键"
-hint = "同时启用多组翻页键"
+hint = "可同时启用多组翻页键。使用 ↑ ↓ 翻页时，请取消勾选高亮移动中的方向键 ↑ ↓。"
 [[items.options]]
 value = "pageupdown"
 label = "PageUp / PageDown"
@@ -2997,6 +3000,9 @@ label = "Shift+Tab / Tab"
 [[items.options]]
 value = "comma_period"
 label = "逗号/句号 , ."
+[[items.options]]
+value = "arrows"
+label = "方向键 ↑ ↓"
 
 [[items]]
 key = "keys.select_char_keys"
