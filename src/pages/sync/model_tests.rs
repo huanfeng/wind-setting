@@ -2161,7 +2161,7 @@ fn first_enable_needs_confirmation_and_sends_nothing() {
 
 #[test]
 fn confirmed_enable_without_key_writes_settings_then_creates_local_key() {
-    // 同步进程只在「同步剪贴板」开着时才会被拉起：先写设置，再生成本地密钥
+    // 同步进程只在「设备互联」开着时才会被拉起：先写设置，再生成本地密钥
     let steps = clip_enable_steps(&clip_form(false), false);
     assert_eq!(steps.len(), 2);
     assert_eq!(steps[0].0, "sync.setSettings");

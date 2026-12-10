@@ -342,7 +342,7 @@ fn pair_note_conditions() {
     assert_eq!(pair_note(KeyState::Circle, 0), "");
     assert_eq!(
         SHARED_KEY_NOTE,
-        "已通过文件同步共用同一把密钥，同一局域网内的设备开启「同步剪贴板」后会自动互通。"
+        "已通过文件同步共用同一把密钥，同一局域网内的设备开启「设备互联」后会自动互通。"
     );
 
     let ui = SyncUi::new();
@@ -648,7 +648,7 @@ fn clip_options_are_loaded_from_saved_settings() {
         },
         ..Form::default()
     });
-    assert_eq!(ui.clip.notify.get(), 1, "简短");
+    assert!(ui.clip.text.get() && ui.clip.files.get(), "子开关缺省开");
     assert!(ui.clip.enabled.get() && ui.clip.auto_write.get());
     assert!(!ui.clip.images.get(), "图片默认关");
     ui.apply_form(&Form {
@@ -667,7 +667,7 @@ fn clip_options_are_loaded_from_saved_settings() {
 
 #[test]
 fn images_hint_names_lan_only_and_points_to_advanced() {
-    assert!(IMAGES_DESC.contains("局域网") && IMAGES_DESC.contains("高级选项"));
+    assert!(IMAGES_DESC.contains("局域网") && IMAGES_DESC.contains("更多选项"));
     assert!(!ROW_IMAGES.is_empty());
     assert!(IMAGE_MAX_HINT.contains("同一局域网") && IMAGE_MAX_HINT.contains("大图"));
     assert!(!IMAGE_MAX_HINT.contains("帧"), "不再说受传输帧限制");
@@ -686,27 +686,42 @@ fn saved_on() -> Form {
     }
 }
 
-/// 换档只改 `notify`，其余剪贴板字段原样随整份设置写出；同档不写。
+/// 更多选项里换接收提示档：只改 `notify`，其余剪贴板字段原样随整份设置写出；同档同上限不写。
 #[test]
 fn notify_choice_is_saved_with_the_other_clip_fields() {
-    let (clip, steps) = notify_plan(&saved_on(), 2).expect("换档要写");
+    let (clip, steps) =
+        advanced_plan(&saved_on(), CLIP_IMAGE_DEFAULT_MB as f64, 2).expect("换档要写");
     assert_eq!(clip.notify, ClipNotify::Off);
     let c = &steps[0].1["settings"]["clip"];
     assert_eq!(c["notify"], "off");
     assert_eq!(c["enabled"], true);
     assert_eq!(c["auto_write"], true);
-    assert!(notify_plan(&saved_on(), 0).is_none(), "同档不写");
+    assert!(
+        advanced_plan(&saved_on(), CLIP_IMAGE_DEFAULT_MB as f64, 0).is_none(),
+        "同档同上限不写"
+    );
 }
 
-/// 没接通道（或忙）时分段退回已保存的档位。
+/// 两个子开关即点即存：只改自己，总开关与其余字段原样；没接通道时退回已保存的值。
 #[test]
-fn notify_choice_reverts_when_it_cannot_be_sent() {
+fn sub_switches_save_alone_and_revert_when_unsendable() {
+    let steps = clip_option_steps(&saved_on(), |c| c.text = false);
+    let c = &steps[0].1["settings"]["clip"];
+    assert_eq!(c["text"], false);
+    assert!(c.get("files").is_none(), "文件互传仍是缺省（开），不写出");
+    assert_eq!(c["enabled"], true);
+    let steps = clip_option_steps(&saved_on(), |c| c.files = false);
+    assert_eq!(steps[0].1["settings"]["clip"]["files"], false);
+
     let ui = SyncUi::new();
     ui.apply_form(&saved_on());
     *ui.saved.borrow_mut() = saved_on();
-    ui.clip.notify.set(1);
-    ui.set_clip_notify(1);
-    assert_eq!(ui.clip.notify.get(), 0);
+    ui.clip.text.set(false);
+    ui.set_clip_text(false);
+    assert!(ui.clip.text.get(), "发不出去，退回已保存的开");
+    ui.clip.files.set(false);
+    ui.set_clip_files(false);
+    assert!(ui.clip.files.get());
     assert!(!ui.busy.get());
 }
 
@@ -715,16 +730,16 @@ fn notify_choice_reverts_when_it_cannot_be_sent() {
 #[test]
 fn advanced_plan_clamps_and_skips_unchanged() {
     let saved = saved_on();
-    let (clip, steps) = advanced_plan(&saved, 500.0).unwrap();
+    let (clip, steps) = advanced_plan(&saved, 500.0, 0).unwrap();
     assert_eq!(clip.image_max_mb, 200);
     assert_eq!(steps[0].1["settings"]["clip"]["image_max_mb"], 200);
     assert_eq!(steps[0].1["settings"]["clip"]["auto_write"], true);
-    assert_eq!(advanced_plan(&saved, 0.0).unwrap().0.image_max_mb, 1);
-    assert!(advanced_plan(&saved, 50.2).is_none(), "取整后没变不写");
+    assert_eq!(advanced_plan(&saved, 0.0, 0).unwrap().0.image_max_mb, 1);
+    assert!(advanced_plan(&saved, 50.2, 0).is_none(), "取整后没变不写");
     // 改回缺省值：写出时省略该项
     let mut big = saved.clone();
     big.clip.image_max_mb = 120;
-    let (_, steps) = advanced_plan(&big, 50.0).unwrap();
+    let (_, steps) = advanced_plan(&big, 50.0, 0).unwrap();
     assert!(steps[0].1["settings"]["clip"].get("image_max_mb").is_none());
 }
 
@@ -860,42 +875,6 @@ fn pick_effect_settles_after_opening_the_join_dialog() {
     );
 }
 
-/// 模拟 `notify_watch`：版本变了就以当前值调一次 `set_clip_notify`，回 `n` 帧里触发了几次。
-fn notify_frames(ui: &SyncUi, last: &mut u64, n: usize) -> usize {
-    let mut fired = 0;
-    for _ in 0..n {
-        let v = ui.clip.notify.version();
-        if v != *last {
-            *last = v;
-            fired += 1;
-            ui.set_clip_notify(ui.clip.notify.get());
-        }
-    }
-    fired
-}
-
-/// 载入设置、保存成功回填、发不出去退回：「接收提示」的 effect 都要在一两帧内静止，不能自己喂自己。
-#[test]
-fn notify_effect_settles_after_loading_and_saving() {
-    let ui = SyncUi::new();
-    let mut f = saved_on();
-    f.clip.notify = ClipNotify::Brief;
-    *ui.saved.borrow_mut() = f.clone();
-    let mut last = ui.clip.notify.version();
-    ui.apply_form(&f);
-    let mut total = notify_frames(&ui, &mut last, 5);
-    // 选项保存成功后的回填（apply_clip_form 再写一遍同值）
-    ui.clip.sent.set(Some(f.clip));
-    ui.on_clip_command("clip", true);
-    total += notify_frames(&ui, &mut last, 5);
-    // 用户换档但发不出去（没接通道）：退回已保存的档位
-    ui.clip.notify.set(2);
-    total += notify_frames(&ui, &mut last, 5);
-    assert!(total <= 3, "effect 触发了 {total} 次，应很快静止");
-    assert_eq!(notify_frames(&ui, &mut last, 10), 0, "静止后不再触发");
-    assert_eq!(ui.clip.notify.get(), 1, "退回已保存的简短");
-}
-
 // ───────────────────────────── 后台回执要整窗重画 ─────────────────────────────
 
 /// 跑一条后台回执（与 `App::channel` 回调同一入口），返回它请求的重绘范围。
@@ -1007,4 +986,17 @@ mod status_row_layout {
             );
         }
     }
+}
+
+/// 子开关缺省开：旧设置（没有这两项）读成开；关掉才写出，读回来仍是关。
+#[test]
+fn sub_switches_read_default_on_and_write_only_when_off() {
+    let f = Form::from_settings(&json!({"clip": {"enabled": true}}));
+    assert!(f.clip.text && f.clip.files);
+    assert!(f.to_settings()["clip"].get("text").is_none());
+    let mut off = f.clone();
+    off.clip.text = false;
+    off.clip.files = false;
+    let back = Form::from_settings(&off.to_settings());
+    assert!(!back.clip.text && !back.clip.files);
 }

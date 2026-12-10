@@ -57,6 +57,38 @@ pub fn parse_compat_request(argv: &[String]) -> bool {
     false
 }
 
+/// 互传确认小窗的请求 id（`--transfer <id>` / `--transfer=<id>`）。只在 `ANY_FILE` 开启时认；
+/// id 来自对端，不合 [`wind_sync_ipc::transfer_id_is_plain`] 的一律不认。
+pub fn parse_transfer(argv: &[String]) -> Option<String> {
+    if !wind_sync_ipc::ANY_FILE {
+        return None;
+    }
+    let mut it = argv.iter();
+    while let Some(a) = it.next() {
+        let id = if let Some(v) = a.strip_prefix("--transfer=") {
+            v
+        } else if a == "--transfer" {
+            it.next()?.as_str()
+        } else {
+            continue;
+        };
+        return wind_sync_ipc::transfer_id_is_plain(id).then(|| id.to_string());
+    }
+    None
+}
+
+/// argv 里带了 `--transfer`（不论开关、不论 id 是否合规）。
+pub fn has_transfer_arg(argv: &[String]) -> bool {
+    argv.iter()
+        .any(|a| a == "--transfer" || a.starts_with("--transfer="))
+}
+
+/// 带了 `--transfer` 却开不出小窗（本构建没开开关，或 id 不合规）：没有设置进程可转交时直接退出，
+/// 不能因为服务那边开着开关就冷启动出整个设置窗。
+pub fn transfer_without_window(argv: &[String]) -> bool {
+    has_transfer_arg(argv) && parse_transfer(argv).is_none()
+}
+
 /// 从 argv 提取协议 URL(`windinput://` 前缀,大小写不敏感)。
 pub fn parse_protocol(argv: &[String]) -> Option<String> {
     argv.iter()
@@ -237,6 +269,49 @@ mod tests {
 
     fn a(s: &[&str]) -> Vec<String> {
         s.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[cfg(feature = "any-file")]
+    #[test]
+    fn transfer_id_is_taken_only_when_plain() {
+        assert_eq!(
+            parse_transfer(&a(&["wind_setting", "--transfer", "desk-1-ab12"])),
+            Some("desk-1-ab12".to_string())
+        );
+        assert_eq!(
+            parse_transfer(&a(&["x", "--transfer=a_b.c"])),
+            Some("a_b.c".to_string())
+        );
+        assert_eq!(parse_transfer(&a(&["x", "--transfer"])), None, "缺值");
+        assert_eq!(parse_transfer(&a(&["x", "--transfer", "-x"])), None);
+        assert_eq!(parse_transfer(&a(&["x", "--transfer", "a b"])), None);
+        assert_eq!(parse_transfer(&a(&["x", "--transfer", "../x"])), None);
+        assert_eq!(parse_transfer(&a(&["x", "--page", "sync"])), None);
+        assert_eq!(
+            parse_target(&a(&["x", "--transfer", "t-1"])),
+            None,
+            "不是切页"
+        );
+    }
+
+    /// 开关关着：`--transfer` 不开小窗，进程直接退出（不冷启动整个设置窗）。
+    #[cfg(not(feature = "any-file"))]
+    #[test]
+    fn transfer_arg_is_ignored_without_feature() {
+        assert_eq!(parse_transfer(&a(&["x", "--transfer", "t-1"])), None);
+        assert!(transfer_without_window(&a(&["x", "--transfer", "t-1"])));
+        assert!(transfer_without_window(&a(&["x", "--transfer=t-1"])));
+        assert!(!transfer_without_window(&a(&["x", "--page", "sync"])));
+    }
+
+    /// 开关开着：合规 id 开小窗；不合规的同样直接退出。
+    #[cfg(feature = "any-file")]
+    #[test]
+    fn bad_transfer_id_exits_without_window() {
+        assert!(!transfer_without_window(&a(&["x", "--transfer", "t-1"])));
+        assert!(transfer_without_window(&a(&["x", "--transfer", "-bad"])));
+        assert!(transfer_without_window(&a(&["x", "--transfer"])));
+        assert!(!transfer_without_window(&a(&["x"])));
     }
 
     #[test]

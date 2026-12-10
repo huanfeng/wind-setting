@@ -2968,6 +2968,13 @@ impl AppState {
         }
     }
 
+    /// 请求开互传确认小窗（二次实例带 `--transfer <id>`）。本回调拿不到 ctx，经通道让 UI 线程开。
+    pub fn request_transfer_window(&self, id: String) {
+        if let Some(tx) = self.ui_tx.borrow().clone() {
+            let _ = tx.send(crate::UiRequest::OpenTransferWindow(id));
+        }
+    }
+
     /// 取走「该开词库窗了」这个请求（取一次即清）。
     pub fn take_dict_window_request(&self) -> bool {
         self.pending_dict_window.replace(false)

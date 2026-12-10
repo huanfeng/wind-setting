@@ -480,7 +480,7 @@ const HANDWRITTEN: &[Handwritten] = &[
     // 锚点即 `pages::extensions::ANCHOR`；扩展自己的选项运行时才知道，索引只收卡片入口。
     Handwritten { id: "advanced:extensions", anchor: "advanced:extensions", page: "advanced", title: "扩展程序", section: "扩展程序（实验性）", keywords: "扩展程序 实验性 插件 按键音 音效 朗读 extension plugin", feature: "extensions" },
     // 锚点即 `pages::sync::ANCHOR`。
-    Handwritten { id: "sync", anchor: "sync", page: "sync", title: "数据同步", section: "服务器", keywords: "同步 云同步 官方同步 账号中心 已用空间 服务器 webdav s3 备份 多设备 同步密钥 配置文本 导入配置文本 导出配置文本 重新配置 更换存储 清除同步配置 加密 剪贴板同步 同步剪贴板 局域网 配对 添加设备 加入设备 sync", feature: "sync" },
+    Handwritten { id: "sync", anchor: "sync", page: "sync", title: "数据同步", section: "服务器", keywords: "同步 云同步 官方同步 账号中心 已用空间 服务器 webdav s3 备份 多设备 同步密钥 配置文本 导入配置文本 导出配置文本 重新配置 更换存储 清除同步配置 加密 设备互联 剪贴板同步 同步剪贴板 局域网 配对 添加设备 加入设备 sync", feature: "sync" },
     // 两条都落在「内存占用」那一行（「诊断信息…」按钮所在行）；锚点即 `pages::memory::ANCHOR`。
     Handwritten { id: "advanced:memory", anchor: "advanced:memory", page: "advanced", title: "内存占用", section: "性能与诊断", keywords: "内存 诊断 复制 反馈 占用 方案 memory", feature: "memory" },
     Handwritten { id: "advanced:diagnostics", anchor: "advanced:memory", page: "advanced", title: "诊断信息", section: "性能与诊断", keywords: "内存 复制 反馈 自动刷新 排查 diagnostics", feature: "memory" },
@@ -506,9 +506,21 @@ fn page_label(page: &str) -> &'static str {
     }
 }
 
+/// 同步页的传输卡（互传文件，开发期开关 `ANY_FILE` 开着才有这张卡，也才进索引）。
+const TRANSFER_ENTRY: Handwritten = Handwritten {
+    id: "sync:transfer",
+    anchor: "sync:transfer",
+    page: "sync",
+    title: "文件互传",
+    section: "文件互传",
+    keywords: "设备互联 互传 互传文件 发送文件 接收文件 接收目录 接收设置 自动接收上限 单文件上限 传输记录 transfer",
+    feature: "sync",
+};
+
 fn handwritten_entries(manifest: &Manifest) -> Vec<SearchEntry> {
     HANDWRITTEN
         .iter()
+        .chain(wind_sync_ipc::ANY_FILE.then_some(&TRANSFER_ENTRY))
         // 被定制版 `feature:` 藏掉的卡片：页面上没有落点，搜到了点过去什么都没有。
         .filter(|h| h.feature.is_empty() || !manifest.feature_hidden(h.feature))
         .filter(|h| {

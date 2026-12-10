@@ -460,7 +460,15 @@ mod tests {
             ),
             ("memory", &["advanced:memory", "advanced:diagnostics"]),
             ("softkeyboard", &["input:softkeyboard"]),
-            ("sync", &["sync"]),
+            // 传输卡（开发期开关开着才有）在同步页里，随 `feature:sync` 一起藏
+            (
+                "sync",
+                if wind_sync_ipc::ANY_FILE {
+                    &["sync", "sync:transfer"]
+                } else {
+                    &["sync"]
+                },
+            ),
             ("update_check", &["about:update"]),
         ];
         for (feature, gone) in cases {

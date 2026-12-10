@@ -36,7 +36,7 @@ fn layout_texts_follow_the_spec() {
     use super::page::*;
     assert_eq!(
         NAV,
-        ["服务器", "剪贴板", "状态", "本机", "设备", "内容", "安全"]
+        ["服务器", "设备互联", "状态", "本机", "设备", "内容", "安全"]
     );
     assert_eq!(
         (ROW_KEY, KEY_DESC),

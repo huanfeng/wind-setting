@@ -42,6 +42,7 @@ mod clip;
 mod dialogs;
 pub(crate) mod model;
 mod page;
+pub(crate) mod transfer;
 mod wizard;
 
 use std::cell::{Cell, RefCell};
@@ -85,6 +86,16 @@ pub enum SyncMsg {
         epoch: u64,
         result: Result<Value, String>,
     },
+    /// 互传：一条 `transfer_*` 命令的回执（发送时 `id` 为空）。
+    Transfer {
+        op: &'static str,
+        id: String,
+        result: Result<Value, String>,
+    },
+    /// 互传：`transfer_list` 的回执。
+    TransferList(Result<Value, String>),
+    /// 互传：发送框要的同圈在线设备（`clip_peers`）。
+    TransferPeers(Result<Value, String>),
 }
 
 /// 同步间隔的保存：与其他命令一样占 busy，保证 setSettings 一条接一条。
@@ -360,6 +371,8 @@ pub struct SyncUi {
     inline_rpc: Rc<Cell<bool>>,
     /// 剪贴板同步卡与它的配对对话框（见 [`clip`]）。
     clip: clip::ClipUi,
+    /// 互传文件的传输卡与确认小窗（见 [`transfer`]，仅 `ANY_FILE`）。
+    pub(crate) xfer: transfer::XferUi,
     /// 打开钩子：改号（Task 3）、更换组（Task 3）、确认身份（Task 4）的对话框挂在这些信号上。
     rename_dialog: Signal<bool>,
     group_dialog: Signal<bool>,
@@ -557,6 +570,7 @@ impl SyncUi {
             link_official: signal(false),
             inline_rpc: Rc::new(Cell::new(false)),
             clip: clip::ClipUi::new(),
+            xfer: transfer::XferUi::new(),
             rename_dialog: signal(false),
             group_dialog: signal(false),
             identity_dialog: signal(false),
@@ -590,6 +604,7 @@ impl SyncUi {
         } else {
             self.refresh();
         }
+        self.refresh_transfer_list();
     }
 
     /// mock 下当场取齐：截图的合成点击发生在首几帧，要落在已加载好的页面上。
@@ -615,6 +630,11 @@ impl SyncUi {
         // 截图核对用的跳步钩子：只在 mock 下读，真实构建走不到这里。
         if let Ok(to) = std::env::var("WIND_RPC_MOCK_SYNC_WIZ") {
             self.mock_wizard_jump(&to);
+        }
+        if wind_sync_ipc::ANY_FILE
+            && let Ok(to) = std::env::var("WIND_RPC_MOCK_SYNC_XFER")
+        {
+            self.mock_transfer_jump(&to);
         }
     }
 
@@ -778,6 +798,7 @@ impl SyncUi {
         self.update_residue();
         self.check_link_landed();
         self.on_login_status(s.login.as_ref());
+        self.apply_transfers(v);
     }
 
     /// 存储卡「已用空间」与官方同步的账号行：官方同步看账号用量，其余看本机统计。
@@ -1040,9 +1061,16 @@ impl SyncUi {
                 self.devices_err.set(t);
                 self.schedule_link_recheck();
             }
-            SyncMsg::Settings(Err(e)) | SyncMsg::Status(Err(e)) => {
+            SyncMsg::Settings(Err(e)) => {
                 self.phase.set(format!("无法连接输入法服务：{e}"));
             }
+            SyncMsg::Status(Err(e)) => {
+                self.xfer_status_error(&e);
+                self.phase.set(format!("无法连接输入法服务：{e}"));
+            }
+            SyncMsg::Transfer { op, id, result } => self.on_transfer_msg(ctx, op, &id, result),
+            SyncMsg::TransferList(r) => self.on_transfer_list(r),
+            SyncMsg::TransferPeers(r) => self.on_send_peers(r),
             SyncMsg::Command { op, result } => {
                 self.busy.set(false);
                 let mut o = outcome(&op, &result);

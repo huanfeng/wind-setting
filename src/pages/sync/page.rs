@@ -18,7 +18,7 @@ use crate::widgets::{
 pub type Card = (Option<&'static str>, Element, Vis);
 
 /// 二级导航与卡片标题；未配置时只显示第一项。
-pub(super) const NAV: [&str; 7] = ["服务器", "剪贴板", "状态", "本机", "设备", "内容", "安全"];
+pub(super) const NAV: [&str; 7] = ["服务器", "设备互联", "状态", "本机", "设备", "内容", "安全"];
 /// 内容卡标题；二级导航里叫「内容」。
 pub(super) const CONTENT_TITLE: &str = "同步内容";
 pub(super) const BTN_MODIFY: &str = "修改…";
@@ -63,7 +63,7 @@ pub(super) fn wizard_button(configured: bool) -> &'static str {
     }
 }
 
-/// 第 `i` 张卡是否显示：未配置时只有服务器卡与剪贴板卡（剪贴板同步不需要存储），
+/// 第 `i` 张卡是否显示：未配置时只有服务器卡与设备互联卡（设备互联不需要存储），
 /// 其余卡里没有能操作的东西。
 pub(super) fn card_shown(i: usize, configured: bool) -> bool {
     i == 0 || i == super::clip::NAV_IDX || configured
@@ -79,18 +79,41 @@ pub fn build_page(_app: &Rc<RefCell<AppState>>, state: &AppState) -> Vec<Card> {
     // 定长数组：卡数与 NAV 不一致时编译不过，zip 不会悄悄截断。
     let cards: [Element; NAV.len()] = [
         anchor::wrap(server_card(&ui), ANCHOR, state.jump),
-        super::clip::clip_card(&ui, state.tab),
+        super::clip::hub_card(&ui, state.tab),
         status_card(&ui),
         self_card(&ui),
         devices_card(&ui),
         content_card(&ui),
         security_card(&ui),
     ];
-    NAV.iter()
+    let mut out: Vec<Card> = NAV
+        .iter()
         .zip(cards)
         .enumerate()
         .map(|(i, (name, el))| (Some(*name), el, vis(move || card_shown(i, cfg.get()))))
-        .collect()
+        .collect();
+    // 设备互联放在最下面，与数据配置同步分开：总开关卡常显，两张子功能卡随总开关出现。
+    let hub = out.remove(super::clip::NAV_IDX);
+    out.push(hub);
+    let on = ui.clip.enabled;
+    out.push((
+        Some(super::clip::CLIP_TITLE),
+        super::clip::clip_options_card(&ui),
+        vis(move || on.get()),
+    ));
+    // 文件互传（开发期开关）：同样挂在总开关下
+    if wind_sync_ipc::ANY_FILE {
+        out.push((
+            Some(super::transfer::NAV_NAME),
+            anchor::wrap(
+                super::transfer::transfer_card(&ui),
+                super::transfer::ANCHOR,
+                state.jump,
+            ),
+            vis(move || on.get()),
+        ));
+    }
+    out
 }
 
 fn vis(f: impl Fn() -> bool + 'static) -> Vis {

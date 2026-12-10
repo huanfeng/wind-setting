@@ -5,10 +5,10 @@ use std::rc::Rc;
 
 use serde_json::{Value, json};
 use wind_sync_ipc::{
-    CLEAR_BUSY, CLEAR_UNKNOWN, CLIP_IMAGE_DEFAULT_MB, CLIP_IMAGE_MAX_MB, ClipNotify,
-    LINK_ERR_BAD_PASSPHRASE, LINK_ERR_BROKEN, LINK_ERR_NEED_PASSPHRASE, LINK_ERR_OTHER_ACCOUNT,
-    LINK_ERR_TOO_NEW, LINK_IMPORT_ADOPT_FAILED, LINK_IMPORT_BUSY, LINK_IMPORT_UNKNOWN,
-    LINK_NEED_LOGIN, RELOGIN,
+    CLEAR_BUSY, CLEAR_UNKNOWN, CLIP_AUTO_ACCEPT_DEFAULT_MB, CLIP_FILE_MAX_DEFAULT_MB,
+    CLIP_IMAGE_DEFAULT_MB, CLIP_IMAGE_MAX_MB, ClipNotify, LINK_ERR_BAD_PASSPHRASE, LINK_ERR_BROKEN,
+    LINK_ERR_NEED_PASSPHRASE, LINK_ERR_OTHER_ACCOUNT, LINK_ERR_TOO_NEW, LINK_IMPORT_ADOPT_FAILED,
+    LINK_IMPORT_BUSY, LINK_IMPORT_UNKNOWN, LINK_NEED_LOGIN, RELOGIN,
 };
 
 // ───────────────────────────── 纯逻辑（可测） ─────────────────────────────
@@ -903,7 +903,7 @@ pub(crate) fn clip_switch_request(saved: &Form, on: bool) -> ClipSwitchAct {
 
 /// 剪贴板选项改动：只改 `clip`，其余设置原样（setSettings 是整份覆盖）。
 pub(crate) fn clip_option_steps(saved: &Form, change: impl FnOnce(&mut ClipForm)) -> Vec<Step> {
-    let mut clip = saved.clip;
+    let mut clip = saved.clip.clone();
     change(&mut clip);
     let f = Form {
         clip,
@@ -1532,26 +1532,43 @@ pub(crate) struct Form {
     pub clip: ClipForm,
 }
 
-/// 剪贴板同步设置，同 core 的 `ClipSettings`，默认全关。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 设备互联设置，同 core 的 `ClipSettings`，默认全关。setSettings 是整份覆盖，
+/// 互传的三项也要原样带回（开关关着也一样），否则改别的选项会把它们冲掉。
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ClipForm {
+    /// 设备互联总开关。
     pub enabled: bool,
+    /// 同步剪贴板（总开关开着才生效）；缺省开。
+    pub text: bool,
+    /// 文件互传（总开关开着才生效）；缺省开。
+    pub files: bool,
     pub auto_write: bool,
     pub images: bool,
     /// 收到时的提示。
     pub notify: ClipNotify,
     /// 单张图片上限（MB，1..=200）。
     pub image_max_mb: u32,
+    /// 互传接收目录；空 = 默认目录。
+    pub recv_dir: String,
+    /// 不超过它的文件自动接收（MB，1..=2048）。
+    pub auto_accept_mb: u32,
+    /// 单文件上限（MB，1..=2048）。
+    pub file_max_mb: u32,
 }
 
 impl Default for ClipForm {
     fn default() -> Self {
         ClipForm {
             enabled: false,
+            text: true,
+            files: true,
             auto_write: false,
             images: false,
             notify: ClipNotify::Full,
             image_max_mb: CLIP_IMAGE_DEFAULT_MB,
+            recv_dir: String::new(),
+            auto_accept_mb: CLIP_AUTO_ACCEPT_DEFAULT_MB,
+            file_max_mb: CLIP_FILE_MAX_DEFAULT_MB,
         }
     }
 }
@@ -1597,8 +1614,16 @@ impl ClipForm {
             Some("off") => ClipNotify::Off,
             _ => ClipNotify::Full,
         };
+        // 两个子开关缺省开：读不到（旧设置、没写）按开
+        let on = |k: &str| {
+            c.and_then(|c| c.get(k))
+                .and_then(Value::as_bool)
+                .unwrap_or(true)
+        };
         ClipForm {
             enabled: b("enabled"),
+            text: on("text"),
+            files: on("files"),
             auto_write: b("auto_write"),
             images: b("images"),
             notify,
@@ -1606,16 +1631,29 @@ impl ClipForm {
                 .and_then(|c| c.get("image_max_mb"))
                 .and_then(Value::as_f64)
                 .map_or(CLIP_IMAGE_DEFAULT_MB, clamp_clip_image_mb),
+            recv_dir: c
+                .and_then(|c| c.get("recv_dir"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            auto_accept_mb: file_mb(c, "auto_accept_mb", CLIP_AUTO_ACCEPT_DEFAULT_MB),
+            file_max_mb: file_mb(c, "file_max_mb", CLIP_FILE_MAX_DEFAULT_MB),
         }
     }
 
     /// 写回 `settings.clip`：缺省的提示方式与单张上限不写出（同 core）。
-    fn to_json(self) -> Value {
+    fn to_json(&self) -> Value {
         let mut out = json!({
             "enabled": self.enabled,
             "auto_write": self.auto_write,
             "images": self.images,
         });
+        if !self.text {
+            out["text"] = json!(false);
+        }
+        if !self.files {
+            out["files"] = json!(false);
+        }
         match self.notify {
             ClipNotify::Full => {}
             ClipNotify::Brief => out["notify"] = json!("brief"),
@@ -1624,8 +1662,32 @@ impl ClipForm {
         if self.image_max_mb != CLIP_IMAGE_DEFAULT_MB {
             out["image_max_mb"] = json!(self.image_max_mb);
         }
+        if !self.recv_dir.is_empty() {
+            out["recv_dir"] = json!(self.recv_dir);
+        }
+        if self.auto_accept_mb != CLIP_AUTO_ACCEPT_DEFAULT_MB {
+            out["auto_accept_mb"] = json!(self.auto_accept_mb);
+        }
+        if self.file_max_mb != CLIP_FILE_MAX_DEFAULT_MB {
+            out["file_max_mb"] = json!(self.file_max_mb);
+        }
         out
     }
+}
+
+/// 互传的两个大小上限按 1..=2048 MB 取整夹住（单文件上限的默认值就是最大值）；读不出数为 `default`。
+pub(crate) fn clamp_file_mb(v: f64, default: u32) -> u32 {
+    if v.is_finite() {
+        v.round().clamp(1.0, CLIP_FILE_MAX_DEFAULT_MB as f64) as u32
+    } else {
+        default
+    }
+}
+
+fn file_mb(c: Option<&Value>, key: &str, default: u32) -> u32 {
+    c.and_then(|c| c.get(key))
+        .and_then(Value::as_f64)
+        .map_or(default, |v| clamp_file_mb(v, default))
 }
 
 /// 同步方式（`sync.getSettings` 的 `mode`）：什么时候自动跑一轮。三档都响应「立即同步」。
@@ -2293,8 +2355,8 @@ pub(crate) fn outcome(op: &str, r: &Result<Value, String>) -> Outcome {
         "export_link" => "导出配置文本",
         "clear_config" => "清除同步配置",
         "resolve_conflict" => "处理冲突副本",
-        "clip_enable" => "开启剪贴板同步",
-        "clip_disable" => "关闭剪贴板同步",
+        "clip_enable" => "开启设备互联",
+        "clip_disable" => "关闭设备互联",
         "clip" => "保存剪贴板设置",
         "clip_rollback" => "收回剪贴板设置",
         "pair_open" => "打开配对窗口",
@@ -2344,8 +2406,8 @@ pub(crate) fn outcome(op: &str, r: &Result<Value, String>) -> Outcome {
                 "purge_devices" => "已清除".to_string(),
                 "clear_config" => "已清除同步配置".to_string(),
                 "resolve_conflict" => "已处理这份冲突副本".to_string(),
-                "clip_enable" => "已开启剪贴板同步".to_string(),
-                "clip_disable" => "已关闭剪贴板同步".to_string(),
+                "clip_enable" => "已开启设备互联".to_string(),
+                "clip_disable" => "已关闭设备互联".to_string(),
                 // 选项即点即存；配对的结果在各自的对话框里
                 "clip" | "clip_rollback" | "pair_open" | "pair_close" | "pair_join" => {
                     String::new()

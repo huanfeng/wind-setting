@@ -30,6 +30,13 @@ pub(super) fn mount(ui: &SyncUi, state: &AppState) {
         .dialogs
         .borrow_mut()
         .extend(super::clip::clip_dialogs(ui));
+    if wind_sync_ipc::ANY_FILE {
+        state
+            .fields
+            .dialogs
+            .borrow_mut()
+            .extend(super::transfer::transfer_dialogs(ui));
+    }
 }
 
 fn dialog_frame(title: &str, body: Element, footer: Element) -> Element {
