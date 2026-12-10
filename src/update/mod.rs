@@ -438,14 +438,33 @@ impl UpdateError {
 /// 用 `cfg!` 而非 `#[cfg]`：两边都参与编译，改坏了任一平台都会当场编译失败，
 /// 不会出现"条件写错位置、悄悄失效"那种只在另一个平台才暴露的问题。
 pub fn self_update_supported() -> bool {
-    cfg!(any(windows, target_os = "macos", target_os = "linux"))
+    cfg!(any(windows, target_os = "macos", target_os = "linux")) && !store_managed()
+}
+
+/// 应用商店托管的安装根：该目录下的程序只能经商店更新，应用内不得自带升级通路。
+const STORE_ROOT: &str = "/opt/apps/";
+
+/// 路径是否在商店托管目录下。抽出以便单测。
+fn is_store_managed_path(exe: &std::path::Path) -> bool {
+    exe.starts_with(STORE_ROOT)
+}
+
+/// 本进程是否装在应用商店目录（deepin / UOS 商店包，`/opt/apps/<appid>/`）。
+///
+/// 商店审核要求更新只走商店分发机制，所以这里整条升级通路（自动检查、「检查更新」按钮、
+/// 升级对话框的安装按钮）一并关掉。按 exe 实际位置判断，不另设开关：商店包与通用包是同一份二进制。
+pub fn store_managed() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| std::fs::canonicalize(p).ok())
+        .is_some_and(|p| is_store_managed_path(&p))
 }
 
 /// 本平台是否检查更新。三个平台都有元数据文件（Linux 是 `latest-linux.json`），
 /// 检查本身不会落空；与 [`self_update_supported`] 分开，是为了日后某平台能查不能装时
 /// 仍可只提示。
 pub fn update_check_supported() -> bool {
-    true
+    !store_managed()
 }
 
 /// 启动时是否应发起自动检查。
@@ -854,6 +873,21 @@ mod tests {
             }
         }
         v
+    }
+
+    #[test]
+    fn store_root_paths_are_store_managed() {
+        use std::path::Path;
+        assert!(is_store_managed_path(Path::new(
+            "/opt/apps/com.windinput.ime/files/wind_setting"
+        )));
+        assert!(!is_store_managed_path(Path::new(
+            "/usr/lib/windinput/wind_setting"
+        )));
+        // 前缀必须按路径分量比较：同名前缀的目录不算
+        assert!(!is_store_managed_path(Path::new(
+            "/opt/apps-extra/x/wind_setting"
+        )));
     }
 
     #[test]

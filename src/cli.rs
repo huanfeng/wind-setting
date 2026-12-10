@@ -95,13 +95,22 @@ const IMPORTABLE_EXTS: [&str; 2] = ["wpkg", "wtheme"];
 pub fn parse_import_file(argv: &[String]) -> Option<std::path::PathBuf> {
     argv.iter()
         .skip(1)
+        .filter(|a| !a.starts_with("--"))
+        .filter_map(|a| {
+            // `file://` 是文件管理器经 `%U` 传来的本地文件，还原成路径；其余协议 URL 不认。
+            if let Some(rest) = a.strip_prefix("file://") {
+                Some(crate::protocol::percent_decode(rest))
+            } else if a.contains("://") {
+                None
+            } else {
+                Some(a.clone())
+            }
+        })
         .find(|a| {
-            !a.starts_with("--")
-                && !a.contains("://")
-                && std::path::Path::new(a.as_str())
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| IMPORTABLE_EXTS.iter().any(|w| e.eq_ignore_ascii_case(w)))
+            std::path::Path::new(a.as_str())
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| IMPORTABLE_EXTS.iter().any(|w| e.eq_ignore_ascii_case(w)))
         })
         .map(std::path::PathBuf::from)
 }
@@ -311,6 +320,19 @@ mod tests {
         assert_eq!(
             parse_import_file(&a(&["exe", r"C:\down\x.WTHEME"])),
             Some(std::path::PathBuf::from(r"C:\down\x.WTHEME"))
+        );
+        // 文件管理器经 desktop 的 %U 传来的 file:// URI：还原成本地路径（含百分号编码的中文）
+        assert_eq!(
+            parse_import_file(&a(&["exe", "file:///home/u/%E6%B0%B4%E5%A2%A8.wtheme"])),
+            Some(std::path::PathBuf::from("/home/u/水墨.wtheme"))
+        );
+        // 非 file 协议即便末尾像包名也不当文件
+        assert_eq!(
+            parse_import_file(&a(&[
+                "exe",
+                "windinput://import/theme?url=https://x/a.wpkg"
+            ])),
+            None
         );
         // 旗标与其它扩展名都不认
         assert_eq!(parse_import_file(&a(&["exe", "--page", "dict"])), None);

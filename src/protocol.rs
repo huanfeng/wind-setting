@@ -69,7 +69,7 @@ pub fn parse_protocol_url(raw: &str) -> Result<ProtocolRequest, String> {
 }
 
 /// 最小百分号解码(`%XX` → 字节),非法序列原样保留。
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
