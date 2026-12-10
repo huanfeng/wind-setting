@@ -5,9 +5,10 @@ use std::rc::Rc;
 
 use serde_json::{Value, json};
 use wind_sync_ipc::{
-    CLEAR_BUSY, CLEAR_UNKNOWN, LINK_ERR_BAD_PASSPHRASE, LINK_ERR_BROKEN, LINK_ERR_NEED_PASSPHRASE,
-    LINK_ERR_OTHER_ACCOUNT, LINK_ERR_TOO_NEW, LINK_IMPORT_ADOPT_FAILED, LINK_IMPORT_BUSY,
-    LINK_IMPORT_UNKNOWN, LINK_NEED_LOGIN, RELOGIN,
+    CLEAR_BUSY, CLEAR_UNKNOWN, CLIP_IMAGE_DEFAULT_MB, CLIP_IMAGE_MAX_MB, ClipNotify,
+    LINK_ERR_BAD_PASSPHRASE, LINK_ERR_BROKEN, LINK_ERR_NEED_PASSPHRASE, LINK_ERR_OTHER_ACCOUNT,
+    LINK_ERR_TOO_NEW, LINK_IMPORT_ADOPT_FAILED, LINK_IMPORT_BUSY, LINK_IMPORT_UNKNOWN,
+    LINK_NEED_LOGIN, RELOGIN,
 };
 
 // ───────────────────────────── 纯逻辑（可测） ─────────────────────────────
@@ -28,6 +29,31 @@ pub(crate) fn phase_text(phase: &str) -> String {
         "halted" => "已停止，需要处理".to_string(),
         "" => "状态未知".to_string(),
         other => format!("状态：{other}"),
+    }
+}
+
+/// 本机所处的互通圈状态（core `key_state`，设计 `WindInput/docs/design/sync-clipboard.md` §3.1）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum KeyState {
+    /// 还没有同步密钥。
+    #[default]
+    None,
+    /// A：本机生成、从没给过别的设备。
+    Free,
+    /// B：密钥已与别的设备共用，文件同步没开。
+    Circle,
+    /// C：文件同步开着，密钥属于同步库，不能被配对换掉。
+    Locked,
+}
+
+impl KeyState {
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "free" => KeyState::Free,
+            "circle" => KeyState::Circle,
+            "locked" => KeyState::Locked,
+            _ => KeyState::None,
+        }
     }
 }
 
@@ -54,6 +80,12 @@ pub(crate) struct StatusView {
     pub login: Option<LoginView>,
     /// 本机已加入同步库（持有同步密钥）。
     pub joined: bool,
+    /// 本机持有同步密钥（无存储时 `joined` 恒假，要看这个）。
+    pub has_key: bool,
+    /// 互通圈状态：决定「加入设备」可不可用、要不要先确认。
+    pub key_state: KeyState,
+    /// 互通圈号（6 位 hex，由密钥单向派生）；没有密钥为空。
+    pub circle: String,
     /// 本机设备号。
     pub device: String,
     /// 本机在名册里的显示名（设置里没填时是同步进程取的默认名；从没跑过同步时为空）。
@@ -563,6 +595,9 @@ impl StatusView {
             official: v.get("official").and_then(OfficialView::parse),
             login: v.get("login").and_then(LoginView::parse),
             joined: b("joined"),
+            has_key: b("has_key"),
+            key_state: KeyState::parse(&s("key_state")),
+            circle: s("circle"),
             device: s("device"),
             device_name: s("device_name"),
             group: s("group"),
@@ -847,6 +882,48 @@ pub(crate) fn content_switch_steps(saved: &Form, content: Content) -> Vec<Step> 
         ..saved.clone()
     };
     vec![("sync.setSettings", json!({ "settings": f.to_settings() }))]
+}
+
+/// 「同步剪贴板」开关这次该怎么办。
+pub(crate) enum ClipSwitchAct {
+    /// 要打开：先弹说明框，确认前什么都不发。
+    Confirm,
+    /// 直接发这些步（关闭）。
+    Send(Vec<Step>),
+    Nothing,
+}
+
+pub(crate) fn clip_switch_request(saved: &Form, on: bool) -> ClipSwitchAct {
+    match (on, saved.clip.enabled) {
+        (true, false) => ClipSwitchAct::Confirm,
+        (false, true) => ClipSwitchAct::Send(clip_option_steps(saved, |c| c.enabled = false)),
+        _ => ClipSwitchAct::Nothing,
+    }
+}
+
+/// 剪贴板选项改动：只改 `clip`，其余设置原样（setSettings 是整份覆盖）。
+pub(crate) fn clip_option_steps(saved: &Form, change: impl FnOnce(&mut ClipForm)) -> Vec<Step> {
+    let mut clip = saved.clip;
+    change(&mut clip);
+    let f = Form {
+        clip,
+        ..saved.clone()
+    };
+    vec![("sync.setSettings", json!({ "settings": f.to_settings() }))]
+}
+
+/// 确认说明后打开剪贴板同步：**先写设置，再生成本地密钥**。同步进程只在「同步剪贴板」或文件同步
+/// 开着时才会被拉起，没有它 `create_key_local` 无处可发；引擎在有密钥前不会启动，中间态无害。
+/// 已有密钥（开过文件同步或配对过）不重复生成。
+pub(crate) fn clip_enable_steps(saved: &Form, has_key: bool) -> Vec<Step> {
+    let mut steps = clip_option_steps(saved, |c| c.enabled = true);
+    if !has_key {
+        steps.push((
+            "sync.command",
+            json!({ "op": "create_key_local", "args": {} }),
+        ));
+    }
+    steps
 }
 
 /// 内容开关这次该怎么办。
@@ -1451,6 +1528,104 @@ pub(crate) struct Form {
     pub device_name: String,
     /// 各类内容是否参与同步（本机设置，不随同步传播）。
     pub content: Content,
+    /// 剪贴板同步（局域网）。
+    pub clip: ClipForm,
+}
+
+/// 剪贴板同步设置，同 core 的 `ClipSettings`，默认全关。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ClipForm {
+    pub enabled: bool,
+    pub auto_write: bool,
+    pub images: bool,
+    /// 收到时的提示。
+    pub notify: ClipNotify,
+    /// 单张图片上限（MB，1..=200）。
+    pub image_max_mb: u32,
+}
+
+impl Default for ClipForm {
+    fn default() -> Self {
+        ClipForm {
+            enabled: false,
+            auto_write: false,
+            images: false,
+            notify: ClipNotify::Full,
+            image_max_mb: CLIP_IMAGE_DEFAULT_MB,
+        }
+    }
+}
+
+/// 「接收提示」三档的显示名，顺序同 [`clip_notify_index`]。
+pub(crate) const CLIP_NOTIFY_LABELS: [&str; 3] = ["完整", "简短", "关闭"];
+
+pub(crate) fn clip_notify_index(n: ClipNotify) -> usize {
+    match n {
+        ClipNotify::Full => 0,
+        ClipNotify::Brief => 1,
+        ClipNotify::Off => 2,
+    }
+}
+
+pub(crate) fn clip_notify_from_index(i: usize) -> ClipNotify {
+    match i {
+        1 => ClipNotify::Brief,
+        2 => ClipNotify::Off,
+        _ => ClipNotify::Full,
+    }
+}
+
+/// 单张图片上限按 1..=200 MB 取整夹住（输入框里的值、读进来的越界值都经这里）。
+pub(crate) fn clamp_clip_image_mb(v: f64) -> u32 {
+    if v.is_finite() {
+        v.round().clamp(1.0, CLIP_IMAGE_MAX_MB as f64) as u32
+    } else {
+        CLIP_IMAGE_DEFAULT_MB
+    }
+}
+
+impl ClipForm {
+    fn from_settings(s: &Value) -> ClipForm {
+        let c = s.get("clip");
+        let b = |k: &str| {
+            c.and_then(|c| c.get(k))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        };
+        let notify = match c.and_then(|c| c.get("notify")).and_then(Value::as_str) {
+            Some("brief") => ClipNotify::Brief,
+            Some("off") => ClipNotify::Off,
+            _ => ClipNotify::Full,
+        };
+        ClipForm {
+            enabled: b("enabled"),
+            auto_write: b("auto_write"),
+            images: b("images"),
+            notify,
+            image_max_mb: c
+                .and_then(|c| c.get("image_max_mb"))
+                .and_then(Value::as_f64)
+                .map_or(CLIP_IMAGE_DEFAULT_MB, clamp_clip_image_mb),
+        }
+    }
+
+    /// 写回 `settings.clip`：缺省的提示方式与单张上限不写出（同 core）。
+    fn to_json(self) -> Value {
+        let mut out = json!({
+            "enabled": self.enabled,
+            "auto_write": self.auto_write,
+            "images": self.images,
+        });
+        match self.notify {
+            ClipNotify::Full => {}
+            ClipNotify::Brief => out["notify"] = json!("brief"),
+            ClipNotify::Off => out["notify"] = json!("off"),
+        }
+        if self.image_max_mb != CLIP_IMAGE_DEFAULT_MB {
+            out["image_max_mb"] = json!(self.image_max_mb);
+        }
+        out
+    }
 }
 
 /// 同步方式（`sync.getSettings` 的 `mode`）：什么时候自动跑一轮。三档都响应「立即同步」。
@@ -1560,6 +1735,7 @@ impl Default for Form {
             mode: SyncMode::default(),
             device_name: String::new(),
             content: Content::default(),
+            clip: ClipForm::default(),
         }
     }
 }
@@ -1591,6 +1767,7 @@ impl Form {
         };
         f.device_name = str_of(s, "device_name");
         f.content = Content::from_settings(s);
+        f.clip = ClipForm::from_settings(s);
         f.skip_cert_verify = s
             .get("skip_cert_verify")
             .and_then(Value::as_bool)
@@ -1662,6 +1839,10 @@ impl Form {
                 "extensions": self.content.extensions,
                 "schemas": self.content.schemas,
             });
+        }
+        // 全关是缺省，不写；core 反序列化缺省即全关。
+        if self.clip != ClipForm::default() {
+            out["clip"] = self.clip.to_json();
         }
         if self.enabled || !self.backend_blank() {
             out["backend"] = match self.kind {
@@ -2112,6 +2293,13 @@ pub(crate) fn outcome(op: &str, r: &Result<Value, String>) -> Outcome {
         "export_link" => "导出配置文本",
         "clear_config" => "清除同步配置",
         "resolve_conflict" => "处理冲突副本",
+        "clip_enable" => "开启剪贴板同步",
+        "clip_disable" => "关闭剪贴板同步",
+        "clip" => "保存剪贴板设置",
+        "clip_rollback" => "收回剪贴板设置",
+        "pair_open" => "打开配对窗口",
+        "pair_close" => "关闭配对窗口",
+        "pair_join" => "加入设备",
         other => other,
     };
     match r {
@@ -2156,6 +2344,12 @@ pub(crate) fn outcome(op: &str, r: &Result<Value, String>) -> Outcome {
                 "purge_devices" => "已清除".to_string(),
                 "clear_config" => "已清除同步配置".to_string(),
                 "resolve_conflict" => "已处理这份冲突副本".to_string(),
+                "clip_enable" => "已开启剪贴板同步".to_string(),
+                "clip_disable" => "已关闭剪贴板同步".to_string(),
+                // 选项即点即存；配对的结果在各自的对话框里
+                "clip" | "clip_rollback" | "pair_open" | "pair_close" | "pair_join" => {
+                    String::new()
+                }
                 "confirm_mass_delete" => "已确认，将把这些删除同步到所有设备".to_string(),
                 _ => format!("{label}成功"),
             };

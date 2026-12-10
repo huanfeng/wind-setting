@@ -504,6 +504,15 @@ mod tests {
     }
 
     #[test]
+    fn mock_sync_status_reports_circle_state() {
+        let v = mock_reply("sync.status");
+        assert_eq!(
+            (v["key_state"].as_str(), v["circle"].as_str()),
+            (Some("locked"), Some("ab12cd"))
+        );
+    }
+
+    #[test]
     fn mock_sync_status_has_usage() {
         let v = mock_reply("sync.status");
         let u = &v["usage"];
@@ -2400,7 +2409,9 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
                 "installed": true, "enabled": true, "running": true, "phase": "idle",
                 "last_ok": 1_795_000_000, "last_error": null, "pending": 2, "conflicts": 2,
                 "conflict_paths": ["themes/dark.conflict-laptop-2026-11-23.json", "data/phrases.dict.yaml.conflict-laptop-2026-11-22"],
-                "has_secret": true, "joined": true,
+                "has_secret": true, "joined": true, "has_key": true,
+                // 文件同步开着：互通圈锁定（剪贴板卡「加入设备」灰掉、出说明行）
+                "key_state": "locked", "circle": "ab12cd",
                 "device": "desktop-7f3k", "device_name": "书房台式机", "group": "g-home", "group_name": "家里", "needs_identity": false,
                 // 空间占用：本机、Mac、一台已移除的设备；WebDAV 给了已用与剩余。
                 "usage": {
@@ -2436,6 +2447,9 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
                     v["enabled"] = json!(false);
                     v["joined"] = json!(false);
                     v["has_secret"] = json!(m == "partial");
+                    v["has_key"] = json!(false);
+                    v["key_state"] = json!("none");
+                    v["circle"] = json!("");
                     v["phase"] = json!("not_configured");
                     v["last_ok"] = json!(null);
                     v["pending"] = json!(0);
@@ -2514,7 +2528,8 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
                 "enabled": true,
                 "backend": { "type": "webdav", "url": "https://dav.example.com/dav/", "user": "me" },
                 "interval_min": 15,
-                "device_name": "书房台式机"
+                "device_name": "书房台式机",
+                "clip": { "enabled": true }
             },
             "installed": true, "has_secret": true
         }),
@@ -2561,6 +2576,18 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
             }
             // 远端为空时建库回新密钥；已有同步库时报错见 `mock_error`。
             Some("create_key") => json!({ "ok": true, "key": MOCK_SYNC_KEY }),
+            // 剪贴板同步：本地密钥、配对与附近设备（同 `apps/sync` 的回执形状）
+            Some("create_key_local") => json!({ "device": "desk-7f3k", "key_check": "mock" }),
+            Some("pair_open") => json!({ "code": "482916", "expires_in": 300 }),
+            Some("pair_close") => json!({ "ok": true }),
+            Some("pair_join") => {
+                json!({ "ok": true, "host_device": "laptop-2x9k", "key_check": "mock" })
+            }
+            Some("clip_peers") => json!({
+                "peers": [{ "dev": "laptop-2x9k" }],
+                "pairing": [{ "dev": "phone-81ab" }],
+                "window": null
+            }),
             Some("reset_remote") => json!({ "ok": true, "key": MOCK_SYNC_RESET_KEY }),
             // 设备名册：本组三台（本机、macOS、读不出的）、另一台电脑的组、手机自成一组
             // （配置与主题只在同类设备间同步，core 的组按设备类别分）；remove_device 无状态，只回 ok。

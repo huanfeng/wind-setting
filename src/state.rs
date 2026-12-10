@@ -2093,7 +2093,11 @@ impl AppState {
             // 回声无害：`CompatState::reload` 只在内容真的变了才动信号，不会因此重建界面。
             "compat.changed" => self.compat_mgr.request_refresh(),
             // 同步进程上报的状态（阶段、上次成功、待传、冲突、错误）；载荷同 `sync.status`。
-            "sync.statusChanged" => self.sync.apply_status(&ev.data),
+            "sync.statusChanged" => {
+                self.sync.apply_status(&ev.data);
+                // 同 `SyncUi::on_msg`：通道回调里的信号写入 windui 不升整窗
+                ctx.mark_dirty_all();
+            }
             // 方案配置被改了（命令直通开关扩展词库等）：开着的方案设置对话框与待提交队列
             // 都要对账。本端保存的回声按值相同滤掉，不提示。
             // 不带 id 的是可能动了多个方案的写入（导入方案包、整机还原），按全部处理。
@@ -6007,6 +6011,21 @@ mod tests {
         assert!(!loader_key_matches("ui.status.display_mode_extra", p));
         assert!(!loader_key_matches("ui.status.display", p));
         assert!(!loader_key_matches("ui.theme.name", p));
+    }
+
+    /// 同步状态事件改的是同步页上只换文字的行（剪贴板卡的「无需配对」说明等）：经通道回调写信号
+    /// windui 不会升整窗，要自己要（同 `pages::sync` 的回执）。
+    #[test]
+    fn sync_status_event_repaints_the_whole_window() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe { std::env::set_var("WIND_RPC_MOCK", "1") };
+        let mut st = AppState::empty();
+        let ev = crate::rpc::CoreEvent {
+            event: "sync.statusChanged".to_string(),
+            data: serde_json::json!({ "installed": true }),
+        };
+        let res = windui::testing::run_with_ctx(|ctx| st.on_core_event(ctx, &ev));
+        assert_eq!(res.damage, windui::core::DamageReq::Full);
     }
 
     /// 外部改动落到界面上时要给一条提示，但**只在值真的变了、且界面上有这一项**时给。

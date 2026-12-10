@@ -18,7 +18,7 @@ use crate::widgets::{
 pub type Card = (Option<&'static str>, Element, Vis);
 
 /// 二级导航与卡片标题；未配置时只显示第一项。
-pub(super) const NAV: [&str; 6] = ["服务器", "状态", "本机", "设备", "内容", "安全"];
+pub(super) const NAV: [&str; 7] = ["服务器", "剪贴板", "状态", "本机", "设备", "内容", "安全"];
 /// 内容卡标题；二级导航里叫「内容」。
 pub(super) const CONTENT_TITLE: &str = "同步内容";
 pub(super) const BTN_MODIFY: &str = "修改…";
@@ -63,9 +63,10 @@ pub(super) fn wizard_button(configured: bool) -> &'static str {
     }
 }
 
-/// 第 `i` 张卡是否显示：未配置时只有服务器卡，其余卡里没有能操作的东西。
+/// 第 `i` 张卡是否显示：未配置时只有服务器卡与剪贴板卡（剪贴板同步不需要存储），
+/// 其余卡里没有能操作的东西。
 pub(super) fn card_shown(i: usize, configured: bool) -> bool {
-    i == 0 || configured
+    i == 0 || i == super::clip::NAV_IDX || configured
 }
 
 /// 同步页的卡片。
@@ -78,6 +79,7 @@ pub fn build_page(_app: &Rc<RefCell<AppState>>, state: &AppState) -> Vec<Card> {
     // 定长数组：卡数与 NAV 不一致时编译不过，zip 不会悄悄截断。
     let cards: [Element; NAV.len()] = [
         anchor::wrap(server_card(&ui), ANCHOR, state.jump),
+        super::clip::clip_card(&ui, state.tab),
         status_card(&ui),
         self_card(&ui),
         devices_card(&ui),
@@ -314,7 +316,7 @@ fn status_card(ui: &SyncUi) -> Element {
     );
     let (u_master, enabled) = (ui.clone(), ui.enabled);
     section_items(
-        NAV[1],
+        NAV[2],
         vec![
             CardItem::Row(setting_row(
                 "数据同步",
@@ -421,7 +423,7 @@ fn self_card(ui: &SyncUi) -> Element {
     let name = ui.name_line;
     let u_rename2 = u_rename.clone();
     section_items(
-        NAV[2],
+        NAV[3],
         vec![
             CardItem::Row(setting_row(
                 "显示名称",
@@ -489,7 +491,7 @@ fn devices_card(ui: &SyncUi) -> Element {
             )
     };
     crate::widgets::section_items_with_action(
-        NAV[3],
+        NAV[4],
         &refresh,
         vec![
             CardItem::RowWhen(
@@ -634,7 +636,7 @@ fn security_card(ui: &SyncUi) -> Element {
     let (busy, writable) = (ui.busy, ui.remote_writable);
     let u_reset = ui.clone();
     section_items(
-        NAV[5],
+        NAV[6],
         vec![
             CardItem::Row(setting_row(
                 "重置远端",

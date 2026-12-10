@@ -1936,6 +1936,18 @@ fn stale_gap_hint_only_in_manual_mode_after_a_week() {
     }
 }
 
+// ───────────────────────────── 剪贴板同步开关 ─────────────────────────────
+
+fn clip_form(enabled: bool) -> Form {
+    Form {
+        clip: ClipForm {
+            enabled,
+            ..ClipForm::default()
+        },
+        ..Form::default()
+    }
+}
+
 #[test]
 fn resolve_conflict_commands_name_the_action() {
     let keep = resolve_conflict_cmd("themes/a.conflict-d-2026-11-24.toml", false);
@@ -2056,4 +2068,191 @@ fn harmonyos_platforms_are_mobile_class() {
     for p in ["windows", "macos", "linux"] {
         assert_eq!(platform_class(p), PlatformClass::Desktop, "{p}");
     }
+}
+
+#[test]
+fn clip_settings_roundtrip_and_default_is_omitted() {
+    assert!(
+        Form::default().to_settings().get("clip").is_none(),
+        "全关是缺省，不写"
+    );
+    let f = Form::from_settings(&json!({
+        "settings": { "enabled": false, "clip": { "enabled": true, "auto_write": true } }
+    }));
+    assert!(f.clip.enabled && f.clip.auto_write && !f.clip.images);
+    let back = f.to_settings();
+    assert_eq!(back["clip"]["enabled"], true);
+    assert_eq!(back["clip"]["auto_write"], true);
+    assert!(back["clip"].get("notify").is_none(), "完整提示是缺省，不写");
+    assert!(
+        back["clip"].get("image_max_mb").is_none(),
+        "50 MB 是缺省，不写"
+    );
+}
+
+/// 接收提示与单张上限：读进来、写回去；越界的上限夹到 1..=200，不认识的提示方式按完整。
+#[test]
+fn clip_notify_and_image_limit_roundtrip() {
+    let f = Form::from_settings(&json!({
+        "settings": { "clip": { "enabled": true, "notify": "off", "image_max_mb": 120 } }
+    }));
+    assert_eq!(f.clip.notify, ClipNotify::Off);
+    assert_eq!(f.clip.image_max_mb, 120);
+    let back = f.to_settings();
+    assert_eq!(back["clip"]["notify"], "off");
+    assert_eq!(back["clip"]["image_max_mb"], 120);
+    let b = Form::from_settings(&json!({ "settings": { "clip": { "notify": "brief" } } }));
+    assert_eq!(b.clip.notify, ClipNotify::Brief);
+    assert_eq!(b.to_settings()["clip"]["notify"], "brief");
+    let odd = Form::from_settings(&json!({
+        "settings": { "clip": { "notify": "loud", "image_max_mb": 999 } }
+    }));
+    assert_eq!(odd.clip.notify, ClipNotify::Full);
+    assert_eq!(odd.clip.image_max_mb, 200);
+    assert_eq!(clamp_clip_image_mb(0.0), 1);
+    assert_eq!(clamp_clip_image_mb(f64::NAN), 50);
+    assert_eq!(clamp_clip_image_mb(7.4), 7);
+    for i in 0..3 {
+        assert_eq!(clip_notify_index(clip_notify_from_index(i)), i);
+    }
+    // 只改了提示方式（开关全关）也要写出，不能当成缺省丢掉
+    let only = Form {
+        clip: ClipForm {
+            notify: ClipNotify::Brief,
+            ..ClipForm::default()
+        },
+        ..Form::default()
+    };
+    assert_eq!(only.to_settings()["clip"]["notify"], "brief");
+}
+
+#[test]
+fn other_settings_writes_keep_the_clip_switches() {
+    // setSettings 是整份覆盖：改同步间隔 / 内容开关 / 总开关都不能把剪贴板开关冲掉
+    let saved = clip_form(true);
+    let steps = content_switch_steps(&saved, Content::default());
+    assert_eq!(steps[0].1["settings"]["clip"]["enabled"], true);
+    let steps = master_switch_steps(&saved, false);
+    assert_eq!(steps[0].1["settings"]["clip"]["enabled"], true);
+    // 新加的两项同样随整份设置带上
+    let mut saved = clip_form(true);
+    saved.clip.notify = ClipNotify::Brief;
+    saved.clip.image_max_mb = 8;
+    for steps in [
+        content_switch_steps(&saved, Content::default()),
+        master_switch_steps(&saved, false),
+        clip_option_steps(&saved, |c| c.auto_write = true),
+    ] {
+        let clip = &steps[0].1["settings"]["clip"];
+        assert_eq!(
+            (clip["notify"].as_str(), clip["image_max_mb"].as_u64()),
+            (Some("brief"), Some(8))
+        );
+    }
+}
+
+#[test]
+fn first_enable_needs_confirmation_and_sends_nothing() {
+    assert!(matches!(
+        clip_switch_request(&clip_form(false), true),
+        ClipSwitchAct::Confirm
+    ));
+}
+
+#[test]
+fn confirmed_enable_without_key_writes_settings_then_creates_local_key() {
+    // 同步进程只在「同步剪贴板」开着时才会被拉起：先写设置，再生成本地密钥
+    let steps = clip_enable_steps(&clip_form(false), false);
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].0, "sync.setSettings");
+    assert_eq!(steps[0].1["settings"]["clip"]["enabled"], true);
+    assert_eq!(steps[1].0, "sync.command");
+    assert_eq!(steps[1].1["op"], "create_key_local");
+}
+
+#[test]
+fn confirmed_enable_with_key_only_writes_settings() {
+    let steps = clip_enable_steps(&clip_form(false), true);
+    assert_eq!(steps.len(), 1);
+    assert_eq!(steps[0].1["settings"]["clip"]["enabled"], true);
+}
+
+#[test]
+fn disabling_writes_false_without_confirmation() {
+    match clip_switch_request(&clip_form(true), false) {
+        ClipSwitchAct::Send(steps) => {
+            assert_eq!(steps.len(), 1);
+            // 全关是缺省、不写出：core 读到缺省即关
+            assert!(steps[0].1["settings"].get("clip").is_none());
+        }
+        _ => panic!("关闭应直接写设置"),
+    }
+}
+
+#[test]
+fn switch_to_the_state_it_already_has_does_nothing() {
+    assert!(matches!(
+        clip_switch_request(&clip_form(true), true),
+        ClipSwitchAct::Nothing
+    ));
+    assert!(matches!(
+        clip_switch_request(&clip_form(false), false),
+        ClipSwitchAct::Nothing
+    ));
+}
+
+#[test]
+fn clip_option_write_keeps_enabled_and_other_settings() {
+    let saved = Form {
+        enabled: true,
+        wd_url: "https://a/dav".into(),
+        wd_user: "u".into(),
+        ..clip_form(true)
+    };
+    let steps = clip_option_steps(&saved, |c| c.auto_write = true);
+    let s = &steps[0].1["settings"];
+    assert_eq!(s["clip"]["enabled"], true);
+    assert_eq!(s["clip"]["auto_write"], true);
+    assert_eq!(s["backend"]["url"], "https://a/dav", "存储设置原样带回");
+}
+
+#[test]
+fn status_parses_key_state_and_circle() {
+    for (raw, want) in [
+        ("none", KeyState::None),
+        ("free", KeyState::Free),
+        ("circle", KeyState::Circle),
+        ("locked", KeyState::Locked),
+        ("", KeyState::None),
+    ] {
+        let s = StatusView::parse(&json!({ "key_state": raw, "circle": "ab12cd" }));
+        assert_eq!(s.key_state, want, "{raw}");
+        assert_eq!(s.circle, "ab12cd");
+    }
+    assert_eq!(StatusView::parse(&json!({})).key_state, KeyState::None);
+}
+
+#[test]
+fn status_parses_has_key_separately_from_joined() {
+    let s = StatusView::parse(&json!({ "installed": true, "joined": false, "has_key": true }));
+    assert!(s.has_key && !s.joined);
+    assert!(!StatusView::parse(&json!({})).has_key);
+}
+
+#[test]
+fn clip_images_option_write_keeps_other_clip_flags() {
+    let saved = Form {
+        clip: ClipForm {
+            enabled: true,
+            auto_write: true,
+            images: false,
+            ..ClipForm::default()
+        },
+        ..Form::default()
+    };
+    let steps = clip_option_steps(&saved, |c| c.images = true);
+    let s = &steps[0].1["settings"];
+    assert_eq!(s["clip"]["images"], true);
+    assert_eq!(s["clip"]["auto_write"], true);
+    assert_eq!(s["clip"]["enabled"], true);
 }
