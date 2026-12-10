@@ -2214,3 +2214,32 @@ fn clip_images_option_write_keeps_other_clip_flags() {
     assert_eq!(s["clip"]["auto_write"], true);
     assert_eq!(s["clip"]["enabled"], true);
 }
+
+// ───────────────────────────── 设备卡「设备」行摘要 ─────────────────────────────
+
+#[test]
+fn devices_summary_covers_every_state() {
+    let me = dev("me", true, true, 9);
+    let (a, b) = (dev("a", false, true, 5), dev("b", false, true, 4));
+    let other = dev_in("x", "g2", "", "windows", 3);
+    assert_eq!(devices_summary(&[], "g1", true, false), "读取中…");
+    assert_eq!(devices_summary(&[], "g1", false, false), "还没有其他设备");
+    assert_eq!(
+        devices_summary(std::slice::from_ref(&me), "g1", false, false),
+        "还没有其他设备",
+        "只有本机"
+    );
+    assert_eq!(
+        devices_summary(&[me.clone(), a.clone(), b.clone()], "g1", false, false),
+        "共 3 台"
+    );
+    assert_eq!(
+        devices_summary(&[me.clone(), a, b, other], "g1", false, false),
+        "2 个组 · 4 台"
+    );
+    assert_eq!(
+        devices_summary(&[me], "g1", true, true),
+        "读取失败，点查看",
+        "失败优先于其他状态"
+    );
+}

@@ -16,6 +16,8 @@ pub(super) fn mount(ui: &SyncUi, state: &AppState) {
         conflict_confirm_dialog(ui),
         mass_delete_dialog(ui),
         reset_dialog(ui),
+        // 移除、清除确认叠在设备框之上：后挂的在上层
+        super::page::devices_dialog(ui),
         remove_device_dialog(ui),
         purge_dialog(ui),
         usage_dialog(ui),

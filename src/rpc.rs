@@ -511,6 +511,9 @@ mod tests {
             &json!({ "op": "clip_peers" }),
         ));
         assert_eq!(peers[0].0, "laptop-2x9k-1a2b", "发送用实例号");
+        assert_eq!(peers.len(), 4);
+        assert!(!peers[1].2.files && peers[1].2.text);
+        assert!(!peers[3].2.compat, "mock 带一台版本不兼容的");
     }
 
     #[test]
@@ -1869,6 +1872,9 @@ const MOCK_TRANSFER_PENDING: &str = "laptop-2x9k-1795000000000-ab12";
 
 /// `sync.status` 的 `transfers`（服务的 `TransferItem`，最近在前）。
 fn mock_transfers() -> Value {
+    if std::env::var_os("WIND_RPC_MOCK_XFER_COUNT").is_some() {
+        return json!([]);
+    }
     let now = chrono::Utc::now().timestamp_millis();
     json!([
         { "id": MOCK_TRANSFER_PENDING, "name": "setup-tool.exe", "size": 48_234_496u64,
@@ -1884,16 +1890,33 @@ fn mock_transfers() -> Value {
 /// `transfer_list`（同步进程的传输记录，最近在前）。
 fn mock_transfer_records() -> Value {
     let now = chrono::Utc::now().timestamp_millis();
+    // 截图核对记录框固定大小用：`WIND_RPC_MOCK_XFER_COUNT=n` 返回 n 条（0 为空）
+    if let Some(n) = std::env::var("WIND_RPC_MOCK_XFER_COUNT")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+    {
+        let rows: Vec<Value> = (0..n)
+            .map(|i| {
+                json!({ "id": format!("desk-7f3k-{}-{i:04}", 1_794_000_000_000u64 + i as u64),
+                  "dir": if i % 2 == 0 { "out" } else { "in" }, "peer": "笔记本",
+                  "name": format!("文件{i}.pdf"), "size": 1_048_576u64,
+                  "ts": now - 60_000 * i as i64, "state": "done", "path": "" })
+            })
+            .collect();
+        return Value::Array(rows);
+    }
     json!([
         { "id": "desk-7f3k-1794999900000-ef56", "dir": "out", "peer": "笔记本", "name": "季度报告.pdf",
-          "size": 2_411_724u64, "ts": now - 120_000, "state": "done", "path": "" },
+          "size": 2_411_724u64, "ts": now - 120_000, "state": "done",
+          "path": std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default() },
         { "id": "phone-81ab-1794990000000-aa01", "dir": "in", "peer": "Pixel 8", "name": "会议纪要.docx",
           "size": 86_016u64, "ts": now - 3_600_000, "state": "done",
           "path": "/home/me/Downloads/清风接收/会议纪要.docx" },
         { "id": "laptop-2x9k-1794900000000-bb02", "dir": "in", "peer": "笔记本", "name": "安装包.msi",
           "size": 734_003_200u64, "ts": now - 26 * 3_600_000, "state": "rejected", "path": "" },
         { "id": "desk-7f3k-1794800000000-cc03", "dir": "out", "peer": "Pixel 8", "name": "视频素材.mp4",
-          "size": 1_288_490_188u64, "ts": now - 3 * 86_400_000, "state": "failed", "path": "" }
+          "size": 1_288_490_188u64, "ts": now - 3 * 86_400_000, "state": "failed",
+          "path": "/home/me/视频/视频素材.mp4" }
     ])
 }
 
@@ -2692,7 +2715,12 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
                 json!({ "ok": true, "host_device": "laptop-2x9k", "key_check": "mock" })
             }
             Some("clip_peers") => json!({
-                "peers": [{ "dev": "laptop-2x9k", "key": "laptop-2x9k-1a2b" }],
+                "peers": [
+                    { "dev": "laptop-2x9k", "key": "laptop-2x9k-1a2b", "text": true, "files": true, "compat": true },
+                    { "dev": "tablet-5c1d", "key": "tablet-5c1d-7e8f", "text": true, "files": false, "compat": true },
+                    { "dev": "pad-33ab", "key": "pad-33ab-0c0c", "text": false, "files": false, "compat": true },
+                    { "dev": "old-box-9z", "key": "old-box-9z-4d4d", "text": false, "files": false, "compat": false }
+                ],
                 "pairing": [{ "dev": "phone-81ab" }],
                 "window": null
             }),

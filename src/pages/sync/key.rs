@@ -11,7 +11,7 @@ use windui::prelude::*;
 
 use super::dialogs::{btn, btn2, dialog_frame_w, field, muted, tone};
 use super::model::*;
-use super::{SyncUi, page::KEY_TITLE};
+use super::{SyncUi, page::KEY_TITLE, set_changed};
 use crate::rpc;
 use crate::widgets::{CardItem, setting_row};
 
@@ -188,12 +188,6 @@ pub(crate) fn with_reset_key(mut args: Value, key_input: &str) -> Value {
 }
 
 // ───────────────────────────── 界面状态 ─────────────────────────────
-
-fn set_changed<T: Clone + PartialEq + 'static>(s: Signal<T>, v: T) {
-    if s.get() != v {
-        s.set(v);
-    }
-}
 
 impl SyncUi {
     /// 随同步状态更新：圈号、说明行与密钥本身（状态或圈号变了才重读）。

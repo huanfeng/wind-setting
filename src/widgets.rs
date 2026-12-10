@@ -541,6 +541,16 @@ pub fn setting_row_schema_hint(
     setting_row_badged(label, sub, info_badge(tip, on_click), control)
 }
 
+/// 标题后带信息角标（悬停显示 `tip`、点击无操作）的设置行：把常驻的补充说明收进图标，不占行。
+pub fn setting_row_with_tip(
+    label: &str,
+    sub: Option<&str>,
+    tip: Signal<String>,
+    control: Element,
+) -> Element {
+    setting_row_badged(label, sub, info_badge(tip, |_| {}), control)
+}
+
 /// 标签后跟一枚角标的设置行（[`setting_row_schema_hint`] 的骨架）。行的度量与普通
 /// 设置行一致，否则同一个对话框里带标记的行会比不带的高出几像素。
 fn setting_row_badged(label: &str, sub: Option<&str>, badge: Element, control: Element) -> Element {

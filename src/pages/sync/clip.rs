@@ -20,24 +20,26 @@ use windui::core::EventCtx;
 use windui::prelude::*;
 
 use super::dialogs::{btn, btn2, dialog_frame_w, muted, tone};
-use super::{SyncMsg, SyncUi, model::*, page::NAV};
+use super::transfer::block_vis;
+use super::{SyncMsg, SyncUi, model::*, page::NAV, set_changed};
 use crate::rpc;
 use crate::widgets::{
     CardItem, card_pad, list_row, section_items, setting_row, setting_row_desc_signal,
+    setting_row_with_tip,
 };
 use wind_sync_ipc::{CLIP_IMAGE_DEFAULT_MB, CLIP_IMAGE_MAX_MB};
 
 /// 总开关：设备互联（同步剪贴板与文件互传都挂在它下面，以后还会加云端中转）。
 pub(super) const HUB_TITLE: &str = "设备互联";
-pub(super) const HUB_DESC: &str = "在你的设备之间同步剪贴板、互传文件；关闭后下面两项都停止工作";
+pub(super) const HUB_DESC: &str = "同步剪贴板、互传文件";
 /// 子功能：同步剪贴板。
 pub(super) const CLIP_TITLE: &str = "同步剪贴板";
-pub(super) const CLIP_DESC: &str = "在设备之间同步复制的文字与图片";
+pub(super) const ROW_CLIP_ENABLE: &str = "启用";
+pub(super) const CLIP_DESC: &str = "同步复制的文字与图片";
 pub(super) const ROW_AUTO_WRITE: &str = "自动写入剪贴板";
-pub(super) const AUTO_WRITE_DESC: &str =
-    "收到后直接写入本机剪贴板；关闭时输入 cojt 取用，不改动剪贴板";
+pub(super) const AUTO_WRITE_DESC: &str = "收到后写入剪贴板；关闭则输入 cojt 取用";
 pub(super) const ROW_IMAGES: &str = "同步图片";
-pub(super) const IMAGES_DESC: &str = "仅同一局域网内；单张上限在「更多选项」里设";
+pub(super) const IMAGES_DESC: &str = "仅同一局域网内；上限见「更多选项」";
 pub(super) const ROW_NOTIFY: &str = "接收提示";
 pub(super) const NOTIFY_DESC: &str =
     "收到时弹出提示：完整（说明怎么取用）、简短（只说来源）或不提示";
@@ -47,14 +49,13 @@ pub(super) const BTN_ADVANCED: &str = "更多选项…";
 pub(super) const ROW_IMAGE_MAX: &str = "单张图片上限";
 pub(super) const IMAGE_MAX_HINT: &str = "仅同一局域网内同步；大图传输较慢";
 pub(super) const ROW_PAIR: &str = "设备配对";
-pub(super) const PAIR_DESC: &str = "给新设备配对，或让本机加入另一台设备的互通圈";
+pub(super) const PAIR_DESC: &str = "给新设备配对，或加入另一台的互通圈";
 /// C 态「加入设备」灰掉时，行说明换成这句（原因 + 办法）。
-pub(crate) const JOIN_LOCKED_REASON: &str =
-    "已在用同步库：在「服务器」的同步密钥里指定同一把，或到重置远端指定";
+pub(crate) const JOIN_LOCKED_REASON: &str = "已在用同步库：到同步密钥或重置远端指定同一把";
 pub(super) const BTN_PAIR_ADD: &str = "添加设备…";
 pub(super) const BTN_PAIR_JOIN: &str = "加入设备…";
-/// 附近一台设备都没有时的提示。
-pub(super) const CLIP_SUBNET_HINT: &str = "只在同一局域网内同步；不同网段的设备本版本不会互相同步";
+/// 设备互联标题角标里的局域网说明。
+pub(super) const CLIP_SUBNET_HINT: &str = "只在同一局域网内同步，不同网段互相看不到";
 
 /// 首次打开的说明（设计稿 §8，加上取用方式）。
 pub(super) const CLIP_INTRO: &str = "复制的文字会端到端加密后，只发给同一局域网内、持有同一把同步密钥的设备，不经过服务器。\n\
@@ -64,7 +65,7 @@ Windows 首次使用时可能弹出防火墙提示，请选择「专用网络」
 
 /// 同圈里另有一台设备号与本机相同的设备（同型号手机常见）。
 const ID_CONFLICT_HINT: &str = "局域网里另有一台设备与本机设备号相同，会互相收不全。请在其中一台上点「加入设备」加入另一台，加入时会自动换号";
-/// Windows 上附近一台设备都看不到时。
+/// Windows 上的防火墙说明（角标里）。
 const FIREWALL_HINT: &str = "若曾弹出 Windows 防火墙提示，请允许「专用网络」";
 
 /// B 态加入前的确认（A 态不问：本机密钥没给过别人，换掉不影响任何设备）。
@@ -82,11 +83,9 @@ const CLOSED_TEXT: &str =
 
 const FILES_ON_ADVICE: &str = "这台设备的文件同步正在使用另一把同步密钥，不能被配对码换掉。要让两台设备互通，可在「添加设备」的那台设备上导入本机的配置文本（它的存储设置也会一并换成本机的）；或先在本机关闭文件同步再加入（本机会离开原来的同步库）。";
 /// C 态的说明行：同库设备不用配对。
-pub(crate) const SHARED_KEY_NOTE: &str =
-    "已通过文件同步共用同一把密钥，同一局域网内的设备开启「设备互联」后会自动互通。";
+pub(crate) const SHARED_KEY_NOTE: &str = "同库设备开启「设备互联」后，局域网内自动互通。";
 /// A / B 态、附近已有同圈设备时的说明行（它们不一定是经文件同步共用的密钥，不能沿用上一句）。
-pub(crate) const NEARBY_SAME_CIRCLE_NOTE: &str =
-    "附近设备与本机在同一个互通圈，已自动互通，无需配对。";
+pub(crate) const NEARBY_SAME_CIRCLE_NOTE: &str = "附近设备已在同一互通圈，无需配对。";
 /// 加入时发现两台本就是同一把密钥。
 pub(crate) const ALREADY_SHARED_TEXT: &str = "已在同一个互通圈，无需配对";
 
@@ -112,8 +111,8 @@ pub(crate) struct WindowView {
 /// `clip_peers` 的回执。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PeersView {
-    /// 同圈在线设备的设备号。
-    pub peers: Vec<String>,
+    /// 同圈在线设备。
+    pub peers: Vec<PeerInfo>,
     /// 正开着配对窗口的设备号。
     pub pairing: Vec<String>,
     pub window: Option<WindowView>,
@@ -121,7 +120,102 @@ pub(crate) struct PeersView {
     pub id_conflict: bool,
 }
 
+/// 对端当前能做什么。回复里缺这几个字段（旧版同步进程）按「都开着、版本兼容」处理。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct PeerCaps {
+    /// 对方开着「同步剪贴板」。
+    pub text: bool,
+    /// 对方开着「文件互传」。
+    pub files: bool,
+    /// false = 与本机版本硬不兼容，需升级；此时 text / files 视为都不可用。
+    pub compat: bool,
+}
+
+impl Default for PeerCaps {
+    fn default() -> Self {
+        Self {
+            text: true,
+            files: true,
+            compat: true,
+        }
+    }
+}
+
+/// 同圈在线的一台设备。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PeerInfo {
+    pub dev: String,
+    /// 实例号（撞号时只有它能区分）；旧服务没有就用设备号。
+    pub key: String,
+    pub caps: PeerCaps,
+}
+
+/// 「附近设备」第二行：兼容时「在线 / 设备号 xxx」后按对方的开关补一小段；不兼容时只提示升级。
+pub(crate) fn peer_detail(dev: &str, title: &str, caps: PeerCaps) -> String {
+    if !caps.compat {
+        return PEER_INCOMPAT.to_string();
+    }
+    let mut s = if dev == title {
+        "在线".to_string()
+    } else {
+        format!("设备号 {dev}")
+    };
+    match (caps.text, caps.files) {
+        (true, true) => {}
+        (false, true) => s.push_str(" · 未开同步剪贴板"),
+        (true, false) => s.push_str(" · 未开文件互传"),
+        (false, false) => s.push_str(" · 未开同步剪贴板与文件互传"),
+    }
+    s
+}
+
+pub(crate) const PEERS_NONE: &str = "没有附近设备";
+pub(super) const BTN_VIEW: &str = "查看…";
+pub(crate) const ROW_PEERS: &str = "附近设备";
+const PEERS_W: i32 = 600;
+const PEERS_LIST_H: i32 = 360;
+
+/// 「附近设备」行的摘要：「3 台在线」，有版本不兼容的再附「，1 台需升级」。
+pub(crate) fn peers_summary(ps: &[(String, String, PeerCaps)]) -> String {
+    if ps.is_empty() {
+        return PEERS_NONE.to_string();
+    }
+    let old = ps.iter().filter(|p| !p.2.compat).count();
+    let mut s = format!("{} 台在线", ps.len());
+    if old > 0 {
+        s.push_str(&format!("，{old} 台需升级"));
+    }
+    s
+}
+
+pub(crate) const PEER_INCOMPAT: &str = "版本不兼容，请升级清风输入法";
+
 pub(crate) fn parse_peers(v: &Value) -> PeersView {
+    let peers = v
+        .get("peers")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(|p| {
+                    let dev = p.get("dev").and_then(Value::as_str)?;
+                    let flag = |k: &str| p.get(k).and_then(Value::as_bool).unwrap_or(true);
+                    Some(PeerInfo {
+                        dev: dev.to_string(),
+                        key: p
+                            .get("key")
+                            .and_then(Value::as_str)
+                            .unwrap_or(dev)
+                            .to_string(),
+                        caps: PeerCaps {
+                            text: flag("text"),
+                            files: flag("files"),
+                            compat: flag("compat"),
+                        },
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let devs = |k: &str| {
         v.get(k)
             .and_then(Value::as_array)
@@ -149,7 +243,7 @@ pub(crate) fn parse_peers(v: &Value) -> PeersView {
         }
     });
     PeersView {
-        peers: devs("peers"),
+        peers,
         pairing: devs("pairing"),
         window,
         id_conflict: v
@@ -159,24 +253,23 @@ pub(crate) fn parse_peers(v: &Value) -> PeersView {
     }
 }
 
-/// 卡底的补充说明（只在需要时出现）：撞号优先；附近一台设备都没有时说明跨网段不同步，Windows 上再提防火墙。
-pub(crate) fn status_note(
-    enabled: bool,
-    peers: usize,
-    id_conflict: bool,
-    windows: bool,
-) -> Option<String> {
-    if !enabled {
-        None
-    } else if id_conflict {
-        Some(ID_CONFLICT_HINT.to_string())
-    } else if peers == 0 && windows {
-        Some(format!("{CLIP_SUBNET_HINT}。{FIREWALL_HINT}"))
-    } else if peers == 0 {
-        Some(CLIP_SUBNET_HINT.to_string())
-    } else {
-        None
+/// 卡底的补充说明（只在需要时出现）：目前只有同圈撞号；局域网与防火墙说明已收进标题角标（[`hub_tip_text`]）。
+pub(crate) fn status_note(enabled: bool, id_conflict: bool) -> Option<String> {
+    (enabled && id_conflict).then(|| ID_CONFLICT_HINT.to_string())
+}
+
+/// 「设备互联」标题角标的悬浮内容：随状态变化的配对说明（空则略）+ 常驻的局域网说明，Windows 再加防火墙。
+pub(crate) fn hub_tip_text(pair_note: &str, windows: bool) -> String {
+    let mut lines = Vec::new();
+    if !pair_note.is_empty() {
+        lines.push(pair_note.to_string());
     }
+    lines.push(if windows {
+        format!("{CLIP_SUBNET_HINT}。{FIREWALL_HINT}")
+    } else {
+        format!("{CLIP_SUBNET_HINT}。")
+    });
+    lines.join("\n")
 }
 
 /// 更多选项框保存：接收提示档与单张上限（取整夹到 1..=200）一并与已保存的比；都没变为 `None`。
@@ -222,6 +315,12 @@ pub(crate) fn joined_text(v: &Value) -> String {
 pub(crate) struct PairButtons {
     pub add: bool,
     pub join: bool,
+}
+
+/// 总开关能不能拨：只看有没有装同步组件。忙不忙不进来——命令在途时控件不变灰（变灰再恢复会闪），
+/// 由各处理函数自己挡下并让开关回弹。
+pub(crate) fn hub_switch_enabled(installed: bool) -> bool {
+    installed
 }
 
 /// 「添加设备」任何状态都可用（C 态发码，对方只拿到密钥）；「加入设备」只有 C 态不可用。
@@ -392,14 +491,6 @@ pub(crate) fn join_error(e: &str) -> (JoinFail, String) {
 
 // ───────────────────────────── 界面状态 ─────────────────────────────
 
-/// 值不同才写。`Signal::set` 不判等、每次都让版本加一：被 effect 盯着的信号（「接收提示」分段）写同值
-/// 会让 effect 下一帧再触发、再写，永远重绘。
-fn set_changed<T: Clone + PartialEq + 'static>(s: Signal<T>, v: T) {
-    if s.get() != v {
-        s.set(v);
-    }
-}
-
 /// 轮询线程的开关（线程里不能碰 `Rc`/`Signal`，用原子量传话）。
 #[derive(Default)]
 struct Poll {
@@ -436,13 +527,18 @@ pub(super) struct ClipUi {
     pub pair_desc: Signal<String>,
     /// 配对行下的附加说明（[`pair_note`]）；空则不显示。
     pub pair_note: Signal<String>,
+    /// 「设备互联」标题角标的悬浮内容（[`hub_tip_text`]）。
+    pub hub_tip: Signal<String>,
     pub adv_dialog: Signal<bool>,
     /// 高级选项框里的单张图片上限（MB）草稿；保存时才写。
     pub adv_image_mb: Signal<f64>,
     /// 更多选项框里的接收提示档（[`CLIP_NOTIFY_LABELS`] 的顺序）草稿；保存时才写。
     pub adv_notify: Signal<usize>,
     /// `(设备号, 显示名)`。
-    pub peers: Signal<Vec<(String, String)>>,
+    pub peers: Signal<Vec<(String, String, PeerCaps)>>,
+    /// 「附近设备」行的摘要（[`peers_summary`]）。
+    pub peers_line: Signal<String>,
+    pub peers_dialog: Signal<bool>,
     pub pairing: Signal<Vec<(String, String)>>,
     pub intro_dialog: Signal<bool>,
     pub host_dialog: Signal<bool>,
@@ -482,10 +578,13 @@ impl ClipUi {
             circle: signal(String::new()),
             pair_desc: signal(PAIR_DESC.to_string()),
             pair_note: signal(String::new()),
+            hub_tip: signal(hub_tip_text("", cfg!(windows))),
             adv_dialog: signal(false),
             adv_image_mb: signal(CLIP_IMAGE_DEFAULT_MB as f64),
             adv_notify: signal(0),
             peers: signal(Vec::new()),
+            peers_line: signal(peers_summary(&[])),
+            peers_dialog: signal(false),
             pairing: signal(Vec::new()),
             intro_dialog: signal(false),
             host_dialog: signal(false),
@@ -526,19 +625,19 @@ impl SyncUi {
     /// 已保存的设置落到剪贴板卡；开着就保证轮询线程在跑。
     pub(super) fn apply_clip_form(&self, f: &Form) {
         self.apply_xfer_form(f);
-        self.clip.enabled.set(f.clip.enabled);
-        self.clip.auto_write.set(f.clip.auto_write);
-        self.clip.images.set(f.clip.images);
-        self.clip.text.set(f.clip.text);
-        self.clip.files.set(f.clip.files);
+        set_changed(self.clip.enabled, f.clip.enabled);
+        set_changed(self.clip.auto_write, f.clip.auto_write);
+        set_changed(self.clip.images, f.clip.images);
+        set_changed(self.clip.text, f.clip.text);
+        set_changed(self.clip.files, f.clip.files);
         self.clip
             .poll
             .enabled
             .store(f.clip.enabled, Ordering::SeqCst);
         self.refresh_poll_want();
         if !f.clip.enabled {
-            self.clip.peers.set(Vec::new());
-            self.clip.pairing.set(Vec::new());
+            set_changed(self.clip.peers, Vec::new());
+            set_changed(self.clip.pairing, Vec::new());
             *self.clip.err.borrow_mut() = String::new();
         }
         self.update_clip_status();
@@ -577,7 +676,9 @@ impl SyncUi {
         set_changed(self.clip.key_state, state);
         set_changed(self.clip.circle, circle);
         set_changed(self.clip.pair_desc, pair_desc(state).to_string());
-        set_changed(self.clip.pair_note, pair_note(state, peers).to_string());
+        let note = pair_note(state, peers);
+        set_changed(self.clip.pair_note, note.to_string());
+        set_changed(self.clip.hub_tip, hub_tip_text(note, cfg!(windows)));
         self.update_key_card();
     }
 
@@ -588,12 +689,10 @@ impl SyncUi {
             let raw = self.clip.raw.borrow();
             (raw.peers.len(), raw.id_conflict)
         };
-        self.clip
-            .status
-            .set(status_line(enabled, peers, &self.clip.err.borrow()));
-        self.clip
-            .note
-            .set(status_note(enabled, peers, conflict, cfg!(windows)).unwrap_or_default());
+        let status = status_line(enabled, peers, &self.clip.err.borrow());
+        set_changed(self.clip.status, status);
+        let note = status_note(enabled, conflict).unwrap_or_default();
+        set_changed(self.clip.note, note);
     }
 
     /// 剪贴板设置这会儿能不能写（传输卡的接收设置也走这条路）。
@@ -608,7 +707,23 @@ impl SyncUi {
     }
 
     fn can_send_now(&self) -> bool {
-        !self.busy.get() && self.tx.borrow().is_some() && !self.login_waiting()
+        !self.busy.get() && self.has_channel() && !self.login_waiting()
+    }
+
+    /// 有没有通道可发命令（测试里开了发送记录也算有）。
+    fn has_channel(&self) -> bool {
+        #[cfg(test)]
+        if super::SENT.with(|s| s.borrow().is_some()) {
+            return true;
+        }
+        self.tx.borrow().is_some()
+    }
+
+    /// 开关被忙挡下时给一句提示（开关本身不再变灰，靠回弹加这句让人知道为什么没生效）。
+    fn say_if_busy(&self) {
+        if self.busy.get() {
+            self.clip.say(false, "有操作正在进行，请稍后再试");
+        }
     }
 
     // ── 开关 ──
@@ -631,6 +746,7 @@ impl SyncUi {
             }
             // 忙或没接通道：开关退回已保存的状态
             ClipSwitchAct::Send(_) | ClipSwitchAct::Nothing => {
+                self.say_if_busy();
                 self.clip.enabled.set(saved.clip.enabled)
             }
         }
@@ -661,6 +777,7 @@ impl SyncUi {
     pub(super) fn set_clip_auto_write(&self, on: bool) {
         let saved = self.saved.borrow().clone();
         if !self.can_send_now() || saved.clip.auto_write == on {
+            self.say_if_busy();
             self.clip.auto_write.set(saved.clip.auto_write);
             return;
         }
@@ -675,6 +792,7 @@ impl SyncUi {
     pub(super) fn set_clip_images(&self, on: bool) {
         let saved = self.saved.borrow().clone();
         if !self.can_send_now() || saved.clip.images == on {
+            self.say_if_busy();
             self.clip.images.set(saved.clip.images);
             return;
         }
@@ -689,6 +807,7 @@ impl SyncUi {
     pub(super) fn set_clip_text(&self, on: bool) {
         let saved = self.saved.borrow().clone();
         if !self.can_send_now() || saved.clip.text == on {
+            self.say_if_busy();
             self.clip.text.set(saved.clip.text);
             return;
         }
@@ -703,6 +822,7 @@ impl SyncUi {
     pub(super) fn set_clip_files(&self, on: bool) {
         let saved = self.saved.borrow().clone();
         if !self.can_send_now() || saved.clip.files == on {
+            self.say_if_busy();
             self.clip.files.set(saved.clip.files);
             return;
         }
@@ -796,6 +916,17 @@ impl SyncUi {
         self.update_clip_status();
     }
 
+    pub(super) fn open_peers_dialog(&self) {
+        self.clip.peers_dialog.set(true);
+        self.refresh_clip_peers();
+    }
+
+    /// 让轮询线程立刻再取一轮附近设备。
+    pub(super) fn refresh_clip_peers(&self) {
+        self.clip.poll.kick.store(true, Ordering::SeqCst);
+        self.ensure_clip_poll();
+    }
+
     /// 设备号 → 显示名（名册到了会重排）。
     pub(super) fn render_clip_peers(&self) {
         let roster = self.devices.get();
@@ -805,8 +936,14 @@ impl SyncUi {
                 .collect()
         };
         let raw = self.clip.raw.borrow();
-        self.clip.peers.set(pair(&raw.peers));
-        self.clip.pairing.set(pair(&raw.pairing));
+        let peers: Vec<(String, String, PeerCaps)> = raw
+            .peers
+            .iter()
+            .map(|p| (p.dev.clone(), peer_title(&p.dev, &roster), p.caps))
+            .collect();
+        set_changed(self.clip.peers_line, peers_summary(&peers));
+        set_changed(self.clip.peers, peers);
+        set_changed(self.clip.pairing, pair(&raw.pairing));
     }
 
     fn ensure_clip_poll(&self) {
@@ -1119,7 +1256,8 @@ fn vis(f: impl Fn() -> bool + 'static) -> crate::widgets::Vis {
     Rc::new(f)
 }
 
-/// 「设备互联」卡：总开关、状态、附近设备与配对。同步剪贴板、文件互传两张子卡挂在它下面（总开关开着才出现）。
+/// 「设备互联」卡：总开关、状态、附近设备与配对；下面是「同步剪贴板」「文件互传」两个子分类（小标题分隔，
+/// 总开关开着才出现）。
 pub(super) fn hub_card(ui: &SyncUi, tab: Signal<usize>) -> Element {
     let c = ui.clip.clone();
     // 切页即告诉轮询线程：只在同步页上轮询
@@ -1130,146 +1268,125 @@ pub(super) fn hub_card(ui: &SyncUi, tab: Signal<usize>) -> Element {
         move || tab.version(),
         move || u_tab.on_clip_tab(Some(tab.get()) == sync_tab),
     );
-    let (enabled, installed, busy) = (c.enabled, ui.installed, ui.busy);
+    let (enabled, installed) = (c.enabled, ui.installed);
     let (u_sw, u_add, u_join) = (ui.clone(), ui.clone(), ui.clone());
-    let (note, key_state, pair_note) = (c.note, c.key_state, c.pair_note);
-    let peers = c.peers;
-    let list = Element::switcher(peers, move |ps: Vec<(String, String)>| {
-        let mut col = Element::col().width_match();
-        for (i, (dev, title)) in ps.into_iter().enumerate() {
-            let detail = if dev == title {
-                "在线".to_string()
-            } else {
-                format!("设备号 {dev}")
-            };
-            let row = Element::col()
-                .width_match()
-                .spacing(3)
-                .padding_xy(0, 8)
-                .child(Element::label(title).font_size(13.5).fg_role(Role::Text))
-                .child(
-                    Element::label(detail)
-                        .font_size(12.0)
-                        .fg_role(Role::TextMuted),
-                );
-            col = col.child(if i == 0 { card_pad(row) } else { list_row(row) });
-        }
-        col
-    });
+    let (note, key_state) = (c.note, c.key_state);
+    let (u_peers, peers_line) = (ui.clone(), c.peers_line);
     let on = move || enabled.get();
-    section_items(
-        NAV[NAV_IDX],
-        vec![
-            CardItem::Row(setting_row(
-                HUB_TITLE,
-                Some(HUB_DESC),
+    let mut items = vec![
+        CardItem::Row(setting_row_with_tip(
+            HUB_TITLE,
+            Some(HUB_DESC),
+            c.hub_tip,
+            Element::row()
+                .cross(Align::Center)
+                .child(
+                    Element::switch(enabled)
+                        .enabled_when(move || hub_switch_enabled(installed.get()))
+                        .on_switch_change(move |_ctx, on| u_sw.set_clip_switch(on)),
+                )
+                .child(tab_watch),
+        )),
+        CardItem::RowWhen(status_row(&c), vis(on)),
+        CardItem::RowWhen(
+            setting_row(
+                ROW_PEERS,
+                None,
                 Element::row()
                     .cross(Align::Center)
+                    .spacing(12)
                     .child(
-                        Element::switch(enabled)
-                            .enabled_when(move || installed.get() && !busy.get())
-                            .on_switch_change(move |_ctx, on| u_sw.set_clip_switch(on)),
+                        Element::label_signal(peers_line)
+                            .font_size(13.0)
+                            .fg_role(Role::TextMuted)
+                            .max_lines(1),
                     )
-                    .child(tab_watch),
-            )),
-            CardItem::RowWhen(status_row(&c), vis(on)),
-            CardItem::HeadingWhen(
-                "附近设备".into(),
-                vis(move || enabled.get() && !peers.get().is_empty()),
+                    .child(btn2(BTN_VIEW).on_click(move |_| u_peers.open_peers_dialog())),
             ),
-            CardItem::BareWhen(list, vis(move || enabled.get() && !peers.get().is_empty())),
-            CardItem::RowWhen(
-                setting_row_desc_signal(
-                    ROW_PAIR,
-                    c.pair_desc,
-                    Element::row()
-                        .cross(Align::Center)
-                        .spacing(8)
-                        .child(
-                            btn2(BTN_PAIR_ADD)
-                                .enabled_when(move || {
-                                    !busy.get() && pair_buttons(key_state.get()).add
-                                })
-                                .on_click(move |_| u_add.open_pair_host()),
-                        )
-                        .child(
-                            btn(BTN_PAIR_JOIN)
-                                .enabled_when(move || {
-                                    !busy.get() && pair_buttons(key_state.get()).join
-                                })
-                                .on_click(move |_| u_join.open_pair_join()),
-                        ),
-                ),
-                vis(on),
+            vis(on),
+        ),
+        CardItem::RowWhen(
+            setting_row_desc_signal(
+                ROW_PAIR,
+                c.pair_desc,
+                Element::row()
+                    .cross(Align::Center)
+                    .spacing(8)
+                    .child(
+                        btn2(BTN_PAIR_ADD)
+                            .enabled_when(move || pair_buttons(key_state.get()).add)
+                            .on_click(move |_| u_add.open_pair_host()),
+                    )
+                    .child(
+                        btn(BTN_PAIR_JOIN)
+                            .enabled_when(move || pair_buttons(key_state.get()).join)
+                            .on_click(move |_| u_join.open_pair_join()),
+                    ),
             ),
-            CardItem::RowWhen(
-                Element::label_signal(pair_note)
-                    .font_size(12.5)
-                    .fg_role(Role::TextMuted)
-                    .width_match()
-                    .max_lines(3)
-                    .padding_xy(0, 10),
-                vis(move || enabled.get() && !pair_note.get().is_empty()),
-            ),
-            CardItem::RowWhen(
-                Element::label_signal(note)
-                    .font_size(12.5)
-                    .fg_role(Role::TextMuted)
-                    .width_match()
-                    .max_lines(3)
-                    .padding_xy(0, 10),
-                vis(move || enabled.get() && !note.get().is_empty()),
-            ),
-        ],
-    )
+            vis(on),
+        ),
+        CardItem::RowWhen(
+            Element::label_signal(note)
+                .font_size(12.5)
+                .fg_role(Role::TextMuted)
+                .width_match()
+                .max_lines(3)
+                .padding_xy(0, 10),
+            vis(move || enabled.get() && !note.get().is_empty()),
+        ),
+    ];
+    items.extend(clip_items(ui));
+    if wind_sync_ipc::ANY_FILE {
+        items.extend(super::transfer::transfer_items(ui));
+    }
+    section_items(NAV[NAV_IDX], items)
 }
 
-/// 「同步剪贴板」卡：子开关与它的两个常用开关，其余收进「更多选项」框。总开关关着时整张卡不显示。
-pub(super) fn clip_options_card(ui: &SyncUi) -> Element {
+/// 「同步剪贴板」这一块：小标题、子开关与它的两个常用开关，其余收进「更多选项」框。
+/// 总开关关着时整块不显示；子开关关着时只剩开关一行。
+fn clip_items(ui: &SyncUi) -> Vec<CardItem> {
     let c = ui.clip.clone();
-    let (busy, text) = (ui.busy, c.text);
+    let (text, hub_on) = (c.text, c.enabled);
     let (u_text, u_aw, u_img, u_adv) = (ui.clone(), ui.clone(), ui.clone(), ui.clone());
-    let on = move || text.get();
-    section_items(
-        CLIP_TITLE,
-        vec![
-            CardItem::Row(setting_row(
-                CLIP_TITLE,
+    let head = move || block_vis(hub_on.get(), text.get()).head;
+    let body = move || block_vis(hub_on.get(), text.get()).body;
+    vec![
+        CardItem::HeadingWhen(CLIP_TITLE.into(), vis(head)),
+        CardItem::RowWhen(
+            setting_row(
+                ROW_CLIP_ENABLE,
                 Some(CLIP_DESC),
-                Element::switch(text)
-                    .enabled_when(move || !busy.get())
-                    .on_switch_change(move |_ctx, on| u_text.set_clip_text(on)),
-            )),
-            CardItem::RowWhen(
-                setting_row(
-                    ROW_AUTO_WRITE,
-                    Some(AUTO_WRITE_DESC),
-                    Element::switch(c.auto_write)
-                        .on_switch_change(move |_ctx, on| u_aw.set_clip_auto_write(on)),
-                ),
-                vis(on),
+                Element::switch(text).on_switch_change(move |_ctx, on| u_text.set_clip_text(on)),
             ),
-            CardItem::RowWhen(
-                setting_row(
-                    ROW_IMAGES,
-                    Some(IMAGES_DESC),
-                    Element::switch(c.images)
-                        .on_switch_change(move |_ctx, on| u_img.set_clip_images(on)),
-                ),
-                vis(on),
+            vis(head),
+        ),
+        CardItem::RowWhen(
+            setting_row(
+                ROW_AUTO_WRITE,
+                Some(AUTO_WRITE_DESC),
+                Element::switch(c.auto_write)
+                    .on_switch_change(move |_ctx, on| u_aw.set_clip_auto_write(on)),
             ),
-            CardItem::RowWhen(
-                setting_row(
-                    ROW_ADVANCED,
-                    Some(ADVANCED_DESC),
-                    btn2(BTN_ADVANCED)
-                        .enabled_when(move || !busy.get())
-                        .on_click(move |_| u_adv.open_clip_advanced()),
-                ),
-                vis(on),
+            vis(body),
+        ),
+        CardItem::RowWhen(
+            setting_row(
+                ROW_IMAGES,
+                Some(IMAGES_DESC),
+                Element::switch(c.images)
+                    .on_switch_change(move |_ctx, on| u_img.set_clip_images(on)),
             ),
-        ],
-    )
+            vis(body),
+        ),
+        CardItem::RowWhen(
+            setting_row(
+                ROW_ADVANCED,
+                Some(ADVANCED_DESC),
+                btn2(BTN_ADVANCED).on_click(move |_| u_adv.open_clip_advanced()),
+            ),
+            vis(body),
+        ),
+    ]
 }
 
 /// 圈号标签的字号。
@@ -1309,7 +1426,60 @@ pub(super) fn clip_dialogs(ui: &SyncUi) -> Vec<Element> {
         host_dialog(ui),
         join_dialog(ui),
         replace_dialog(ui),
+        peers_dialog(ui),
     ]
+}
+
+/// 「附近设备」对话框：固定宽高，列表区内部滚动；刷新沿用轮询线程的立即再取。
+fn peers_dialog(ui: &SyncUi) -> Element {
+    let visible = ui.clip.peers_dialog;
+    let peers = ui.clip.peers;
+    let list = Element::switcher(peers, move |ps: Vec<(String, String, PeerCaps)>| {
+        if ps.is_empty() {
+            return Element::col()
+                .width_match()
+                .height(PEERS_LIST_H)
+                .cross(Align::Center)
+                .child(Element::leaf().weight(1.0))
+                .child(
+                    Element::label(PEERS_NONE)
+                        .font_size(12.5)
+                        .fg_role(Role::TextMuted),
+                )
+                .child(Element::leaf().weight(1.0));
+        }
+        let mut col = Element::col().width_match();
+        for (i, (dev, title, caps)) in ps.into_iter().enumerate() {
+            let detail = peer_detail(&dev, &title, caps);
+            let detail_role = if caps.compat {
+                Role::TextMuted
+            } else {
+                Role::Warning
+            };
+            let row = Element::col()
+                .width_match()
+                .spacing(3)
+                .padding_xy(0, 8)
+                .child(Element::label(title).font_size(13.5).fg_role(Role::Text))
+                .child(Element::label(detail).font_size(12.0).fg_role(detail_role));
+            col = col.child(if i == 0 { card_pad(row) } else { list_row(row) });
+        }
+        col
+    });
+    let b = Element::scroll()
+        .width_match()
+        .height(PEERS_LIST_H)
+        .child(list);
+    let u_refresh = ui.clone();
+    let footer = Element::row()
+        .spacing(8)
+        .child(btn2("刷新").on_click(move |_| u_refresh.refresh_clip_peers()))
+        .child(btn("关闭").on_click(move |_| visible.set(false)));
+    Element::dialog_closable(
+        visible,
+        dialog_frame_w(PEERS_W, ROW_PEERS, b, footer),
+        move |_| visible.set(false),
+    )
 }
 
 fn body() -> Element {

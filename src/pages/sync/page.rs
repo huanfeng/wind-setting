@@ -1,11 +1,12 @@
-//! 同步页的卡片：服务器、状态、本机、设备、内容、安全；未配置时只有服务器卡（二级导航也只列它）。
+//! 同步页的卡片：服务器、设备互联、状态、设备、内容、安全；未配置时只有服务器卡（二级导航也只列它）。
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use windui::prelude::*;
 
-use super::dialogs::{btn, btn2};
+use super::clip::BTN_VIEW;
+use super::dialogs::{btn, btn2, dialog_frame_w};
 use super::{ANCHOR, SyncUi, model::*};
 use crate::search::anchor;
 use crate::state::AppState;
@@ -18,11 +19,17 @@ use crate::widgets::{
 pub type Card = (Option<&'static str>, Element, Vis);
 
 /// 二级导航与卡片标题；未配置时只显示第一项。
-pub(super) const NAV: [&str; 7] = ["服务器", "设备互联", "状态", "本机", "设备", "内容", "安全"];
+pub(super) const NAV: [&str; 6] = ["服务器", "设备互联", "状态", "设备", "内容", "安全"];
+/// 设备卡的搜索锚点（搜「本机」「设备号」「显示名称」「设备」落到这张卡）。
+pub const DEVICES_ANCHOR: &str = "sync:devices";
 /// 同步密钥对话框的标题（入口是服务器卡里的一行）。
 pub(super) const KEY_TITLE: &str = "同步密钥";
 /// 内容卡标题；二级导航里叫「内容」。
 pub(super) const CONTENT_TITLE: &str = "同步内容";
+pub(super) const ROW_DEVICES: &str = "设备";
+pub(super) const ROW_DEVICES_DIALOG: &str = "设备名册";
+const DEVICES_W: i32 = 600;
+const DEVICES_LIST_H: i32 = 360;
 pub(super) const BTN_MODIFY: &str = "修改…";
 pub(super) const ROW_GROUP: &str = "同步组";
 pub(super) const ROW_USAGE: &str = "已用空间";
@@ -81,8 +88,7 @@ pub fn build_page(_app: &Rc<RefCell<AppState>>, state: &AppState) -> Vec<Card> {
         anchor::wrap(server_card(&ui), ANCHOR, state.jump),
         super::clip::hub_card(&ui, state.tab),
         status_card(&ui),
-        self_card(&ui),
-        devices_card(&ui),
+        anchor::wrap(devices_card(&ui), DEVICES_ANCHOR, state.jump),
         content_card(&ui),
         security_card(&ui),
     ];
@@ -92,27 +98,19 @@ pub fn build_page(_app: &Rc<RefCell<AppState>>, state: &AppState) -> Vec<Card> {
         .enumerate()
         .map(|(i, (name, el))| (Some(*name), el, vis(move || card_shown(i, cfg.get()))))
         .collect();
-    // 设备互联放在最下面，与数据配置同步分开：总开关卡常显，两张子功能卡随总开关出现。
+    // 设备互联放在最下面，与数据配置同步分开；同步剪贴板、文件互传是它里面的两个子分类。
     let hub = out.remove(super::clip::NAV_IDX);
+    let hub = if wind_sync_ipc::ANY_FILE {
+        // 搜索「文件互传」落到这张卡
+        (
+            hub.0,
+            anchor::wrap(hub.1, super::transfer::ANCHOR, state.jump),
+            hub.2,
+        )
+    } else {
+        hub
+    };
     out.push(hub);
-    let on = ui.clip.enabled;
-    out.push((
-        Some(super::clip::CLIP_TITLE),
-        super::clip::clip_options_card(&ui),
-        vis(move || on.get()),
-    ));
-    // 文件互传（开发期开关）：同样挂在总开关下
-    if wind_sync_ipc::ANY_FILE {
-        out.push((
-            Some(super::transfer::NAV_NAME),
-            anchor::wrap(
-                super::transfer::transfer_card(&ui),
-                super::transfer::ANCHOR,
-                state.jump,
-            ),
-            vis(move || on.get()),
-        ));
-    }
     out
 }
 
@@ -430,11 +428,31 @@ fn status_card(ui: &SyncUi) -> Element {
     )
 }
 
-/// 本机卡：设备号、显示名称、同步组；改号与更换组走各自的对话框。
-fn self_card(ui: &SyncUi) -> Element {
+/// 设备卡：本机的显示名称、设备号、同步组（各自的对话框改），末行「设备」是名册摘要，
+/// 完整名册在「查看…」对话框里（见 [`devices_dialog`]，行数不定长不放在页面上）。
+fn devices_card(ui: &SyncUi) -> Element {
     let (u_rename, u_group, needs_identity) = (ui.clone(), ui.clone(), ui.needs_identity);
     let name = ui.name_line;
     let u_rename2 = u_rename.clone();
+    let (line, err, u_view) = (ui.devices_line, ui.devices_err, ui.clone());
+    let summary = Element::row()
+        .cross(Align::Center)
+        .spacing(12)
+        .child(
+            Element::label_signal(line)
+                .font_size(13.0)
+                .fg_role(Role::TextMuted)
+                .max_lines(1)
+                .visible_when(move || err.get().is_empty()),
+        )
+        .child(
+            Element::label_signal(line)
+                .font_size(13.0)
+                .fg_role(Role::Warning)
+                .max_lines(1)
+                .visible_when(move || !err.get().is_empty()),
+        )
+        .child(btn2(BTN_VIEW).on_click(move |_| u_view.open_devices_dialog()));
     section_items(
         NAV[3],
         vec![
@@ -465,14 +483,17 @@ fn self_card(ui: &SyncUi) -> Element {
                         .on_click(move |_| u_group.open_group_dialog()),
                 ),
             )),
+            CardItem::Row(setting_row(ROW_DEVICES, None, summary)),
         ],
     )
 }
 
-/// 设备卡：按组分列，本组在前；本机标「本机」，其他设备可移除（二次确认）。
-fn devices_card(ui: &SyncUi) -> Element {
+/// 设备名册对话框：固定宽高，列表区内部滚动；按组分列，本组在前；本机标「本机」，
+/// 其他设备可移除（二次确认）。
+pub(super) fn devices_dialog(ui: &SyncUi) -> Element {
     let (u, group, devices_err) = (ui.clone(), ui.group, ui.devices_err);
     let (u_purge, purge_text, busy) = (ui.clone(), ui.purge_text, ui.busy);
+    let visible = ui.devices_dialog;
     let list = Element::switcher(ui.devices, move |devs: Vec<DeviceView>| {
         let today = chrono::Local::now().date_naive();
         let mut col = Element::col().width_match();
@@ -488,70 +509,69 @@ fn devices_card(ui: &SyncUi) -> Element {
     });
     let hint = ui.devices_hint;
     let (u_refresh, loading) = (ui.clone(), ui.devices_loading);
+    let body = Element::col()
+        .width_match()
+        .child(
+            Element::label_signal(devices_err)
+                .font_size(12.5)
+                .fg_role(Role::Danger)
+                .width_match()
+                .max_lines(3)
+                .padding_xy(16, 10)
+                .visible_when(move || !devices_err.get().is_empty()),
+        )
+        .child(
+            Element::label_signal(hint)
+                .font_size(12.5)
+                .fg_role(Role::TextMuted)
+                .width_match()
+                .max_lines(2)
+                .padding_xy(16, 10)
+                .visible_when(move || !hint.get().is_empty()),
+        )
+        .child(list)
+        .child(
+            Element::row()
+                .width_match()
+                .cross(Align::Center)
+                .spacing(12)
+                .padding_xy(16, 10)
+                .child(
+                    Element::label_signal(purge_text)
+                        .font_size(13.0)
+                        .fg_role(Role::TextMuted)
+                        .max_lines(1)
+                        .weight(1.0),
+                )
+                .child(
+                    btn2("清除…")
+                        .enabled_when(move || !busy.get())
+                        .on_click(move |_| u_purge.request_purge()),
+                )
+                .visible_when(move || !purge_text.get().is_empty()),
+        );
+    let b = Element::scroll()
+        .width_match()
+        .height(DEVICES_LIST_H)
+        .child(body);
     // 读取在途时换成置灰的「刷新中…」：存储慢（WebDAV 网盘）时要让人看得出它在工作，而不是按钮失灵
-    let refresh = move || {
-        let u = u_refresh.clone();
-        Element::row()
-            .child(
-                btn2("刷新")
-                    .on_click(move |_| u.refresh_devices_clicked())
-                    .visible_when(move || !loading.get()),
-            )
-            .child(
-                btn2("刷新中…")
-                    .enabled_when(|| false)
-                    .visible_when(move || loading.get()),
-            )
-    };
-    crate::widgets::section_items_with_action(
-        NAV[4],
-        &refresh,
-        vec![
-            CardItem::RowWhen(
-                Element::label_signal(devices_err)
-                    .font_size(12.5)
-                    .fg_role(Role::Danger)
-                    .width_match()
-                    .max_lines(3)
-                    .padding_xy(0, 10),
-                vis(move || !devices_err.get().is_empty()),
-            ),
-            // 占位与列表放进同一块：分开成两项的话，占位和空列表之间会多画一条分割线
-            CardItem::Bare(
-                Element::col()
-                    .width_match()
-                    .child(
-                        Element::label_signal(hint)
-                            .font_size(12.5)
-                            .fg_role(Role::TextMuted)
-                            .width_match()
-                            .max_lines(2)
-                            .padding_xy(16, 10)
-                            .visible_when(move || !hint.get().is_empty()),
-                    )
-                    .child(list),
-            ),
-            CardItem::RowWhen(
-                Element::row()
-                    .width_match()
-                    .cross(Align::Center)
-                    .spacing(12)
-                    .padding_xy(0, 10)
-                    .child(
-                        Element::label_signal(purge_text)
-                            .font_size(13.0)
-                            .fg_role(Role::TextMuted)
-                            .max_lines(1)
-                            .weight(1.0),
-                    )
-                    .child(
-                        btn2("清除…")
-                            .enabled_when(move || !busy.get())
-                            .on_click(move |_| u_purge.request_purge()),
-                    ),
-                vis(move || !purge_text.get().is_empty()),
-            ),
-        ],
+    let footer = Element::row()
+        .spacing(8)
+        .child(
+            btn2("刷新")
+                .on_click(move |_| u_refresh.refresh_devices_clicked())
+                .visible_when(move || !loading.get()),
+        )
+        .child(
+            btn2("刷新中…")
+                .enabled_when(|| false)
+                .visible_when(move || loading.get()),
+        )
+        .child(btn("关闭").on_click(move |_| visible.set(false)));
+    Element::dialog_closable(
+        visible,
+        dialog_frame_w(DEVICES_W, ROW_DEVICES_DIALOG, b, footer),
+        move |_| visible.set(false),
     )
 }
 
@@ -649,7 +669,7 @@ fn security_card(ui: &SyncUi) -> Element {
     let (busy, writable) = (ui.busy, ui.remote_writable);
     let u_reset = ui.clone();
     section_items(
-        NAV[6],
+        NAV[5],
         vec![
             CardItem::Row(setting_row(
                 "重置远端",

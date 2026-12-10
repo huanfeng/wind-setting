@@ -14,6 +14,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use super::set_changed;
 use chrono::{Datelike, NaiveDate, NaiveDateTime, TimeZone};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -21,15 +22,14 @@ use wind_sync_ipc::{ANY_FILE, Direction, TransferState, transfer_size_text};
 use windui::core::EventCtx;
 use windui::prelude::*;
 
-use super::dialogs::{btn, btn2, dialog_frame_w, muted};
+use super::clip::PeerCaps;
+use super::dialogs::{btn, btn2, dialog_frame_w, muted, tone};
 use super::{SyncMsg, SyncUi, model::*};
 use crate::rpc;
 use crate::widgets::{CardItem, card_pad, list_row, setting_row, setting_row_desc_signal};
 
 /// 搜索锚点（`search::index` 的 `sync:transfer` 条目指向这里）。
 pub(super) const ANCHOR: &str = "sync:transfer";
-/// 二级导航名与卡片标题。
-pub(super) const NAV_NAME: &str = "文件互传";
 /// 小窗里找不到这一项（已结束超过一小时、服务重启过）时的说明。
 pub(crate) const GONE_TEXT: &str = "已处理或已过期";
 /// 服务的状态里没有传输列表（服务没开这个功能）时的说明。
@@ -37,11 +37,18 @@ pub(crate) const UNSUPPORTED_TEXT: &str = "输入法服务未开启互传文件�
 const LOADING_TEXT: &str = "正在读取…";
 pub(crate) const RISKY_WARN: &str = "可能是可执行文件，请确认来源后再接受；收到后不会自动打开";
 const EMPTY_HINT: &str = "还没有传输记录";
+/// 设备互联卡里的小标题。
 pub(super) const FILES_TITLE: &str = "文件互传";
-pub(super) const FILES_DESC: &str = "在设备之间发送与接收文件、图片；接收的文件存到下载目录";
+pub(super) const ROW_ENABLE: &str = "启用";
+pub(super) const FILES_DESC: &str = "收发文件，存到下载目录";
+pub(super) const ROW_RECORDS: &str = "传输记录";
+pub(super) const BTN_RECORDS: &str = "查看…";
+pub(super) const BTN_REFRESH: &str = "刷新";
+/// 发送框里设备列表下的提示。
+pub(crate) const PHONE_FOREGROUND_HINT: &str = "手机需保持清风输入法在前台，否则可能收不到";
 pub(super) const ROW_RECV: &str = "接收设置";
 pub(super) const ROW_SEND: &str = "发送文件";
-const SEND_DESC: &str = "发给同一互通圈里在线的设备（开发测试入口）";
+const SEND_DESC: &str = "发给互通圈里在线的设备";
 pub(super) const BTN_SEND: &str = "选择文件发送…";
 pub(super) const BTN_OPEN_DIR: &str = "打开接收目录";
 pub(super) const BTN_CLEAR: &str = "清理记录…";
@@ -52,8 +59,18 @@ pub(super) const ROW_AUTO: &str = "自动接收上限";
 const AUTO_DESC: &str = "不超过它的文件直接接收，超过的要你确认；可执行文件总要确认";
 pub(super) const ROW_MAX: &str = "单文件上限";
 const MAX_DESC: &str = "超过它的文件不接收";
-/// 卡里最多列这么多条（记录最多 200 条，全列太长）。
-const LIST_MAX: usize = 30;
+/// 记录框里最多列这么多条（记录最多 200 条，全列太长）。
+const LIST_MAX: usize = 100;
+/// 记录框的宽度。
+const RECORDS_W: i32 = 600;
+/// 记录框里列表区的固定高度：记录多少都不变，超出内部滚动、不足留白。
+const LIST_HEIGHT: i32 = 360;
+/// 记录框里没有记录时的提示。
+const RECORDS_EMPTY: &str = "暂无传输记录";
+/// 源文件已被移走或删除时，记录行上的说明。
+const SRC_GONE_NOTE: &str = "源文件已不在";
+/// 点「再次发送」时源文件已不在的提示。
+const SRC_GONE_TOAST: &str = "源文件已不存在";
 /// 默认接收目录在下载目录下的子目录名（同 core `transfer::dir::RECEIVE_SUBDIR`）。
 const RECEIVE_SUBDIR: &str = "清风接收";
 
@@ -209,21 +226,211 @@ pub(crate) fn parse_records(v: &Value) -> Vec<Record> {
         .unwrap_or_default()
 }
 
-/// 发送框可选的设备 `(发送用的标识, 设备号)`：`clip_peers` 的 `peers`，标识取实例号（撞号时只有它能区分），
+/// 发送框里的一台设备：`(发送用的标识, 设备号, 能力)`。标识取实例号（撞号时只有它能区分），
 /// 没有实例号的（旧服务）用设备号。
-pub(crate) fn parse_send_peers(v: &Value) -> Vec<(String, String)> {
-    v.get("peers")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|p| {
-                    let dev = p.get("dev").and_then(Value::as_str)?;
-                    let key = p.get("key").and_then(Value::as_str).unwrap_or(dev);
-                    Some((key.to_string(), dev.to_string()))
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+pub(crate) fn parse_send_peers(v: &Value) -> Vec<(String, String, PeerCaps)> {
+    super::clip::parse_peers(v)
+        .peers
+        .into_iter()
+        .map(|p| (p.key, p.dev, p.caps))
+        .collect()
+}
+
+/// 能收文件：版本兼容且开着文件互传。
+pub(crate) fn can_send_to(caps: PeerCaps) -> bool {
+    caps.compat && caps.files
+}
+
+/// 发送框里设备名后的标注；能发的没有。
+pub(crate) fn send_peer_mark(caps: PeerCaps) -> Option<&'static str> {
+    if !caps.compat {
+        Some("需升级")
+    } else if !caps.files {
+        Some("未开文件互传")
+    } else {
+        None
+    }
+}
+
+/// 没有一台能发时说明原因（有能发的、或根本没设备时为空）。
+pub(crate) fn send_none_hint(caps: &[PeerCaps]) -> Option<&'static str> {
+    if caps.is_empty() || caps.iter().any(|c| can_send_to(*c)) {
+        return None;
+    }
+    let off = caps.iter().any(|c| c.compat && !c.files);
+    let old = caps.iter().any(|c| !c.compat);
+    Some(match (off, old) {
+        (true, true) => "附近的设备没有开启文件互传，或版本需要升级",
+        (true, false) => "附近的设备都没有开启文件互传",
+        _ => "附近的设备版本需要升级",
+    })
+}
+
+/// 刷新附近设备后的选中项：原选中的设备还在且能发就跟着它走（下标可能变了），
+/// 不在了或不能发了就清除选中（越界值）；原本没选中则选第一台能发的。
+pub(crate) fn refreshed_pick(
+    selected: Option<&str>,
+    peers: &[(String, String, PeerCaps)],
+) -> usize {
+    match selected {
+        Some(key) => peers
+            .iter()
+            .position(|p| p.0 == key && can_send_to(p.2))
+            .unwrap_or(usize::MAX),
+        None => first_sendable(&peers.iter().map(|p| p.2).collect::<Vec<_>>()),
+    }
+}
+
+/// 文件互传这一块里各部分此刻显不显示：总开关关着整块不显示，子开关关着只剩开关一行。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BlockVis {
+    /// 小标题与开关行。
+    pub head: bool,
+    /// 开关行以下的内容。
+    pub body: bool,
+}
+
+pub(crate) fn block_vis(hub_on: bool, sub_on: bool) -> BlockVis {
+    BlockVis {
+        head: hub_on,
+        body: hub_on && sub_on,
+    }
+}
+
+/// 传输记录行里的摘要：条数与最近一条。
+pub(crate) fn records_summary(rows: &[Row], now_ms: u64) -> String {
+    match rows.first() {
+        None => EMPTY_HINT.to_string(),
+        Some(r) => format!(
+            "共 {} 条 · 最近：{} {}",
+            rows.len(),
+            r.name,
+            state_text(r, now_ms)
+        ),
+    }
+}
+
+/// 记录多于框里能列的条数时的说明。
+pub(crate) fn list_more_text(total: usize) -> Option<String> {
+    (total > LIST_MAX).then(|| format!("仅显示最近 {LIST_MAX} 条"))
+}
+
+/// 第一台能发的设备的下标；没有则返回一个越界值（单选框不选中任何项）。
+pub(crate) fn first_sendable(caps: &[PeerCaps]) -> usize {
+    caps.iter()
+        .position(|c| can_send_to(*c))
+        .unwrap_or(usize::MAX)
+}
+
+/// 核心回的明确失败原因，本身就是完整一句话，原样展示、不再加「失败：」前缀。
+const SELF_EXPLAINING: [&str; 5] = [
+    "对方未开启文件互传",
+    "对方未开启同步剪贴板",
+    "对方版本不兼容，请升级清风输入法",
+    "对方版本不支持，请升级清风输入法",
+    "文件互传已关闭",
+];
+
+/// 失败文案：明确原因原样给，其余加上前缀（如「发送失败：…」）。
+pub(crate) fn fail_text(prefix: &str, reason: &str) -> String {
+    let r = reason.trim();
+    if SELF_EXPLAINING.contains(&r) {
+        r.to_string()
+    } else {
+        format!("{prefix}：{reason}")
+    }
+}
+
+/// 一次最多发送的文件数。
+pub(crate) const MAX_SEND_FILES: usize = 50;
+
+/// 选了太多文件时的提示。
+pub(crate) const SEND_LIMIT_HINT: &str = "一次最多发送 50 个文件";
+
+/// 路径去重（保留首次出现的顺序）并按上限截断；返回 (结果, 是否有被截掉的)。
+pub(crate) fn limit_paths(paths: Vec<String>) -> (Vec<String>, bool) {
+    let mut seen = HashSet::new();
+    let mut out: Vec<String> = paths
+        .into_iter()
+        .filter(|p| !p.is_empty() && seen.insert(p.clone()))
+        .collect();
+    let over = out.len() > MAX_SEND_FILES;
+    out.truncate(MAX_SEND_FILES);
+    (out, over)
+}
+
+/// 发送框「文件」栏文案：无→未选择；1 个→完整路径；多个→已选 N 个及前两个文件名。
+pub(crate) fn send_files_text(paths: &[String]) -> String {
+    let name = |p: &String| {
+        std::path::Path::new(p)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| p.clone())
+    };
+    match paths {
+        [] => "未选择".to_string(),
+        [one] => one.clone(),
+        _ => {
+            let head: Vec<String> = paths.iter().take(2).map(name).collect();
+            let more = if paths.len() > 2 { " 等" } else { "" };
+            format!("已选 {} 个文件：{}{more}", paths.len(), head.join("、"))
+        }
+    }
+}
+
+/// 一批文件依次发送的结果。
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct SendOutcome {
+    pub ok: usize,
+    /// 仍留在列表里的文件：发失败的，以及因设备级拒收而没试的。
+    pub left: Vec<String>,
+    /// 首个失败原因（原文）。
+    pub first_err: Option<String>,
+    /// 因设备级拒收提前终止。
+    pub fatal: bool,
+}
+
+/// 依次发送每个文件，单个失败不阻断后面的；遇到设备级拒收（[`SELF_EXPLAINING`]）立即停止。
+pub(crate) fn send_all(
+    paths: &[String],
+    mut send: impl FnMut(&str) -> Result<(), String>,
+) -> SendOutcome {
+    let mut o = SendOutcome {
+        ok: 0,
+        left: Vec::new(),
+        first_err: None,
+        fatal: false,
+    };
+    for (i, p) in paths.iter().enumerate() {
+        match send(p) {
+            Ok(()) => o.ok += 1,
+            Err(e) => {
+                let fatal = SELF_EXPLAINING.contains(&e.trim());
+                o.first_err.get_or_insert(e);
+                if fatal {
+                    o.fatal = true;
+                    o.left.extend(paths[i..].iter().cloned());
+                    break;
+                }
+                o.left.push(p.clone());
+            }
+        }
+    }
+    o
+}
+
+/// 发送有失败时错误区的文案；全成功返回 None。单文件沿用「发送失败：…」。
+pub(crate) fn send_outcome_text(total: usize, o: &SendOutcome) -> Option<String> {
+    let reason = o.first_err.as_deref()?;
+    if o.fatal || total == 1 {
+        return Some(fail_text("发送失败", reason));
+    }
+    Some(format!(
+        "{} 个成功，{} 个失败：{}",
+        o.ok,
+        o.left.len(),
+        reason.trim()
+    ))
 }
 
 /// 合并记录与实时列表：最近在前。只在实时列表里的（还没写进记录）排最前、保持服务给的先后；
@@ -297,7 +504,7 @@ pub(crate) fn state_text(row: &Row, now_ms: u64) -> String {
         TransferState::Done => "已发送".into(),
         TransferState::Rejected => reason.unwrap_or("已拒绝").into(),
         TransferState::Cancelled => reason.unwrap_or("已取消").into(),
-        TransferState::Failed => reason.map_or_else(|| "失败".into(), |r| format!("失败：{r}")),
+        TransferState::Failed => reason.map_or_else(|| "失败".into(), |r| fail_text("失败", r)),
     }
 }
 
@@ -321,6 +528,28 @@ pub(crate) fn row_actions(row: &Row, now_ms: u64) -> RowActions {
             ..Default::default()
         },
         _ => RowActions::default(),
+    }
+}
+
+/// 「再次发送」按钮的状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Resend {
+    /// 不显示（接收的、没结束的、没有源路径的）。
+    Hidden,
+    /// 显示但置灰：源文件已不在。
+    Gone,
+    Ready,
+}
+
+/// 只有已结束的发送记录、且记着源文件路径的才能再次发送；`src_exists` 是源文件现在还在不在。
+pub(crate) fn resend_state(row: &Row, src_exists: bool) -> Resend {
+    let ended = !matches!(row.state, TransferState::Pending | TransferState::Active);
+    if row.dir != Direction::Out || !ended || row.path.is_empty() {
+        Resend::Hidden
+    } else if src_exists {
+        Resend::Ready
+    } else {
+        Resend::Gone
     }
 }
 
@@ -496,11 +725,11 @@ pub(crate) fn recv_plan(
 /// 「接收设置」行的说明。
 fn recv_summary(clip: &ClipForm) -> String {
     let dir = match clip.recv_dir.trim() {
-        "" => "默认目录（下载文件夹里的「清风接收」）".to_string(),
+        "" => "默认目录".to_string(),
         d => d.to_string(),
     };
     format!(
-        "{dir}；不超过 {} MB 自动接收，单文件上限 {} MB",
+        "{dir}；{} MB 内自动接收，单文件上限 {} MB",
         clip.auto_accept_mb, clip.file_max_mb
     )
 }
@@ -551,13 +780,6 @@ fn op_label(op: &str) -> &'static str {
 
 // ───────────────────────────── 界面状态 ─────────────────────────────
 
-/// 值不同才写（`Signal::set` 不判等，同值也会让依赖它的节点重建）。
-fn set_changed<T: Clone + PartialEq + 'static>(s: Signal<T>, v: T) {
-    if s.get() != v {
-        s.set(v);
-    }
-}
-
 #[derive(Clone)]
 pub(crate) struct XferUi {
     live: Signal<Vec<Live>>,
@@ -575,6 +797,9 @@ pub(crate) struct XferUi {
     /// 列表每变一次 +1（`Row` 不能当 switcher 的键）。
     rows_rev: Signal<u64>,
     list_loading: Signal<bool>,
+    /// 「传输记录」行的摘要。
+    records_summary: Signal<String>,
+    records_dialog: Signal<bool>,
     /// 见过的已结束 id：新结束的一项要重取记录（拿开始时间与落盘路径）。
     ended_seen: Rc<RefCell<HashSet<String>>>,
     /// 等记录回来后要在文件管理器里选中的 id。
@@ -588,9 +813,9 @@ pub(crate) struct XferUi {
     recv_max: Signal<f64>,
     recv_err: Signal<String>,
     send_dialog: Signal<bool>,
-    send_peers: Signal<Vec<(String, String)>>,
+    send_peers: Signal<Vec<(String, String, PeerCaps)>>,
     send_pick: Signal<usize>,
-    send_path: Signal<String>,
+    send_paths: Signal<Vec<String>>,
     send_err: Signal<String>,
     send_busy: Signal<bool>,
     /// 读附近设备在途。
@@ -625,6 +850,8 @@ impl XferUi {
             rows: signal(Vec::new()),
             rows_rev: signal(0),
             list_loading: signal(false),
+            records_summary: signal(EMPTY_HINT.to_string()),
+            records_dialog: signal(false),
             ended_seen: Rc::new(RefCell::new(HashSet::new())),
             reveal_wanted: Rc::new(RefCell::new(None)),
             summary: signal(recv_summary(&f)),
@@ -637,7 +864,7 @@ impl XferUi {
             send_dialog: signal(false),
             send_peers: signal(Vec::new()),
             send_pick: signal(0),
-            send_path: signal(String::new()),
+            send_paths: signal(Vec::new()),
             send_err: signal(String::new()),
             send_busy: signal(false),
             send_loading: signal(false),
@@ -729,6 +956,7 @@ impl XferUi {
     fn rebuild_rows(&self) {
         let live = self.live.with(|l| visible_live(l, &self.cleared.borrow()));
         let rows = merge_rows(&self.records.borrow(), &live);
+        set_changed(self.records_summary, records_summary(&rows, now_ms()));
         if self.rows.get() != rows {
             self.rows.set(rows);
             self.rows_rev.update(|n| *n += 1);
@@ -885,7 +1113,7 @@ impl SyncUi {
             return;
         }
         if let Err(e) = &r {
-            ctx.toast_err(format!("{}失败：{e}", op_label(op)));
+            ctx.toast_err(fail_text(&format!("{}失败", op_label(op)), e));
         }
         self.on_transfer_reply(id, &r);
     }
@@ -915,6 +1143,11 @@ impl SyncUi {
     }
 
     // ── 清理记录 ──
+
+    fn open_records_dialog(&self) {
+        self.xfer.records_dialog.set(true);
+        self.refresh_transfer_list();
+    }
 
     fn open_xfer_clear_dialog(&self) {
         self.xfer.clear_err.set(String::new());
@@ -1042,9 +1275,36 @@ impl SyncUi {
     fn open_send_dialog(&self) {
         let x = &self.xfer;
         x.send_err.set(String::new());
-        x.send_path.set(String::new());
+        x.send_paths.set(Vec::new());
         x.send_pick.set(0);
+        // 清空旧列表：重开不沿用上次的选中设备
+        x.send_peers.set(Vec::new());
         x.send_dialog.set(true);
+        self.request_send_peers();
+    }
+
+    /// 记录里的「再次发送」：关掉记录框，打开发送框并预填文件，设备由用户选。
+    fn resend_file(&self, ctx: &mut EventCtx, path: &str) {
+        if !std::path::Path::new(path).exists() {
+            ctx.toast_err(SRC_GONE_TOAST);
+            return;
+        }
+        self.xfer.records_dialog.set(false);
+        self.open_send_dialog();
+        self.xfer.send_paths.set(vec![path.to_string()]);
+    }
+
+    /// 发送框里的「刷新」：重取附近设备，选中项按 [`refreshed_pick`] 处理。
+    fn refresh_send_peers(&self) {
+        if self.xfer.send_loading.get() {
+            return;
+        }
+        self.xfer.send_err.set(String::new());
+        self.request_send_peers();
+    }
+
+    fn request_send_peers(&self) {
+        let x = &self.xfer;
         x.send_loading.set(true);
         if self.inline_rpc.get() || rpc::is_mock() {
             self.on_send_peers(rpc::call_core("sync.command", &peers_params()));
@@ -1069,16 +1329,22 @@ impl SyncUi {
                 let roster = self.devices.get();
                 let peers = parse_send_peers(&v)
                     .into_iter()
-                    .map(|(key, dev)| {
+                    .map(|(key, dev, caps)| {
                         let title = super::clip::peer_title(&dev, &roster);
                         let label = if title == dev {
                             dev
                         } else {
                             format!("{title}（{dev}）")
                         };
-                        (key, label)
+                        (key, label, caps)
                     })
-                    .collect();
+                    .collect::<Vec<_>>();
+                let selected = x.send_peers.with(|old| {
+                    old.get(x.send_pick.get())
+                        .filter(|(_, _, c)| can_send_to(*c))
+                        .map(|(k, _, _)| k.clone())
+                });
+                x.send_pick.set(refreshed_pick(selected.as_deref(), &peers));
                 x.send_peers.set(peers);
             }
             Err(e) => {
@@ -1090,10 +1356,22 @@ impl SyncUi {
 
     fn pick_send_file(&self, ctx: &mut EventCtx) {
         let u = self.clone();
-        ctx.request_pick_file(
+        ctx.request_pick_files(
             PickDialog::new().title("选择要发送的文件"),
             move |p| match p {
-                Some(p) => u.xfer.send_path.set(p.to_string_lossy().into_owned()),
+                Some(ps) => {
+                    let all = ps
+                        .iter()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .collect();
+                    let (paths, over) = limit_paths(all);
+                    u.xfer.send_err.set(if over {
+                        SEND_LIMIT_HINT.into()
+                    } else {
+                        String::new()
+                    });
+                    u.xfer.send_paths.set(paths);
+                }
                 None => crate::file_pick::report_failure(|m| u.xfer.send_err.set(m.to_string())),
             },
         );
@@ -1101,11 +1379,13 @@ impl SyncUi {
 
     fn send_file(&self) {
         let x = &self.xfer;
-        let peer = x
-            .send_peers
-            .with(|p| p.get(x.send_pick.get()).map(|(k, _)| k.clone()));
-        let path = x.send_path.get();
-        let (Some(peer), false) = (peer, path.is_empty()) else {
+        let peer = x.send_peers.with(|p| {
+            p.get(x.send_pick.get())
+                .filter(|(_, _, c)| can_send_to(*c))
+                .map(|(k, _, _)| k.clone())
+        });
+        let paths = x.send_paths.get();
+        let (Some(peer), false) = (peer, paths.is_empty()) else {
             x.send_err.set("请选择设备与文件".to_string());
             return;
         };
@@ -1115,14 +1395,18 @@ impl SyncUi {
         x.send_busy.set(true);
         x.send_err.set(String::new());
         std::thread::spawn(move || {
-            let result = rpc::call_core(
-                "sync.command",
-                &json!({ "op": "transfer_send", "args": { "peer": peer, "path": path } }),
-            );
+            let o = send_all(&paths, |path| {
+                rpc::call_core(
+                    "sync.command",
+                    &json!({ "op": "transfer_send", "args": { "peer": peer, "path": path } }),
+                )
+                .map(|_| ())
+            });
+            let text = send_outcome_text(paths.len(), &o);
             let _ = tx.send(SyncMsg::Transfer {
                 op: "transfer_send",
                 id: String::new(),
-                result,
+                result: Ok(json!({ "ok": o.ok, "left": o.left, "err": text })),
             });
         });
     }
@@ -1130,14 +1414,35 @@ impl SyncUi {
     fn on_send_reply(&self, ctx: &mut EventCtx, r: Result<Value, String>) {
         let x = &self.xfer;
         x.send_busy.set(false);
-        match r {
-            Ok(_) => {
+        let r = match r {
+            Ok(v) => v,
+            Err(e) => {
+                x.send_err.set(fail_text("发送失败", &e));
+                return;
+            }
+        };
+        let ok = r["ok"].as_u64().unwrap_or(0);
+        if ok > 0 {
+            self.refresh_status();
+            self.refresh_transfer_list();
+        }
+        match r["err"].as_str() {
+            None => {
                 x.send_dialog.set(false);
                 ctx.toast_ok("已发出，等待对方接收");
-                self.refresh_status();
-                self.refresh_transfer_list();
             }
-            Err(e) => x.send_err.set(format!("发送失败：{e}")),
+            Some(text) => {
+                let left: Vec<String> = r["left"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                x.send_paths.set(left);
+                x.send_err.set(text.to_string());
+            }
         }
     }
 
@@ -1146,11 +1451,19 @@ impl SyncUi {
         match to {
             "send" => {
                 self.open_send_dialog();
-                self.xfer
-                    .send_path
-                    .set("/home/me/文档/季度报告.pdf".to_string());
+                let n = std::env::var("WIND_RPC_MOCK_SEND_FILES")
+                    .ok()
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .unwrap_or(1);
+                let all = ["季度报告.pdf", "会议纪要.docx", "现场照片.zip", "预算.xlsx"];
+                self.xfer.send_paths.set(
+                    (0..n)
+                        .map(|i| format!("/home/me/文档/{}", all[i % all.len()]))
+                        .collect(),
+                );
             }
             "recv" => self.open_recv_dialog(),
+            "records" => self.open_records_dialog(),
             "clear" => self.open_xfer_clear_dialog(),
             _ => {}
         }
@@ -1171,24 +1484,81 @@ fn vis(f: impl Fn() -> bool + 'static) -> crate::widgets::Vis {
     Rc::new(f)
 }
 
-/// 文件互传卡：子开关、接收设置、发送入口与传输记录。总开关关着时整张卡不显示；
-/// 子开关关着时只剩开关一行（已有的记录与小窗仍可从别处进入，不在这里占位）。
-pub(super) fn transfer_card(ui: &SyncUi) -> Element {
+/// 设备互联卡里「文件互传」这一块：小标题、子开关、接收设置、发送入口与传输记录入口。
+/// 总开关关着时整块不显示；子开关关着时只剩开关一行。记录列表在对话框里（见 [`records_dialog`]）。
+pub(super) fn transfer_items(ui: &SyncUi) -> Vec<CardItem> {
     let x = ui.xfer.clone();
-    let (files_on, busy_all) = (ui.clip.files, ui.busy);
+    let (files_on, hub_on) = (ui.clip.files, ui.clip.enabled);
     let u_files = ui.clone();
-    let (u_open, u_recv, u_send, u_refresh) = (ui.clone(), ui.clone(), ui.clone(), ui.clone());
-    let (rows, rev) = (x.rows, x.rows_rev);
-    let busy = x.busy;
+    let (u_open, u_recv, u_send, u_rec) = (ui.clone(), ui.clone(), ui.clone(), ui.clone());
+    let head = move || block_vis(hub_on.get(), files_on.get()).head;
+    let body = move || block_vis(hub_on.get(), files_on.get()).body;
+    vec![
+        CardItem::HeadingWhen(FILES_TITLE.into(), vis(head)),
+        CardItem::RowWhen(
+            setting_row(
+                ROW_ENABLE,
+                Some(FILES_DESC),
+                Element::switch(files_on)
+                    .on_switch_change(move |_ctx, on| u_files.set_clip_files(on)),
+            ),
+            vis(head),
+        ),
+        CardItem::RowWhen(
+            setting_row_desc_signal(
+                ROW_RECV,
+                x.summary,
+                Element::row()
+                    .cross(Align::Center)
+                    .spacing(8)
+                    .child(btn2(BTN_OPEN_DIR).on_click(move |ctx| {
+                        if let Err(e) = u_open.open_recv_dir() {
+                            ctx.toast_err(e);
+                        }
+                    }))
+                    .child(btn2("修改…").on_click(move |_| u_recv.open_recv_dialog())),
+            ),
+            vis(body),
+        ),
+        CardItem::RowWhen(
+            setting_row(
+                ROW_SEND,
+                Some(SEND_DESC),
+                btn(BTN_SEND).on_click(move |_| u_send.open_send_dialog()),
+            ),
+            vis(body),
+        ),
+        CardItem::RowWhen(
+            setting_row_desc_signal(
+                ROW_RECORDS,
+                x.records_summary,
+                btn2(BTN_RECORDS).on_click(move |_| u_rec.open_records_dialog()),
+            ),
+            vis(body),
+        ),
+    ]
+}
+
+/// 传输记录对话框：固定宽高（列表区内部滚动）；清理、刷新放在底栏。
+fn records_dialog(ui: &SyncUi) -> Element {
+    let x = ui.xfer.clone();
+    let visible = x.records_dialog;
+    let (rows, rev, busy) = (x.rows, x.rows_rev, x.busy);
     let u_list = ui.clone();
     let list = Element::switcher(rev, move |_| {
         let rows = rows.get();
         if rows.is_empty() {
-            return Element::label(EMPTY_HINT)
-                .font_size(12.5)
-                .fg_role(Role::TextMuted)
+            return Element::col()
                 .width_match()
-                .padding_xy(16, 10);
+                .height(LIST_HEIGHT)
+                .cross(Align::Center)
+                .child(Element::leaf().weight(1.0))
+                .child(
+                    Element::label(RECORDS_EMPTY)
+                        .font_size(12.5)
+                        .fg_role(Role::TextMuted),
+                )
+                .child(Element::leaf().weight(1.0));
         }
         let now = now_ms();
         let today = chrono::Local::now().date_naive();
@@ -1197,58 +1567,28 @@ pub(super) fn transfer_card(ui: &SyncUi) -> Element {
             let row = list_row_el(&u_list, r, now, today, busy);
             col = col.child(if i == 0 { card_pad(row) } else { list_row(row) });
         }
+        if let Some(t) = list_more_text(rows.len()) {
+            col = col.child(muted(&t).padding_xy(16, 8));
+        }
         col
     });
-    let u_clear = ui.clone();
-    let refresh = move || {
-        let (u, uc) = (u_refresh.clone(), u_clear.clone());
-        Element::row()
-            .cross(Align::Center)
-            .spacing(8)
-            .child(btn2(BTN_CLEAR).on_click(move |_| uc.open_xfer_clear_dialog()))
-            .child(btn2("刷新").on_click(move |_| {
-                u.refresh_status();
-                u.refresh_transfer_list();
-            }))
-    };
-    crate::widgets::section_items_with_action(
-        NAV_NAME,
-        &refresh,
-        vec![
-            CardItem::Row(setting_row(
-                FILES_TITLE,
-                Some(FILES_DESC),
-                Element::switch(files_on)
-                    .enabled_when(move || !busy_all.get())
-                    .on_switch_change(move |_ctx, on| u_files.set_clip_files(on)),
-            )),
-            CardItem::RowWhen(
-                setting_row_desc_signal(
-                    ROW_RECV,
-                    x.summary,
-                    Element::row()
-                        .cross(Align::Center)
-                        .spacing(8)
-                        .child(btn2(BTN_OPEN_DIR).on_click(move |ctx| {
-                            if let Err(e) = u_open.open_recv_dir() {
-                                ctx.toast_err(e);
-                            }
-                        }))
-                        .child(btn2("修改…").on_click(move |_| u_recv.open_recv_dialog())),
-                ),
-                vis(move || files_on.get()),
-            ),
-            CardItem::RowWhen(
-                setting_row(
-                    ROW_SEND,
-                    Some(SEND_DESC),
-                    btn(BTN_SEND).on_click(move |_| u_send.open_send_dialog()),
-                ),
-                vis(move || files_on.get()),
-            ),
-            CardItem::HeadingWhen("传输记录".into(), vis(move || files_on.get())),
-            CardItem::BareWhen(list, vis(move || files_on.get())),
-        ],
+    let b = Element::scroll()
+        .width_match()
+        .height(LIST_HEIGHT)
+        .child(list);
+    let (u_clear, u_refresh) = (ui.clone(), ui.clone());
+    let footer = Element::row()
+        .spacing(8)
+        .child(btn2(BTN_CLEAR).on_click(move |_| u_clear.open_xfer_clear_dialog()))
+        .child(btn2(BTN_REFRESH).on_click(move |_| {
+            u_refresh.refresh_status();
+            u_refresh.refresh_transfer_list();
+        }))
+        .child(btn("关闭").on_click(move |_| visible.set(false)));
+    Element::dialog_closable(
+        visible,
+        dialog_frame_w(RECORDS_W, ROW_RECORDS, b, footer),
+        move |_| visible.set(false),
     )
 }
 
@@ -1264,6 +1604,7 @@ fn list_row_el(
         Direction::Out => ("发给", r.peer.as_str()),
     };
     let mut detail = format!("{dir} {peer} · {}", size_text(r.size));
+    let resend = resend_state(r, std::path::Path::new(&r.path).exists());
     if let Some(t) = r.ts_ms.and_then(local_time) {
         detail.push_str(" · ");
         detail.push_str(&time_text(t, today));
@@ -1277,6 +1618,10 @@ fn list_row_el(
         if let Some(at) = local_time(t) {
             detail.push_str(&format!(" · {} 前有效", at.format("%H:%M")));
         }
+    }
+    if resend == Resend::Gone {
+        detail.push_str(" · ");
+        detail.push_str(SRC_GONE_NOTE);
     }
     let mut title = Element::row().cross(Align::Center).spacing(8).child(
         Element::label(r.name.as_str())
@@ -1336,6 +1681,14 @@ fn list_row_el(
         let (u, id) = (ui.clone(), r.id.clone());
         right = right.child(btn2("打开所在文件夹").on_click(move |_| u.reveal_transfer(&id)));
     }
+    if resend != Resend::Hidden {
+        let (u, path) = (ui.clone(), r.path.clone());
+        right = right.child(
+            btn2("再次发送")
+                .enabled(resend == Resend::Ready)
+                .on_click(move |ctx| u.resend_file(ctx, &path)),
+        );
+    }
     Element::row()
         .width_match()
         .cross(Align::Center)
@@ -1345,9 +1698,15 @@ fn list_row_el(
         .child(right)
 }
 
-/// 本卡的两个对话框。
+/// 本块的对话框。
 pub(super) fn transfer_dialogs(ui: &SyncUi) -> Vec<Element> {
-    vec![recv_dialog(ui), send_dialog(ui), clear_dialog(ui)]
+    vec![
+        recv_dialog(ui),
+        send_dialog(ui),
+        records_dialog(ui),
+        // 清理确认叠在记录框之上
+        clear_dialog(ui),
+    ]
 }
 
 fn clear_dialog(ui: &SyncUi) -> Element {
@@ -1445,23 +1804,47 @@ fn recv_dialog(ui: &SyncUi) -> Element {
 fn send_dialog(ui: &SyncUi) -> Element {
     let x = &ui.xfer;
     let visible = x.send_dialog;
-    let (peers, pick, path, err) = (x.send_peers, x.send_pick, x.send_path, x.send_err);
+    let (peers, pick, paths, err) = (x.send_peers, x.send_pick, x.send_paths, x.send_err);
     let (sending, loading) = (x.send_busy, x.send_loading);
-    let (u_pick, u_send) = (ui.clone(), ui.clone());
-    let list = Element::switcher(peers, move |ps: Vec<(String, String)>| {
+    let (u_pick, u_send, u_refresh) = (ui.clone(), ui.clone(), ui.clone());
+    let list = Element::switcher(peers, move |ps: Vec<(String, String, PeerCaps)>| {
         if ps.is_empty() {
             return muted("附近没有同一互通圈的在线设备。");
         }
         let mut col = Element::col().width_match().spacing(6);
-        for (i, (_, label)) in ps.iter().enumerate() {
-            col = col.child(Element::radio(label.as_str(), pick, i));
+        for (i, (_, label, caps)) in ps.iter().enumerate() {
+            let text = match send_peer_mark(*caps) {
+                Some(m) => format!("{label} · {m}"),
+                None => label.clone(),
+            };
+            col = col.child(Element::radio(text, pick, i).enabled(can_send_to(*caps)));
+        }
+        let caps: Vec<PeerCaps> = ps.iter().map(|p| p.2).collect();
+        if let Some(h) = send_none_hint(&caps) {
+            col = col.child(tone(h, Role::Warning));
         }
         col
     });
     let b = body()
-        .child(Element::label("发给").font_size(12.5).fg_role(Role::Text))
+        .child(
+            Element::row()
+                .width_match()
+                .cross(Align::Center)
+                .child(
+                    Element::label("发给")
+                        .font_size(12.5)
+                        .fg_role(Role::Text)
+                        .weight(1.0),
+                )
+                .child(
+                    btn2(BTN_REFRESH)
+                        .enabled_when(move || !loading.get())
+                        .on_click(move |_| u_refresh.refresh_send_peers()),
+                ),
+        )
         .child(muted("正在查找附近设备…").visible_when(move || loading.get()))
         .child(list.visible_when(move || !loading.get()))
+        .child(muted(PHONE_FOREGROUND_HINT))
         .child(super::dialogs::field(
             "文件",
             Element::row()
@@ -1469,17 +1852,16 @@ fn send_dialog(ui: &SyncUi) -> Element {
                 .cross(Align::Center)
                 .spacing(8)
                 .child(
-                    Element::label_signal(path.map(|p| {
-                        if p.is_empty() {
-                            "未选择".to_string()
-                        } else {
-                            p.clone()
-                        }
-                    }))
-                    .font_size(12.5)
-                    .fg_role(Role::Text)
-                    .max_lines(2)
-                    .weight(1.0),
+                    Element::label_signal(paths.map(|p| send_files_text(p)))
+                        .font_size(12.5)
+                        .fg_role(Role::Text)
+                        .max_lines(2)
+                        .weight(1.0),
+                )
+                .child(
+                    btn2("清除")
+                        .visible_when(move || paths.with(|p| p.len() > 1))
+                        .on_click(move |_| paths.set(Vec::new())),
                 )
                 .child(btn2("选择…").on_click(move |ctx| u_pick.pick_send_file(ctx))),
         ))
@@ -1497,7 +1879,9 @@ fn send_dialog(ui: &SyncUi) -> Element {
         .child(
             btn("发送")
                 .enabled_when(move || {
-                    !sending.get() && !peers.get().is_empty() && !path.get().is_empty()
+                    !sending.get()
+                        && peers.with(|p| p.iter().any(|(_, _, c)| can_send_to(*c)))
+                        && !paths.with(|p| p.is_empty())
                 })
                 .on_click(move |_| u_send.send_file()),
         );

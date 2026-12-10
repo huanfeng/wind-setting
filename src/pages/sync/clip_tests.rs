@@ -23,7 +23,10 @@ fn hosting() -> SyncUi {
 #[test]
 fn peers_reply_parses_same_circle_and_pairing_lists() {
     let v = parse_peers(&reply(Value::Null));
-    assert_eq!(v.peers, ["laptop-2x9k"]);
+    assert_eq!(
+        v.peers.iter().map(|p| p.dev.as_str()).collect::<Vec<_>>(),
+        ["laptop-2x9k"]
+    );
     assert_eq!(v.pairing, ["phone-81ab"]);
     assert!(v.window.is_none(), "没开过窗口为 null");
     let v = parse_peers(&reply(window("open", 2, 120)));
@@ -60,38 +63,59 @@ fn status_line_is_a_single_short_line() {
     assert_eq!(status_line(false, 3, ""), "未启用");
 }
 
-/// 同圈里有同号设备：解析出撞号并给出能照做的提示；Windows 上附近没设备时提示防火墙。
+/// 同圈里有同号设备：解析出撞号并给出能照做的提示；关着不提示。
 #[test]
-fn status_note_flags_id_conflict_and_windows_firewall() {
+fn status_note_flags_id_conflict() {
     let mut v = reply(Value::Null);
     assert!(!parse_peers(&v).id_conflict);
     v["id_conflict"] = json!(true);
     assert!(parse_peers(&v).id_conflict);
-    let c = status_note(true, 1, true, false).unwrap();
+    let c = status_note(true, true).unwrap();
     assert!(c.contains("设备号") && c.contains("加入设备"), "{c}");
-    assert_eq!(status_note(false, 0, true, true), None, "关着不提示");
-    let fw = status_note(true, 0, false, true).unwrap();
-    assert!(fw.contains("防火墙") && fw.contains("专用网络"), "{fw}");
-    assert!(
-        fw.contains("不同网段"),
-        "附近没设备时说明跨网段不同步: {fw}"
-    );
-    let other = status_note(true, 0, false, false).unwrap();
-    assert!(!other.contains("防火墙"), "非 Windows 不提防火墙: {other}");
-    assert!(other.contains("不同网段"), "{other}");
-    assert_eq!(status_note(true, 2, false, true), None, "看得到设备就不提");
+    assert_eq!(status_note(false, true), None, "关着不提示");
+    assert_eq!(status_note(true, false), None);
 }
 
-/// 说明行与状态行分开：附近没设备时出说明行，有设备就收起；状态行始终一行。
+/// 标题角标：局域网说明常驻，Windows 加防火墙；配对说明有才出现，排在前面。
 #[test]
-fn note_row_shows_only_when_relevant() {
+fn hub_tip_text_combines_pair_note_and_lan_hint() {
+    let plain = hub_tip_text("", false);
+    assert!(
+        plain.contains("不同网段") && !plain.contains("防火墙"),
+        "{plain}"
+    );
+    assert!(!plain.contains('\n'));
+    let win = hub_tip_text("", true);
+    assert!(win.contains("不同网段") && win.contains("防火墙") && win.contains("专用网络"));
+    let both = hub_tip_text(SHARED_KEY_NOTE, true);
+    let (first, rest) = both.split_once('\n').unwrap();
+    assert_eq!(first, SHARED_KEY_NOTE);
+    assert!(rest.contains("不同网段"));
+}
+
+/// 角标随配对说明与附近设备更新。
+#[test]
+fn hub_tip_follows_pair_note() {
+    let ui = SyncUi::new();
+    ui.clip.enabled.set(true);
+    ui.apply_status(&status_in("free"));
+    ui.on_clip_peers(0, Ok(json!({ "peers": [], "pairing": [] })));
+    assert!(!ui.clip.hub_tip.get().contains(NEARBY_SAME_CIRCLE_NOTE));
+    ui.on_clip_peers(0, Ok(reply(Value::Null)));
+    assert!(ui.clip.hub_tip.get().starts_with(NEARBY_SAME_CIRCLE_NOTE));
+    assert!(ui.clip.hub_tip.get().contains("不同网段"), "常驻");
+}
+
+/// 说明行只剩撞号；附近没设备不再出说明行；状态行始终一行。
+#[test]
+fn note_row_shows_only_id_conflict() {
     let ui = SyncUi::new();
     ui.clip.enabled.set(true);
     ui.on_clip_peers(0, Ok(json!({ "peers": [], "pairing": [] })));
-    assert!(ui.clip.note.get().contains("不同网段"));
+    assert!(ui.clip.note.get().is_empty());
     assert!(!ui.clip.status.get().contains('\n'));
     ui.on_clip_peers(0, Ok(reply(Value::Null)));
-    assert!(ui.clip.note.get().is_empty(), "看得到设备就不出说明行");
+    assert!(ui.clip.note.get().is_empty());
     let mut v = reply(Value::Null);
     v["id_conflict"] = json!(true);
     ui.on_clip_peers(0, Ok(v));
@@ -341,7 +365,7 @@ fn pair_note_conditions() {
     assert_eq!(pair_note(KeyState::Circle, 0), "");
     assert_eq!(
         SHARED_KEY_NOTE,
-        "已通过文件同步共用同一把密钥，同一局域网内的设备开启「设备互联」后会自动互通。"
+        "同库设备开启「设备互联」后，局域网内自动互通。"
     );
 
     let ui = SyncUi::new();
@@ -998,4 +1022,222 @@ fn sub_switches_read_default_on_and_write_only_when_off() {
     off.clip.files = false;
     let back = Form::from_settings(&off.to_settings());
     assert!(!back.clip.text && !back.clip.files);
+}
+
+// ───────────────────────────── 附近设备的状态说明 ─────────────────────────────
+
+fn caps(text: bool, files: bool, compat: bool) -> PeerCaps {
+    PeerCaps {
+        text,
+        files,
+        compat,
+    }
+}
+
+#[test]
+fn peers_without_caps_fields_default_to_all_on_and_compatible() {
+    let v = parse_peers(&json!({ "peers": [{ "dev": "d" }] }));
+    assert_eq!(v.peers[0].caps, caps(true, true, true));
+    assert_eq!(v.peers[0].key, "d");
+    let v = parse_peers(
+        &json!({ "peers": [{ "dev": "d", "key": "k", "text": false, "files": false, "compat": false }] }),
+    );
+    assert_eq!(v.peers[0].caps, caps(false, false, false));
+    assert_eq!(v.peers[0].key, "k");
+}
+
+#[test]
+fn peer_detail_appends_what_is_off() {
+    assert_eq!(peer_detail("d", "d", caps(true, true, true)), "在线");
+    assert_eq!(peer_detail("d", "书房", caps(true, true, true)), "设备号 d");
+    assert_eq!(
+        peer_detail("d", "d", caps(false, true, true)),
+        "在线 · 未开同步剪贴板"
+    );
+    assert_eq!(
+        peer_detail("d", "书房", caps(true, false, true)),
+        "设备号 d · 未开文件互传"
+    );
+    assert_eq!(
+        peer_detail("d", "d", caps(false, false, true)),
+        "在线 · 未开同步剪贴板与文件互传"
+    );
+}
+
+#[test]
+fn incompatible_peer_shows_only_upgrade_hint() {
+    for (t, f) in [(true, true), (false, false), (true, false)] {
+        assert_eq!(
+            peer_detail("d", "书房", caps(t, f, false)),
+            "版本不兼容，请升级清风输入法"
+        );
+    }
+}
+
+// ───────────────────────────── 拨开关不闪 ─────────────────────────────
+// `Signal::set` 不判等、同值也让版本加一，依赖它的行会重排。互联卡上这些信号只在值变了才写。
+
+/// 互联卡上各信号的版本号。
+fn clip_versions(ui: &SyncUi) -> Vec<u64> {
+    let c = &ui.clip;
+    vec![
+        c.enabled.version(),
+        c.auto_write.version(),
+        c.images.version(),
+        c.text.version(),
+        c.files.version(),
+        c.status.version(),
+        c.note.version(),
+        c.key_state.version(),
+        c.circle.version(),
+        c.pair_desc.version(),
+        c.pair_note.version(),
+        c.hub_tip.version(),
+        c.peers.version(),
+        c.pairing.version(),
+        ui.key_circle.version(),
+    ]
+}
+
+/// 已保存、附近有设备且在配对中的界面。
+fn settled() -> SyncUi {
+    let ui = SyncUi::new();
+    ui.apply_form(&saved_on());
+    ui.on_clip_peers(0, Ok(reply(Value::Null)));
+    ui
+}
+
+#[test]
+fn reapplying_saved_form_does_not_touch_clip_signals() {
+    let ui = settled();
+    let before = clip_versions(&ui);
+    ui.apply_clip_form(&saved_on());
+    ui.apply_form(&saved_on());
+    assert_eq!(clip_versions(&ui), before);
+}
+
+#[test]
+fn same_peers_reply_does_not_touch_clip_signals() {
+    let ui = settled();
+    let before = clip_versions(&ui);
+    ui.on_clip_peers(0, Ok(reply(Value::Null)));
+    ui.on_clip_peers(0, Ok(reply(Value::Null)));
+    assert_eq!(clip_versions(&ui), before);
+    assert_eq!(ui.clip.peers.get().len(), 1);
+}
+
+#[test]
+fn sub_switch_receipt_keeps_peers_and_pairing_untouched() {
+    for files in [false, true] {
+        let ui = settled();
+        let (peers, pairing) = (ui.clip.peers.version(), ui.clip.pairing.version());
+        let saved = ui.saved.borrow().clone();
+        let mut c = saved.clip.clone();
+        if files {
+            c.files = !c.files;
+        } else {
+            c.text = !c.text;
+        }
+        ui.clip.sent.set(Some(c));
+        ui.on_clip_command("clip", true);
+        assert_eq!(ui.clip.peers.version(), peers, "files={files}");
+        assert_eq!(ui.clip.pairing.version(), pairing, "files={files}");
+        assert_eq!(ui.clip.peers.get().len(), 1, "附近设备不先空再回");
+    }
+}
+
+// ───────────────────────────── 忙时不变灰、处理函数自己挡 ─────────────────────────────
+
+#[test]
+fn hub_controls_do_not_depend_on_busy() {
+    // 这几个判定函数不收 busy：命令在途时互联卡的控件不变灰，也就不闪
+    assert!(hub_switch_enabled(true) && !hub_switch_enabled(false));
+    assert!(pair_buttons(KeyState::Locked).add && !pair_buttons(KeyState::Locked).join);
+    assert!(pair_buttons(KeyState::Circle).add && pair_buttons(KeyState::Circle).join);
+}
+
+/// 接了通道（只记录、不真发）的界面。
+fn wired_ui() -> SyncUi {
+    super::super::SENT.with(|s| *s.borrow_mut() = Some(Vec::new()));
+    let ui = SyncUi::new();
+    ui.apply_form(&saved_on());
+    *ui.saved.borrow_mut() = saved_on();
+    ui
+}
+
+fn sent_ops() -> Vec<String> {
+    super::super::SENT.with(|s| {
+        s.borrow()
+            .iter()
+            .flatten()
+            .map(|(op, _)| op.clone())
+            .collect()
+    })
+}
+
+/// 忙时拨开关：不发命令、开关回到已保存的值、给一句提示；不忙时同样的拨动会发。
+#[test]
+fn switches_bounce_back_and_send_nothing_while_busy() {
+    let ui = wired_ui();
+    ui.clip.text.set(false);
+    ui.set_clip_text(false);
+    assert_eq!(sent_ops(), ["clip"], "不忙时会发（对照）");
+
+    for round in 0..2 {
+        super::super::SENT.with(|s| *s.borrow_mut() = Some(Vec::new()));
+        ui.busy.set(true);
+        *ui.clip.toast.borrow_mut() = None;
+        ui.clip.text.set(false);
+        ui.set_clip_text(false);
+        assert!(ui.clip.text.get(), "{round}：文本开关回弹");
+        ui.clip.files.set(false);
+        ui.set_clip_files(false);
+        assert!(ui.clip.files.get(), "{round}：文件开关回弹");
+        ui.clip.auto_write.set(false);
+        ui.set_clip_auto_write(false);
+        assert!(ui.clip.auto_write.get());
+        ui.clip.images.set(true);
+        ui.set_clip_images(true);
+        assert!(!ui.clip.images.get());
+        ui.clip.enabled.set(false);
+        ui.set_clip_switch(false);
+        assert!(ui.clip.enabled.get(), "总开关回弹");
+        ui.open_pair_host();
+        assert!(!ui.clip.host_dialog.get(), "忙时不开发码框");
+        assert!(sent_ops().is_empty(), "忙时什么都不发");
+        assert!(ui.clip.toast.borrow().is_some(), "被挡下要有一句提示");
+        ui.busy.set(false);
+    }
+}
+
+// ───────────────────────────── 附近设备行摘要与对话框 ─────────────────────────────
+
+#[test]
+fn peers_summary_counts_online_and_old_versions() {
+    let ok = ("a".to_string(), "A".to_string(), PeerCaps::default());
+    let old = (
+        "b".to_string(),
+        "B".to_string(),
+        PeerCaps {
+            compat: false,
+            ..PeerCaps::default()
+        },
+    );
+    assert_eq!(peers_summary(&[]), "没有附近设备");
+    assert_eq!(peers_summary(&[ok.clone(), ok.clone()]), "2 台在线");
+    assert_eq!(peers_summary(&[ok, old]), "2 台在线，1 台需升级");
+}
+
+#[test]
+fn peers_line_follows_poll_and_dialog_opens() {
+    let ui = SyncUi::new();
+    assert_eq!(ui.clip.peers_line.get(), "没有附近设备");
+    ui.on_clip_peers(0, Ok(reply(Value::Null)));
+    assert_eq!(ui.clip.peers_line.get(), "1 台在线");
+    let v = ui.clip.peers_line.version();
+    ui.on_clip_peers(0, Ok(reply(Value::Null)));
+    assert_eq!(ui.clip.peers_line.version(), v, "同值不重写，免得闪");
+    assert!(!ui.clip.peers_dialog.get());
+    ui.open_peers_dialog();
+    assert!(ui.clip.peers_dialog.get());
 }

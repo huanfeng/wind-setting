@@ -34,10 +34,7 @@ fn status_drives_configured_identity_and_duplicate() {
 #[test]
 fn layout_texts_follow_the_spec() {
     use super::page::*;
-    assert_eq!(
-        NAV,
-        ["服务器", "设备互联", "状态", "本机", "设备", "内容", "安全"]
-    );
+    assert_eq!(NAV, ["服务器", "设备互联", "状态", "设备", "内容", "安全"]);
     assert_eq!(KEY_TITLE, "同步密钥");
     assert_eq!(configured_title(StorageKind::Official), "已配置 · 官方同步");
     assert_eq!(configured_title(StorageKind::Webdav), "已配置 · WebDAV");
@@ -1218,4 +1215,50 @@ fn device_card_shows_a_placeholder_until_the_roster_arrives() {
     // 读取失败：错误行自己会说明，占位撤掉
     windui::testing::run_with_ctx(|ctx| ui.on_msg(ctx, SyncMsg::Devices(Err("x".into()))));
     assert_eq!(ui.devices_hint.get(), "");
+}
+
+// ───────────────────────────── 设备卡：摘要行与名册对话框 ─────────────────────────────
+
+#[test]
+fn devices_dialog_reads_roster_only_when_not_loaded_yet() {
+    let ui = SyncUi::new();
+    assert!(!ui.devices_dialog.get() && !ui.devices_loaded.get());
+    ui.open_devices_dialog();
+    assert!(ui.devices_dialog.get());
+    assert!(ui.devices_loaded.get(), "没读过：打开时触发读取并记下");
+    ui.devices_dialog.set(false);
+    ui.devices_loaded.set(true);
+    ui.devices_loading.set(false);
+    ui.open_devices_dialog();
+    assert!(ui.devices_dialog.get());
+}
+
+fn feed(ui: &SyncUi, msg: SyncMsg) {
+    windui::testing::run_with_ctx(|ctx| ui.on_msg(ctx, msg));
+}
+
+#[test]
+fn devices_line_follows_roster_and_failure() {
+    let ui = SyncUi::new();
+    assert_eq!(ui.devices_line.get(), "读取中…");
+    feed(&ui, SyncMsg::Devices(Err("boom".into())));
+    assert_eq!(ui.devices_line.get(), "读取失败，点查看");
+    feed(
+        &ui,
+        SyncMsg::Devices(Ok(json!({ "devices": [
+        { "id": "me", "name": "我", "is_self": true, "group": "g" },
+        { "id": "d2", "name": "他", "group": "g" },
+    ] }))),
+    );
+    assert_eq!(ui.devices_line.get(), "共 2 台");
+}
+
+#[test]
+fn merged_device_card_keeps_nav_and_cards_in_step() {
+    use super::page::{DEVICES_ANCHOR, NAV, card_shown};
+    assert_eq!(NAV.len(), 6);
+    assert!(!NAV.contains(&"本机"));
+    let i = NAV.iter().position(|n| *n == "设备").unwrap();
+    assert!(!card_shown(i, false) && card_shown(i, true));
+    assert_eq!(DEVICES_ANCHOR, "sync:devices");
 }

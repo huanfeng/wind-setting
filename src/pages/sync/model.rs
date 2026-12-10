@@ -819,6 +819,32 @@ pub(crate) fn save_steps(settings: Value, cmds: Vec<(&'static str, Value)>) -> V
 /// 设备卡在名册到达前后的占位说明：空卡片只剩标题下那条通栏线，贴着卡片底边划过圆角。
 pub(crate) const DEVICES_LOADING: &str = "正在读取设备列表…";
 pub(crate) const DEVICES_EMPTY: &str = "还没有读到任何设备";
+pub(crate) const DEVICES_SUM_LOADING: &str = "读取中…";
+pub(crate) const DEVICES_SUM_FAILED: &str = "读取失败，点查看";
+pub(crate) const DEVICES_SUM_NONE: &str = "还没有其他设备";
+
+/// 设备卡「设备」行的摘要：读取失败优先；没有名册时读取中显示「读取中…」；
+/// 只有本机显示「还没有其他设备」；一个组「共 3 台」，多个组「2 个组 · 5 台」。
+pub(crate) fn devices_summary(
+    devs: &[DeviceView],
+    group: &str,
+    loading: bool,
+    failed: bool,
+) -> String {
+    if failed {
+        return DEVICES_SUM_FAILED.to_string();
+    }
+    if devs.is_empty() && loading {
+        return DEVICES_SUM_LOADING.to_string();
+    }
+    if devs.iter().all(|d| d.is_self) {
+        return DEVICES_SUM_NONE.to_string();
+    }
+    match group_devices(devs, group).len() {
+        1 => format!("共 {} 台", devs.len()),
+        g => format!("{g} 个组 · {} 台", devs.len()),
+    }
+}
 
 /// 冲突对话框顶部的说明。
 pub(crate) const CONFLICT_HELP: &str = "两台设备改了同一个文件：当前文件是同步进程选定的一份，另一份存成了下面的副本。「保留当前版本」删掉副本；「采用此副本」用副本内容覆盖当前文件，再删掉副本。想先比对，可以打开用户目录自己看。";

@@ -56,8 +56,16 @@ use windui::prelude::*;
 use crate::rpc;
 
 pub(crate) use model::*;
-pub use page::build_page;
+pub use page::{DEVICES_ANCHOR, build_page};
 pub(crate) use wizard::{IdentityView, LoginPhase, WizOp, WizStep};
+
+/// 值不同才写。`Signal::set` 不判等、每次都让版本加一：同值重写也会让依赖它的行重排 / 重建，
+/// 即点即存的开关一拨，整块互联卡就跟着闪。同步页的信号一律经它写。
+pub(super) fn set_changed<T: Clone + PartialEq + 'static>(s: Signal<T>, v: T) {
+    if s.get() != v {
+        s.set(v);
+    }
+}
 
 /// 搜索锚点（`search::index::HANDWRITTEN` 的 `sync` 条目指向这里）。
 pub const ANCHOR: &str = "sync";
@@ -282,6 +290,9 @@ pub struct SyncUi {
     devices_loading: Signal<bool>,
     /// 设备卡里没有设备可列时的占位文字；空 = 不显示。
     devices_hint: Signal<String>,
+    /// 设备卡「设备」行的摘要（[`devices_summary`]）。
+    devices_line: Signal<String>,
+    devices_dialog: Signal<bool>,
     /// 上一次见到的「上次成功同步」时间，用来判断刚完成了一轮同步。
     last_ok_seen: Rc<Cell<Option<i64>>>,
     /// 已移除设备但远端仍留着学习数据的设备号。
@@ -524,6 +535,8 @@ impl SyncUi {
             devices_loaded: Rc::new(Cell::new(false)),
             devices_loading: signal(false),
             devices_hint: signal(DEVICES_LOADING.to_string()),
+            devices_line: signal(DEVICES_SUM_LOADING.to_string()),
+            devices_dialog: signal(false),
             last_ok_seen: Rc::new(Cell::new(None)),
             removed_with_data: signal(Vec::new()),
             purge_text: s(),
@@ -635,6 +648,7 @@ impl SyncUi {
         }
         if let Ok(v) = rpc::call_core("sync.command", &json!({ "op": "list_devices" })) {
             self.devices.set(parse_devices(&v));
+            self.devices_hint.set(String::new());
             self.update_group_line();
             self.update_usage_rows();
         }
@@ -643,6 +657,10 @@ impl SyncUi {
         }
         if std::env::var("WIND_RPC_MOCK_SYNC_USAGE").as_deref() == Ok("dialog") {
             self.open_usage_dialog();
+        }
+        if std::env::var("WIND_RPC_MOCK_SYNC_DEVICES").as_deref() == Ok("fail") {
+            self.devices_err.set("读取设备列表失败：mock".into());
+            self.update_devices_line();
         }
         // 截图核对用的跳步钩子：只在 mock 下读，真实构建走不到这里。
         if let Ok(to) = std::env::var("WIND_RPC_MOCK_SYNC_WIZ") {
@@ -711,6 +729,7 @@ impl SyncUi {
             return;
         };
         self.devices_loading.set(true);
+        self.update_devices_line();
         std::thread::spawn(move || {
             let _ = tx.send(SyncMsg::Devices(rpc::call_core(
                 "sync.command",
@@ -754,8 +773,8 @@ impl SyncUi {
     /// `sync.statusChanged` 事件（及 `sync.status` 应答）落到界面。
     pub fn apply_status(&self, v: &Value) {
         let s = StatusView::parse(v);
-        self.installed.set(s.installed);
-        self.has_secret.set(s.has_secret);
+        set_changed(self.installed, s.installed);
+        set_changed(self.has_secret, s.has_secret);
         self.update_secret_hint();
         self.status_configured.set(s.configured());
         self.update_configured();
@@ -763,21 +782,21 @@ impl SyncUi {
         if !self.busy.get() {
             self.show_enabled(s.enabled);
         }
-        self.needs_identity.set(s.needs_identity);
-        self.dup_device.set(s.duplicate_device());
-        self.can_sync.set(can_sync_now(&s));
-        self.device.set(s.device.clone());
-        self.status_device_name.set(s.device_name.clone());
+        set_changed(self.needs_identity, s.needs_identity);
+        set_changed(self.dup_device, s.duplicate_device());
+        set_changed(self.can_sync, can_sync_now(&s));
+        set_changed(self.device, s.device.clone());
+        set_changed(self.status_device_name, s.device_name.clone());
         self.update_name_line();
         self.same_id_new_device.set(s.same_id_new_device);
-        self.group.set(s.group.clone());
-        self.group_name.set(s.group_name.clone());
+        set_changed(self.group, s.group.clone());
+        set_changed(self.group_name, s.group_name.clone());
         self.update_group_line();
-        self.purge_text.set(purge_summary(&s.removed_with_data));
-        self.removed_with_data.set(s.removed_with_data.clone());
-        self.usage_busy.set(s.usage_busy);
-        self.syncing.set(s.phase == "syncing");
-        self.usage_ready.set(s.usage.is_some());
+        set_changed(self.purge_text, purge_summary(&s.removed_with_data));
+        set_changed(self.removed_with_data, s.removed_with_data.clone());
+        set_changed(self.usage_busy, s.usage_busy);
+        set_changed(self.syncing, s.phase == "syncing");
+        set_changed(self.usage_ready, s.usage.is_some());
         *self.usage.borrow_mut() = s.usage.clone();
         self.update_wiz_content_hint();
         self.update_usage_rows();
@@ -785,20 +804,20 @@ impl SyncUi {
             self.refresh_devices();
         }
         let kind = s.error_kind();
-        self.phase.set(status_value(&s));
-        self.last_ok.set(s.last_ok_text());
-        self.conflicts.set(s.conflict_text());
-        self.conflict_paths.set(s.conflict_paths.clone());
-        self.conflict_summary.set(s.conflict_summary());
+        set_changed(self.phase, status_value(&s));
+        set_changed(self.last_ok, s.last_ok_text());
+        set_changed(self.conflicts, s.conflict_text());
+        set_changed(self.conflict_paths, s.conflict_paths.clone());
+        set_changed(self.conflict_summary, s.conflict_summary());
         let text = s.error_text();
         let pick = |k: ErrorKind, t: String| if kind == k { t } else { String::new() };
-        self.error.set(pick(ErrorKind::Danger, text.clone()));
+        set_changed(self.error, pick(ErrorKind::Danger, text.clone()));
         self.notice.set(match kind {
             ErrorKind::Notice => format!("{text}。会自动重试，无需处理"),
             ErrorKind::Update => text.clone(),
             _ => String::new(),
         });
-        self.mass_text.set(pick(ErrorKind::MassDelete, text));
+        set_changed(self.mass_text, pick(ErrorKind::MassDelete, text));
         *self.last_status.borrow_mut() = s.clone();
         self.update_clip_circle();
         self.update_pending_line();
@@ -859,11 +878,11 @@ impl SyncUi {
             )
         };
         self.update_usage_rows();
-        self.usage_line.set(line);
-        self.usage_desc.set(desc);
-        self.usage_warn.set(warn);
-        self.manage_url.set(manage);
-        self.remote_writable.set(writable);
+        set_changed(self.usage_line, line);
+        set_changed(self.usage_desc, desc);
+        set_changed(self.usage_warn, warn);
+        set_changed(self.manage_url, manage);
+        set_changed(self.remote_writable, writable);
         self.needs_relogin
             .set(self.status_received.get() && needs_login(&saved, &st));
     }
@@ -872,7 +891,7 @@ impl SyncUi {
     fn update_configured(&self) {
         let on = self.status_configured.get() && self.saved.borrow().kind != StorageKind::Unknown;
         if self.configured.get() != on {
-            self.configured.set(on);
+            set_changed(self.configured, on);
             // 开关显示态依赖 configured
             self.show_enabled(on && self.saved.borrow().enabled);
         }
@@ -915,7 +934,7 @@ impl SyncUi {
                 .map(|u| usage_rows(u, &self.devices.get()))
                 .unwrap_or_default(),
         };
-        self.usage_rows.set(rows);
+        set_changed(self.usage_rows, rows);
     }
 
     /// 「刷新」：同步进程在后台重算，进度与结果随状态回来。
@@ -927,7 +946,29 @@ impl SyncUi {
         self.usage_dialog.set(true);
     }
 
+    /// 设备行摘要：名册、组、读取状态任一变了都重算，值没变不写。
+    fn update_devices_line(&self) {
+        set_changed(
+            self.devices_line,
+            devices_summary(
+                &self.devices.get(),
+                &self.group.get(),
+                self.devices_loading.get(),
+                !self.devices_err.get().is_empty(),
+            ),
+        );
+    }
+
+    /// 点「设备」行的「查看…」：开对话框，名册还没读过就读一次。
+    fn open_devices_dialog(&self) {
+        self.devices_dialog.set(true);
+        if !self.devices_loaded.replace(true) {
+            self.refresh_devices();
+        }
+    }
+
     fn update_group_line(&self) {
+        self.update_devices_line();
         self.group_line.set(group_line(
             &self.group.get(),
             &self.group_name.get(),
@@ -939,23 +980,23 @@ impl SyncUi {
     /// 兜底刷新不能冲掉对话框里填了一半的内容。
     fn apply_form(&self, f: &Form) {
         *self.saved.borrow_mut() = f.clone();
-        self.storage_kind.set(f.kind);
-        self.storage_detail.set(storage_detail(f));
-        self.residue_line.set(residue_text(f));
-        self.storage_unknown.set(f.kind == StorageKind::Unknown);
+        set_changed(self.storage_kind, f.kind);
+        set_changed(self.storage_detail, storage_detail(f));
+        set_changed(self.residue_line, residue_text(f));
+        set_changed(self.storage_unknown, f.kind == StorageKind::Unknown);
         self.update_configured();
         self.update_storage_rows();
         if !self.wizard.get() {
             self.reset_storage_form();
         }
-        self.interval.set(f.interval_min as f64);
-        self.mode.set(f.mode.index());
+        set_changed(self.interval, f.interval_min as f64);
+        set_changed(self.mode, f.mode.index());
         self.update_pending_line();
-        self.device_name.set(f.device_name.clone());
+        set_changed(self.device_name, f.device_name.clone());
         self.update_name_line();
-        self.content_learned.set(f.content.learned);
-        self.content_completion.set(f.content.completion);
-        self.content_stats.set(f.content.stats);
+        set_changed(self.content_learned, f.content.learned);
+        set_changed(self.content_completion, f.content.completion);
+        set_changed(self.content_stats, f.content.stats);
         self.show_resources(f.content);
         self.apply_clip_form(f);
         self.refresh_local_sizes();
@@ -1082,6 +1123,7 @@ impl SyncUi {
                 self.devices_hint.set(String::new());
                 let (t, _) = failure_text("读取设备列表", &e);
                 self.devices_err.set(t);
+                self.update_devices_line();
             }
             SyncMsg::Settings(Err(e)) => {
                 self.phase.set(format!("无法连接输入法服务：{e}"));
@@ -1267,7 +1309,7 @@ impl SyncUi {
             text.push_str("；");
             text.push_str(&hint);
         }
-        self.pending.set(text);
+        set_changed(self.pending, text);
     }
 
     /// 冲突对话框里点某一条：保留当前版本直接做；采用副本会覆盖当前文件，先确认。
@@ -1351,9 +1393,9 @@ impl SyncUi {
     }
 
     fn show_resources(&self, c: Content) {
-        self.content_themes.set(c.themes);
-        self.content_extensions.set(c.extensions);
-        self.content_schemas.set(c.schemas);
+        set_changed(self.content_themes, c.themes);
+        set_changed(self.content_extensions, c.extensions);
+        set_changed(self.content_schemas, c.schemas);
     }
 
     /// 刷新三个资源类说明里的本机体量（只读目录元数据）。
@@ -1485,6 +1527,8 @@ impl SyncUi {
         self.devices.set(Vec::new());
         self.devices_err.set(String::new());
         self.devices_loaded.set(false);
+        self.devices_dialog.set(false);
+        self.update_devices_line();
         self.removed_with_data.set(Vec::new());
         self.purge_text.set(String::new());
         *self.link_target.borrow_mut() = None;
@@ -1507,7 +1551,7 @@ impl SyncUi {
 
     /// 开关的显示态：未配置时一律显示为关，不管 `enabled` 是什么。
     fn show_enabled(&self, enabled: bool) {
-        self.enabled.set(enabled && self.configured.get());
+        set_changed(self.enabled, enabled && self.configured.get());
     }
 
     /// 「修改…」「给本机改号…」：输入框带出当前设备号与已保存的显示名称。

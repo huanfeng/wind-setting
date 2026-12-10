@@ -79,8 +79,12 @@ fn send_peers_carry_instance_key_and_fall_back_to_device() {
     assert_eq!(
         parse_send_peers(&v),
         vec![
-            ("k-1".to_string(), "desk-1".to_string()),
-            ("phone-2".to_string(), "phone-2".to_string())
+            ("k-1".to_string(), "desk-1".to_string(), PeerCaps::default()),
+            (
+                "phone-2".to_string(),
+                "phone-2".to_string(),
+                PeerCaps::default()
+            )
         ]
     );
 }
@@ -515,4 +519,311 @@ fn command_result_clears_busy_and_keeps_error_note() {
     ui.xfer.mark_busy("a-1", true);
     ui.on_transfer_reply("a-1", &Ok(json!({ "ok": true })));
     assert_eq!(ui.xfer.note("a-1"), "", "成功即清");
+}
+
+fn caps(text: bool, files: bool, compat: bool) -> PeerCaps {
+    PeerCaps {
+        text,
+        files,
+        compat,
+    }
+}
+
+#[test]
+fn send_peers_parse_caps_and_default_when_absent() {
+    let v = json!({ "peers": [
+        { "dev": "a", "text": false, "files": false, "compat": false },
+        { "dev": "b", "files": false },
+        { "dev": "c" }
+    ] });
+    let p = parse_send_peers(&v);
+    assert_eq!(p[0].2, caps(false, false, false));
+    assert_eq!(p[1].2, caps(true, false, true));
+    assert_eq!(p[2].2, caps(true, true, true), "旧回复缺字段按都开着、兼容");
+}
+
+#[test]
+fn send_selectability_and_marks() {
+    assert!(can_send_to(caps(true, true, true)));
+    assert!(
+        can_send_to(caps(false, true, true)),
+        "没开同步剪贴板不影响发文件"
+    );
+    assert!(!can_send_to(caps(true, false, true)));
+    assert!(!can_send_to(caps(true, true, false)));
+    assert_eq!(send_peer_mark(caps(true, true, true)), None);
+    assert_eq!(
+        send_peer_mark(caps(true, false, true)),
+        Some("未开文件互传")
+    );
+    assert_eq!(send_peer_mark(caps(false, false, false)), Some("需升级"));
+}
+
+#[test]
+fn send_none_hint_explains_why_nobody_is_selectable() {
+    let ok = caps(true, true, true);
+    let off = caps(true, false, true);
+    let old = caps(false, false, false);
+    assert_eq!(send_none_hint(&[]), None, "没设备另有提示");
+    assert_eq!(send_none_hint(&[off, ok]), None);
+    assert_eq!(
+        send_none_hint(&[off, off]),
+        Some("附近的设备都没有开启文件互传")
+    );
+    assert_eq!(send_none_hint(&[old]), Some("附近的设备版本需要升级"));
+    assert_eq!(
+        send_none_hint(&[off, old]),
+        Some("附近的设备没有开启文件互传，或版本需要升级")
+    );
+    assert_eq!(first_sendable(&[off, old, ok, ok]), 2);
+    assert_eq!(first_sendable(&[off]), usize::MAX);
+}
+
+#[test]
+fn explicit_failure_reasons_are_shown_verbatim() {
+    for r in [
+        "对方未开启文件互传",
+        "对方未开启同步剪贴板",
+        "对方版本不兼容，请升级清风输入法",
+        "对方版本不支持，请升级清风输入法",
+        "文件互传已关闭",
+    ] {
+        assert_eq!(fail_text("发送失败", r), r);
+    }
+    assert_eq!(fail_text("发送失败", "超时"), "发送失败：超时");
+}
+
+fn peer(key: &str, files: bool) -> (String, String, PeerCaps) {
+    (key.into(), key.into(), caps(true, files, true))
+}
+
+#[test]
+fn refresh_keeps_selected_peer_following_its_new_index() {
+    let peers = vec![peer("a", true), peer("b", true), peer("c", true)];
+    assert_eq!(refreshed_pick(Some("c"), &peers), 2);
+    let moved = vec![peer("c", true), peer("a", true)];
+    assert_eq!(refreshed_pick(Some("c"), &moved), 0);
+}
+
+#[test]
+fn refresh_clears_selection_when_peer_gone_or_unsendable() {
+    let gone = vec![peer("a", true), peer("b", true)];
+    assert_eq!(refreshed_pick(Some("c"), &gone), usize::MAX);
+    let off = vec![peer("a", true), peer("c", false)];
+    assert_eq!(refreshed_pick(Some("c"), &off), usize::MAX);
+    assert_eq!(refreshed_pick(Some("c"), &[]), usize::MAX);
+}
+
+#[test]
+fn refresh_without_prior_selection_picks_first_sendable() {
+    let peers = vec![peer("a", false), peer("b", true)];
+    assert_eq!(refreshed_pick(None, &peers), 1);
+    assert_eq!(refreshed_pick(None, &[peer("a", false)]), usize::MAX);
+}
+
+#[test]
+fn files_block_hides_with_hub_switch_and_collapses_with_own_switch() {
+    assert_eq!(
+        block_vis(false, true),
+        BlockVis {
+            head: false,
+            body: false
+        }
+    );
+    assert_eq!(
+        block_vis(false, false),
+        BlockVis {
+            head: false,
+            body: false
+        }
+    );
+    assert_eq!(
+        block_vis(true, false),
+        BlockVis {
+            head: true,
+            body: false
+        }
+    );
+    assert_eq!(
+        block_vis(true, true),
+        BlockVis {
+            head: true,
+            body: true
+        }
+    );
+}
+
+#[test]
+fn records_summary_shows_count_and_latest() {
+    assert_eq!(records_summary(&[], NOW), "还没有传输记录");
+    let rows = merge_rows(
+        &[
+            record("old", NOW - 5000, TransferState::Rejected),
+            record("new", NOW - 1000, TransferState::Done),
+        ],
+        &[],
+    );
+    assert_eq!(
+        records_summary(&rows, NOW),
+        "共 2 条 · 最近：new.zip 已接收"
+    );
+}
+
+#[test]
+fn records_list_notes_truncation_only_when_over_the_cap() {
+    assert_eq!(list_more_text(LIST_MAX), None);
+    assert_eq!(
+        list_more_text(LIST_MAX + 1).as_deref(),
+        Some("仅显示最近 100 条")
+    );
+}
+
+#[test]
+fn phone_foreground_hint_stays_one_short_line() {
+    assert!(PHONE_FOREGROUND_HINT.chars().count() <= 25);
+    assert!(!PHONE_FOREGROUND_HINT.contains('\n'));
+}
+
+// ───────────────────────────── 再次发送 / 记录框尺寸 ─────────────────────────────
+
+fn out_row(state: TransferState, path: &str) -> Row {
+    let mut r = row_of(&live("o-1", state, Direction::Out));
+    r.path = path.into();
+    r
+}
+
+#[test]
+fn resend_only_for_ended_outgoing_rows_with_source_path() {
+    for s in [
+        TransferState::Done,
+        TransferState::Failed,
+        TransferState::Rejected,
+        TransferState::Cancelled,
+    ] {
+        assert_eq!(
+            resend_state(&out_row(s, "/a/b.pdf"), true),
+            Resend::Ready,
+            "{s:?}"
+        );
+    }
+    for s in [TransferState::Pending, TransferState::Active] {
+        assert_eq!(
+            resend_state(&out_row(s, "/a/b.pdf"), true),
+            Resend::Hidden,
+            "{s:?}"
+        );
+    }
+    assert_eq!(
+        resend_state(&out_row(TransferState::Done, ""), true),
+        Resend::Hidden,
+        "没记源路径（文字、图片）不显示"
+    );
+    let mut recv = out_row(TransferState::Done, "/a/b.pdf");
+    recv.dir = Direction::In;
+    assert_eq!(
+        resend_state(&recv, true),
+        Resend::Hidden,
+        "接收的路径是落盘路径，不是源文件"
+    );
+}
+
+#[test]
+fn resend_is_greyed_when_source_file_is_gone() {
+    assert_eq!(
+        resend_state(&out_row(TransferState::Failed, "/a/b.pdf"), false),
+        Resend::Gone
+    );
+}
+
+#[test]
+fn records_dialog_has_fixed_size() {
+    assert_eq!((RECORDS_W, LIST_HEIGHT), (600, 360));
+}
+
+fn ps(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn limit_paths_dedups_keeps_order() {
+    let (out, over) = limit_paths(ps(&["/a", "/b", "/a", "", "/c"]));
+    assert_eq!(out, ps(&["/a", "/b", "/c"]));
+    assert!(!over);
+}
+
+#[test]
+fn limit_paths_truncates_at_max() {
+    let many: Vec<String> = (0..MAX_SEND_FILES + 3).map(|i| format!("/f{i}")).collect();
+    let (out, over) = limit_paths(many);
+    assert_eq!(out.len(), MAX_SEND_FILES);
+    assert!(over);
+}
+
+#[test]
+fn limit_paths_exactly_max_is_not_over() {
+    let many: Vec<String> = (0..MAX_SEND_FILES).map(|i| format!("/f{i}")).collect();
+    assert!(!limit_paths(many).1);
+}
+
+#[test]
+fn send_files_text_by_count() {
+    assert_eq!(send_files_text(&[]), "未选择");
+    assert_eq!(send_files_text(&ps(&["/x/a.pdf"])), "/x/a.pdf");
+    assert_eq!(
+        send_files_text(&ps(&["/x/a.pdf", "/y/b.zip"])),
+        "已选 2 个文件：a.pdf、b.zip"
+    );
+    assert_eq!(
+        send_files_text(&ps(&["/x/a.pdf", "/y/b.zip", "/z/c"])),
+        "已选 3 个文件：a.pdf、b.zip 等"
+    );
+}
+
+#[test]
+fn send_all_all_ok() {
+    let o = send_all(&ps(&["/a", "/b"]), |_| Ok(()));
+    assert_eq!((o.ok, o.left.len(), o.fatal), (2, 0, false));
+    assert_eq!(send_outcome_text(2, &o), None);
+}
+
+#[test]
+fn send_all_keeps_failed_and_continues() {
+    let mut calls = 0;
+    let o = send_all(&ps(&["/a", "/b", "/c"]), |p| {
+        calls += 1;
+        if p == "/b" {
+            Err("超时".into())
+        } else {
+            Ok(())
+        }
+    });
+    assert_eq!(calls, 3);
+    assert_eq!(o.ok, 2);
+    assert_eq!(o.left, ps(&["/b"]));
+    assert_eq!(
+        send_outcome_text(3, &o).as_deref(),
+        Some("2 个成功，1 个失败：超时")
+    );
+}
+
+#[test]
+fn send_all_device_level_error_stops_early() {
+    let mut calls = 0;
+    let o = send_all(&ps(&["/a", "/b", "/c"]), |_| {
+        calls += 1;
+        Err("对方未开启文件互传".into())
+    });
+    assert_eq!(calls, 1);
+    assert!(o.fatal);
+    assert_eq!(o.left, ps(&["/a", "/b", "/c"]));
+    assert_eq!(
+        send_outcome_text(3, &o).as_deref(),
+        Some("对方未开启文件互传")
+    );
+}
+
+#[test]
+fn send_outcome_text_single_file_keeps_prefix() {
+    let o = send_all(&ps(&["/a"]), |_| Err("超时".into()));
+    assert_eq!(send_outcome_text(1, &o).as_deref(), Some("发送失败：超时"));
 }

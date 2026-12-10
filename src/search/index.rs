@@ -481,6 +481,8 @@ const HANDWRITTEN: &[Handwritten] = &[
     Handwritten { id: "advanced:extensions", anchor: "advanced:extensions", page: "advanced", title: "扩展程序", section: "扩展程序（实验性）", keywords: "扩展程序 实验性 插件 按键音 音效 朗读 extension plugin", feature: "extensions" },
     // 锚点即 `pages::sync::ANCHOR`。
     Handwritten { id: "sync", anchor: "sync", page: "sync", title: "数据同步", section: "服务器", keywords: "同步 云同步 官方同步 账号中心 已用空间 服务器 webdav s3 备份 多设备 同步密钥 配置文本 导入配置文本 导出配置文本 重新配置 更换存储 清除同步配置 加密 设备互联 剪贴板同步 同步剪贴板 局域网 配对 添加设备 加入设备 sync", feature: "sync" },
+    // 锚点即 `pages::sync::page::DEVICES_ANCHOR`：设备卡（本机身份三行与设备名册）。
+    Handwritten { id: "sync:devices", anchor: "sync:devices", page: "sync", title: "设备", section: "设备", keywords: "本机 设备号 显示名称 设备名 同步组 设备名册 移除设备 清除已移除设备 改号 sync device", feature: "sync" },
     // 两条都落在「内存占用」那一行（「诊断信息…」按钮所在行）；锚点即 `pages::memory::ANCHOR`。
     Handwritten { id: "advanced:memory", anchor: "advanced:memory", page: "advanced", title: "内存占用", section: "性能与诊断", keywords: "内存 诊断 复制 反馈 占用 方案 memory", feature: "memory" },
     Handwritten { id: "advanced:diagnostics", anchor: "advanced:memory", page: "advanced", title: "诊断信息", section: "性能与诊断", keywords: "内存 复制 反馈 自动刷新 排查 diagnostics", feature: "memory" },
@@ -1201,5 +1203,26 @@ mod tests {
         );
         assert_eq!(crate::pages::sync::ANCHOR, "sync");
         assert_eq!(e.path[0], "同步");
+    }
+
+    /// 「本机」「设备号」「显示名称」「设备」都落到合并后的设备卡。
+    #[test]
+    fn device_terms_land_on_the_devices_card() {
+        let idx = build_index(&manifest());
+        for q in ["本机", "设备号", "显示名称", "设备"] {
+            let hits = crate::search::matcher::search(&idx, q, 30);
+            assert!(
+                hits.iter().any(|h| idx[h.index].id == "sync:devices"),
+                "搜「{q}」应命中设备卡"
+            );
+        }
+        let e = idx.iter().find(|e| e.id == "sync:devices").unwrap();
+        assert_eq!(
+            e.target,
+            JumpTarget::Card {
+                tab: crate::cli::page_to_index("sync").unwrap(),
+                anchor: crate::pages::sync::DEVICES_ANCHOR.into(),
+            }
+        );
     }
 }
