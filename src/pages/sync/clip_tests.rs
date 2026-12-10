@@ -294,9 +294,8 @@ fn pair_buttons_matrix_per_state() {
         assert_eq!(pair_desc(s) == JOIN_LOCKED_REASON, s == KeyState::Locked);
     }
     assert!(
-        JOIN_LOCKED_REASON.contains("配置文本")
-            && JOIN_LOCKED_REASON.contains("关闭本机的文件同步"),
-        "原因之外要给办法"
+        JOIN_LOCKED_REASON.contains("同步密钥") && JOIN_LOCKED_REASON.contains("重置远端"),
+        "要指向同步密钥区块与重置远端这两条出路"
     );
     assert!(!JOIN_LOCKED_REASON.contains('\n'), "一行");
 

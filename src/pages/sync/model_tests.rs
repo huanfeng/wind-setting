@@ -7,6 +7,9 @@ fn phase_maps_to_chinese_and_keeps_unknown() {
     assert_eq!(phase_text("not_configured"), "未配置存储后端");
     assert_eq!(phase_text("needs_setup"), "需要生成或粘贴同步密钥");
     assert_eq!(phase_text("idle"), "空闲，已是最新");
+    assert_eq!(phase_text("resetting"), "正在清空远端…");
+    assert_eq!(phase_text("creating"), "正在创建同步库…");
+    assert_eq!(phase_text("checking"), "正在连接并核对…");
     assert_eq!(phase_text("syncing"), "同步中…");
     assert_eq!(phase_text("error"), "出错");
     assert_eq!(phase_text("halted"), "已停止，需要处理");
@@ -964,17 +967,6 @@ fn rename_partial_failure_says_id_already_changed() {
 }
 
 #[test]
-fn key_is_shown_in_two_lines_of_groups() {
-    let k = "rvzs-5yal-4xrm-gn2s-q42g-dxzq-g4da-2sqx-qq22-zhsg-xxd4-5tob-m73a";
-    assert_eq!(
-        key_lines(k),
-        "rvzs-5yal-4xrm-gn2s-q42g-dxzq-g4da\n2sqx-qq22-zhsg-xxd4-5tob-m73a"
-    );
-    assert_eq!(key_lines("abcd-efgh"), "abcd-efgh", "短的不拆");
-    assert_eq!(key_lines(""), "");
-}
-
-#[test]
 fn content_defaults_on_and_is_omitted_when_all_on() {
     let f = Form::from_settings(&json!({ "settings": {} }));
     assert_eq!(f.content, Content::default());
@@ -1284,25 +1276,8 @@ fn link_preview_shows_location_account_and_cert() {
 }
 
 #[test]
-fn import_timeout_is_unknown_not_failure() {
-    assert!(link_result_unknown(
-        "导入仍在进行，结果未知，请稍后刷新同步状态"
-    ));
-    assert!(link_result_unknown("core 无响应(超过 200s)"));
-    assert!(!link_result_unknown("口令不对"));
-    assert!(
-        !link_result_unknown("导入失败：结果未知以外的错误"),
-        "整串比对，不靠关键字"
-    );
-    assert_eq!(
-        wind_sync_ipc::LINK_IMPORT_UNKNOWN,
-        "导入仍在进行，结果未知，请稍后刷新同步状态"
-    );
-}
-
-#[test]
 fn link_steps_send_passphrase_only_once_core_asked() {
-    assert_eq!(import_link_steps("  ", "", false), Err("请粘贴配置文本"));
+    assert_eq!(inspect_link_steps("  ", "", false), Err("请粘贴配置文本"));
     assert_eq!(
         inspect_link_steps("windinput-sync#e1.x", "", true),
         Err("这段配置文本设了口令，请输入口令")
@@ -1312,14 +1287,31 @@ fn link_steps_send_passphrase_only_once_core_asked() {
         steps,
         vec![(
             "sync.command",
-            json!({ "op": "inspect_link", "args": { "link": "windinput-sync#e1.x" } })
+            json!({ "op": "inspect_link", "args": { "link": "windinput-sync#e1.x", "reveal": true } })
         )],
-        "第一次不带口令，由 core 判断"
+        "第一次不带口令，由 core 判断；总是带 reveal 取回预填用的密码与密钥"
     );
-    let steps = import_link_steps("windinput-sync#e1.x", "12345678", true).unwrap();
-    assert_eq!(steps[0].1["op"], "import_link");
+    let steps = inspect_link_steps("windinput-sync#e1.x", "12345678", true).unwrap();
     assert_eq!(steps[0].1["args"]["passphrase"], "12345678");
-    assert_eq!(steps[1].0, "sync.status");
+    assert_eq!(steps[0].1["args"]["reveal"], true);
+}
+
+#[test]
+fn link_prefill_reads_secret_and_key_from_reveal_reply() {
+    let v = json!({
+        "backend": { "type": "webdav", "url": "https://dav.example.com/dav/", "user": "me" },
+        "secret": "pw", "key": "rvzs5yal4xrmgn2sq42gdxzqg4da2sqxqq22zhsgxxd45tobm73a"
+    });
+    let p = link_prefill(&v);
+    assert_eq!(p.form.wd_url, "https://dav.example.com/dav/");
+    assert_eq!(p.secret, "pw");
+    assert_eq!(p.key.len(), 52);
+    let bare = link_prefill(&json!({ "backend": { "type": "webdav" } }));
+    assert_eq!(
+        (bare.secret.as_str(), bare.key.as_str()),
+        ("", ""),
+        "没带 reveal 时为空"
+    );
 }
 
 #[test]
@@ -1361,13 +1353,6 @@ fn link_errors_shown_verbatim_others_labelled() {
     ] {
         assert_eq!(link_error_text(e), e);
     }
-    assert!(link_error_needs_passphrase("口令不对"));
-    assert!(link_error_needs_passphrase(
-        "这段配置文本设了口令，请输入口令"
-    ));
-    assert!(!link_error_needs_passphrase(
-        "配置文本不完整或已损坏，请重新复制完整内容"
-    ));
     assert_eq!(link_error_text("同步密钥不对"), "同步密钥不对");
     assert_eq!(
         link_error_text("认证失败：401"),
@@ -1409,25 +1394,6 @@ fn status_reads_same_id_default() {
 }
 
 #[test]
-fn link_target_matches_saved_storage() {
-    let target = link_target(&json!({
-        "backend": { "type": "webdav", "url": "https://dav.example.com/dav/", "user": "me" }
-    }));
-    let saved = Form {
-        wd_url: "https://dav.example.com/dav/".into(),
-        wd_user: "me".into(),
-        ..Form::default()
-    };
-    assert!(storage_is(&saved, &target));
-    assert!(!storage_is(&Form::default(), &target), "还没存储设置");
-    let other = Form {
-        wd_url: "https://old.example.com/".into(),
-        ..saved
-    };
-    assert!(!storage_is(&other, &target));
-}
-
-#[test]
 fn import_busy_is_a_notice() {
     assert_eq!(
         failure_text("保存同步间隔", "正在导入配置文本，请稍后"),
@@ -1461,14 +1427,6 @@ fn invalid_settings_lists_storage_with_reason() {
         LinkInspect::Invalid("配置文本来自更新版本的清风输入法，请先升级本机".into()),
         "too_new 带 encrypted 也只报原因，不要口令"
     );
-}
-
-#[test]
-fn adopt_failure_text_has_no_failure_prefix() {
-    let e = "配置已导入，但读取同步设置失败：拒绝访问";
-    assert!(link_adopt_failed(e));
-    assert_eq!(link_error_text(e), e);
-    assert!(!link_adopt_failed("认证失败：401"));
 }
 
 #[test]

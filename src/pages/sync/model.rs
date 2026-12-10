@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 use wind_sync_ipc::{
     CLEAR_BUSY, CLEAR_UNKNOWN, CLIP_AUTO_ACCEPT_DEFAULT_MB, CLIP_FILE_MAX_DEFAULT_MB,
     CLIP_IMAGE_DEFAULT_MB, CLIP_IMAGE_MAX_MB, ClipNotify, LINK_ERR_BAD_PASSPHRASE, LINK_ERR_BROKEN,
-    LINK_ERR_NEED_PASSPHRASE, LINK_ERR_OTHER_ACCOUNT, LINK_ERR_TOO_NEW, LINK_IMPORT_ADOPT_FAILED,
-    LINK_IMPORT_BUSY, LINK_IMPORT_UNKNOWN, LINK_NEED_LOGIN, RELOGIN,
+    LINK_ERR_NEED_PASSPHRASE, LINK_ERR_OTHER_ACCOUNT, LINK_ERR_TOO_NEW, LINK_IMPORT_BUSY,
+    LINK_NEED_LOGIN, RELOGIN,
 };
 
 // ───────────────────────────── 纯逻辑（可测） ─────────────────────────────
@@ -25,6 +25,9 @@ pub(crate) fn phase_text(phase: &str) -> String {
         "needs_setup" => "需要生成或粘贴同步密钥".to_string(),
         "idle" => "空闲，已是最新".to_string(),
         "syncing" => "同步中…".to_string(),
+        "resetting" => "正在清空远端…".to_string(),
+        "creating" => "正在创建同步库…".to_string(),
+        "checking" => "正在连接并核对…".to_string(),
         "error" => "出错".to_string(),
         "halted" => "已停止，需要处理".to_string(),
         "" => "状态未知".to_string(),
@@ -1069,6 +1072,28 @@ pub(crate) fn create_key_steps() -> Vec<Step> {
     vec![("sync.command", json!({ "op": "create_key", "args": {} }))]
 }
 
+/// 对话框里后台命令在途时的一句话（转圈旁的小字）；没有值得说的命令返回空串。
+pub(crate) fn cmd_busy_text(op: &str) -> &'static str {
+    match op {
+        "reset_remote" => "正在清空远端，可能较慢，请稍候…",
+        "set_key" => "正在设置同步密钥…",
+        "create_key_local" => "正在生成同步密钥…",
+        "export_link" => "正在生成配置文本…",
+        _ => "",
+    }
+}
+
+/// 用用户已有的密钥建库：`create_key {key}`，格式与弱密钥由核心校验。单发，理由同 [`create_key_steps`]。
+pub(crate) fn create_key_with_steps(key: &str) -> Result<Vec<Step>, &'static str> {
+    if key.trim().is_empty() {
+        return Err("请粘贴同步密钥");
+    }
+    Ok(vec![(
+        "sync.command",
+        json!({ "op": "create_key", "args": { "key": key.trim() } }),
+    )])
+}
+
 /// 粘贴同步密钥加入，之后读一次状态（看是否待确认身份）。格式整理交给 core，原样转发。
 pub(crate) fn import_key_steps(key: &str) -> Result<Vec<Step>, &'static str> {
     if key.trim().is_empty() {
@@ -1148,11 +1173,36 @@ pub(crate) fn inspect_link_steps(
     passphrase: &str,
     need_pass: bool,
 ) -> Result<Vec<Step>, &'static str> {
-    let args = link_args(link, passphrase, need_pass)?;
+    let mut args = link_args(link, passphrase, need_pass)?;
+    // 要带回存储密码与同步密钥，预填到向导的各步里
+    args["reveal"] = json!(true);
     Ok(vec![(
         "sync.command",
         json!({ "op": "inspect_link", "args": args }),
     )])
+}
+
+/// 解析配置文本得到的、用来预填向导各步的内容：存储设置、存储密码（可空）与同步密钥（可空）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct LinkPrefill {
+    pub form: Form,
+    pub secret: String,
+    pub key: String,
+}
+
+/// `inspect_link { reveal: true }` 回执里的 `secret` 与 `key`；没带（或为空）就是空串。
+pub(crate) fn link_prefill(v: &Value) -> LinkPrefill {
+    let s = |k: &str| {
+        v.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    LinkPrefill {
+        form: link_target(v),
+        secret: s("secret"),
+        key: s("key"),
+    }
 }
 
 /// `inspect_link` 回执里的存储设置（不含机密）：导入结果未知时据它判断本机是否已换过去。
@@ -1161,11 +1211,6 @@ pub(crate) fn link_target(v: &Value) -> Form {
         "backend": v.get("backend").cloned().unwrap_or(Value::Null),
         "skip_cert_verify": v.get("skip_cert_verify").cloned().unwrap_or(Value::Null),
     }))
-}
-
-/// 已保存的存储就是配置文本里的那个（导入已落地）。
-pub(crate) fn storage_is(saved: &Form, target: &Form) -> bool {
-    !saved.backend_blank() && !backend_location_changed(saved, target)
 }
 
 /// `inspect_link` 回执 → 确认页的各行 `(名称, 值)`。不含密码与密钥（回执里本就没有）。
@@ -1211,19 +1256,6 @@ pub(crate) fn link_preview_rows(v: &Value) -> Vec<(String, String)> {
     rows
 }
 
-/// 导入配置文本，之后读一次状态（看是否待确认身份）。原文原样转发，格式整理交给 core。
-pub(crate) fn import_link_steps(
-    link: &str,
-    passphrase: &str,
-    need_pass: bool,
-) -> Result<Vec<Step>, &'static str> {
-    let args = link_args(link, passphrase, need_pass)?;
-    Ok(vec![
-        ("sync.command", json!({ "op": "import_link", "args": args })),
-        ("sync.status", json!({})),
-    ])
-}
-
 /// `inspect_link` 回执的归类。解析失败走正常回执，带 `error_code`（见 core `wind_sync_ipc`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LinkInspect {
@@ -1255,9 +1287,6 @@ pub(crate) fn parse_inspect(v: &Value) -> LinkInspect {
 /// 导入失败的文案：配置文本的解析错误（core 原文，整串比对）原样显示；其余同加入同步库，带上动作名。
 pub(crate) fn link_error_text(e: &str) -> String {
     let e = e.trim();
-    if link_adopt_failed(e) {
-        return e.to_string();
-    }
     if [
         LINK_ERR_BROKEN,
         LINK_ERR_NEED_PASSPHRASE,
@@ -1273,29 +1302,12 @@ pub(crate) fn link_error_text(e: &str) -> String {
     key_error_text("导入配置文本", e)
 }
 
-/// 导入其实成功了、只是宿主读不出设置文件（`"{LINK_IMPORT_ADOPT_FAILED}：<原因>"`）：原文显示，按已导入处理。
-pub(crate) fn link_adopt_failed(e: &str) -> bool {
-    e.trim().starts_with(LINK_IMPORT_ADOPT_FAILED)
-}
-
-/// `import_link` 直接报口令类错误（经 inspect 后不应出现，兜底）：回粘贴页露出口令框。
-pub(crate) fn link_error_needs_passphrase(e: &str) -> bool {
-    matches!(e.trim(), LINK_ERR_NEED_PASSPHRASE | LINK_ERR_BAD_PASSPHRASE)
-}
-
 /// 导出回执里的配置文本；空串当作没有。
 pub(crate) fn link_from_reply(v: &Value) -> Option<String> {
     v.get("link")
         .and_then(Value::as_str)
         .filter(|k| !k.is_empty())
         .map(String::from)
-}
-
-/// 导入超过 core 的等待时长：同步进程可能还在做，结果要看随后的状态，不当失败处理。
-/// core 回 `LINK_IMPORT_UNKNOWN`（整串比对）；设置端自己先等超时则是 `rpc` 的「core 无响应(…)」。
-pub(crate) fn link_result_unknown(e: &str) -> bool {
-    let e = e.trim();
-    e == LINK_IMPORT_UNKNOWN || e.starts_with("core 无响应")
 }
 
 /// 清除超过 core 的等待时长（整串比对 `CLEAR_UNKNOWN`）或设置端先等超时：不当失败，稍后刷新状态看结果。
@@ -1311,33 +1323,16 @@ pub(crate) const CLEAR_UNKNOWN_TOAST: &str = "清除仍在进行，结果未知�
 pub(crate) const CLEAR_PENDING_TEXT: &str =
     "本机仍留有同步配置：清除可能仍在进行，也可能已失败。可以稍后再刷新，或再点「清除」重试。";
 pub(crate) const CLEAR_RECHECK_SECS: u64 = 15;
-/// 导入结果未知时自动复查状态的间隔。
-pub(crate) const LINK_RECHECK_SECS: u64 = 15;
-
-pub(crate) const LINK_UNKNOWN_TEXT: &str =
-    "导入仍在进行，结果未知。稍后点「刷新状态」查看；导入成功时同步页会显示已配置。";
 /// 导入确认页的提示（全部设备）。
 pub(crate) const LINK_TRUST_HINT: &str =
     "只导入你自己导出的配置文本。导入后本机的词库与设置会上传到这个存储。";
 /// 已配置的设备另加的提示。
 pub(crate) const LINK_REPLACE_HINT: &str =
     "本机已配置同步：导入将替换当前存储与同步密钥，冲突副本与其他设备的统计不会清理。";
-/// 导入可能要几分钟（连接、核对密钥）。
-pub(crate) const LINK_IMPORTING: &str = "正在导入，可能需要几分钟，请勿关闭…";
-
 /// 配置文本的风险提示（导出处与导入处共用）。
 pub(crate) const LINK_WARN: &str = "配置文本含同步密钥（WebDAV、S3 另含存储密码），只在自己的设备间使用；不设口令时不要发给他人或发到公开场合。";
 /// 已配置的设备导入时的确认项。
 pub(crate) const LINK_REPLACE_ACK: &str = "将替换当前存储与同步密钥，并重新确认本机身份";
-
-/// 同步密钥按组分两行显示（前 7 组一行），一行放不下整串。
-pub(crate) fn key_lines(key: &str) -> String {
-    let groups: Vec<&str> = key.split('-').collect();
-    if groups.len() <= 7 {
-        return key.to_string();
-    }
-    format!("{}\n{}", groups[..7].join("-"), groups[7..].join("-"))
-}
 
 /// core 在建库时远端已有同步库的报错（片段与整句）。
 pub(crate) const REMOTE_TAKEN: &str = "远端已有同步库";
@@ -2342,6 +2337,8 @@ pub(crate) fn outcome(op: &str, r: &Result<Value, String>) -> Outcome {
         "create_key" => "生成同步密钥",
         "import_key" => "加入同步库",
         "export_key" => "读取同步密钥",
+        "set_key" => "指定同步密钥",
+        "create_key_local" => "生成同步密钥",
         "reset_remote" => "重置远端",
         "remove_device" => "移除设备",
         "disable" => "停用同步",
@@ -2394,6 +2391,11 @@ pub(crate) fn outcome(op: &str, r: &Result<Value, String>) -> Outcome {
                 "test_connection" => connection_text(v),
                 "export_key" if key.is_none() => "同步进程没有返回同步密钥".to_string(),
                 "export_key" => String::new(),
+                "set_key" if v.get("same").and_then(Value::as_bool) == Some(true) => {
+                    "与当前密钥相同，未做更改".to_string()
+                }
+                "set_key" => "已指定同步密钥".to_string(),
+                "create_key_local" => "已生成同步密钥".to_string(),
                 "export_link" if link_from_reply(v).is_none() => {
                     "同步进程没有返回配置文本".to_string()
                 }

@@ -173,15 +173,21 @@ fn test_steps_without_new_secret_skip_set_secret() {
 fn fresh_remote_creates_key_existing_remote_imports() {
     assert_eq!(wizard_key_steps(false, ""), Ok(create_key_steps()));
     assert_eq!(
-        wizard_key_steps(false, "zzzz"),
+        wizard_key_steps(false, "  "),
         Ok(create_key_steps()),
-        "远端为空时不看输入框"
+        "远端为空且留空：随机生成"
     );
     assert_eq!(wizard_key_steps(true, " "), Err("请粘贴同步密钥"));
     let k = wizard_key_steps(true, "abcd-efgh").unwrap();
     assert_eq!(
         k[0].1,
         json!({ "op": "import_key", "args": { "key": "abcd-efgh" } })
+    );
+    // 远端为空且填了密钥：带 key 建库
+    let own = wizard_key_steps(false, " abcd-efgh ").unwrap();
+    assert_eq!(
+        own[0].1,
+        json!({ "op": "create_key", "args": { "key": "abcd-efgh" } })
     );
     assert!(
         k.iter().all(|(m, _)| *m != "sync.setSettings"),
@@ -606,14 +612,25 @@ fn late_wizard_reply_after_close_is_ignored() {
 }
 
 #[test]
-fn switching_wizard_key_form_clears_pasted_key() {
+fn switching_to_paste_form_clears_key_but_switching_to_create_keeps_it() {
     let ui = SyncUi::new();
     ui.open_wizard();
     ui.wiz_step.set(WizStep::Key);
     ui.wiz_remote_init.set(true);
     ui.import_key.set("pasted".into());
     ui.on_wizard(WizOp::ImportKey, Err((0, "远端还没有同步库".into())));
-    assert_eq!(ui.import_key.get(), "");
+    assert!(!ui.wiz_remote_init.get());
+    assert_eq!(ui.import_key.get(), "pasted", "建库要用它");
+    ui.on_wizard(
+        WizOp::Recover,
+        Ok(vec![json!({ "ok": true, "joined": false })]),
+    );
+    assert!(ui.wiz_remote_init.get());
+    assert_eq!(
+        ui.import_key.get(),
+        "",
+        "换成粘贴形态：那把密钥不是这个库的"
+    );
 }
 
 // ───────────────────────────── 产出密钥的命令在途 ─────────────────────────────
@@ -623,7 +640,7 @@ fn key_yielding_ops_are_the_ones_that_bring_back_a_key() {
     for op in [WizOp::CreateKey, WizOp::Recover, WizOp::RecoverExport] {
         assert!(op.yields_key(), "{op:?}");
     }
-    for op in [WizOp::Test, WizOp::ImportKey, WizOp::ImportLink] {
+    for op in [WizOp::Test, WizOp::ImportKey] {
         assert!(!op.yields_key(), "{op:?}");
     }
 }
@@ -654,11 +671,15 @@ fn link_wizard(configured: bool) -> SyncUi {
     ui
 }
 
+const LINK_KEY: &str = "rvzs5yal4xrmgn2sq42gdxzqg4da2sqxqq22zhsgxxd45tobm73a";
+
 fn inspected() -> Result<Vec<Value>, (usize, String)> {
     Ok(vec![json!({
         "encrypted": true,
         "backend": { "type": "webdav", "url": "https://dav.example.com/dav/", "user": "me" },
-        "skip_cert_verify": false
+        "skip_cert_verify": false,
+        "secret": "dav-pw",
+        "key": LINK_KEY
     })])
 }
 
@@ -721,16 +742,6 @@ fn broken_text_reported_inline() {
 }
 
 #[test]
-fn import_rejecting_passphrase_goes_back_to_paste_with_box() {
-    let ui = at_confirm(false);
-    ui.link_need_pass.set(false);
-    ui.on_wizard(WizOp::ImportLink, Err((0, "口令不对".into())));
-    assert!(ui.link_rows.get().is_empty(), "回粘贴页");
-    assert!(ui.link_need_pass.get());
-    assert_eq!(ui.wiz_err.get(), "口令不对");
-}
-
-#[test]
 fn inspect_shows_storage_for_confirmation() {
     let ui = at_confirm(false);
     assert_eq!(ui.wiz_step.get(), WizStep::Storage);
@@ -740,7 +751,8 @@ fn inspect_shows_storage_for_confirmation() {
         "https://dav.example.com/dav/".to_string()
     )));
     assert!(rows.contains(&("用户名".to_string(), "me".to_string())));
-    assert_eq!(ui.link_text.get(), ENC_LINK, "确认前不清，导入要用");
+    assert_eq!(ui.link_text.get(), ENC_LINK, "确认前不清，返回修改要用");
+    assert_eq!(ui.wd_url.get(), "", "确认之前不动存储表单");
 }
 
 #[test]
@@ -754,98 +766,15 @@ fn inspect_failure_stays_on_paste() {
 }
 
 #[test]
-fn link_import_goes_to_identity_and_clears_inputs() {
-    let ui = at_confirm(false);
-    ui.on_wizard(
-        WizOp::ImportLink,
-        Ok(vec![
-            json!({ "ok": true, "settings": {} }),
-            json!({ "installed": true, "joined": true, "needs_identity": true }),
-        ]),
-    );
-    assert_eq!(
-        ui.wiz_step.get(),
-        WizStep::Content,
-        "确认身份之前先选同步内容"
-    );
-    ui.on_wizard(WizOp::Content, Ok(vec![json!({ "ok": true })]));
-    assert_eq!(ui.wiz_step.get(), WizStep::Identity, "同粘贴密钥加入之后");
-    assert_eq!(
-        (ui.link_text.get(), ui.link_pass.get()),
-        (String::new(), String::new())
-    );
-    assert!(ui.link_rows.get().is_empty());
-    assert!(ui.link_mode.get(), "导入流程到底都不切回手动填写");
-}
-
-#[test]
-fn link_import_without_identity_finishes() {
-    let ui = at_confirm(false);
-    ui.on_wizard(
-        WizOp::ImportLink,
-        Ok(vec![
-            json!({ "ok": true }),
-            json!({ "installed": true, "joined": true }),
-        ]),
-    );
-    assert_eq!(ui.wiz_step.get(), WizStep::Done);
-    assert_eq!(ui.wiz_done.get(), "已加入同步库，同步会在后台开始。");
-}
-
-#[test]
-fn link_import_failure_stays_on_confirm_with_text_kept() {
-    let ui = at_confirm(false);
-    ui.on_wizard(WizOp::ImportLink, Err((0, "认证失败：401".into())));
-    assert_eq!(ui.wiz_step.get(), WizStep::Storage);
-    assert_eq!(ui.wiz_err.get(), "导入配置文本失败：认证失败：401");
-    assert!(!ui.link_rows.get().is_empty());
-    assert_eq!(ui.link_text.get(), ENC_LINK);
-}
-
-#[test]
-fn link_import_timeout_is_unknown_not_error() {
-    let ui = at_confirm(false);
-    ui.link_importing.set(true);
-    ui.on_wizard(
-        WizOp::ImportLink,
-        Err((0, "导入仍在进行，结果未知，请稍后刷新同步状态".into())),
-    );
-    assert!(ui.link_unknown.get());
-    assert_eq!(ui.wiz_err.get(), "", "不当失败");
-    assert!(!ui.link_importing.get(), "结束了，向导可以关");
-    ui.close_wizard();
-    assert!(!ui.wizard.get());
-}
-
-#[test]
-fn wizard_cannot_close_while_importing() {
-    let ui = at_confirm(false);
-    ui.link_importing.set(true);
-    ui.close_wizard();
-    assert!(ui.wizard.get());
-}
-
-#[test]
-fn link_import_checks_before_sending() {
-    let ui = link_wizard(false);
-    ui.wizard_next();
-    assert_eq!(ui.wiz_err.get(), "请粘贴配置文本");
-    ui.link_text.set(ENC_LINK.into());
-    ui.link_need_pass.set(true);
-    ui.wizard_next();
-    assert_eq!(ui.wiz_err.get(), "这段配置文本设了口令，请输入口令");
-    assert!(!ui.busy.get() && ui.link_rows.get().is_empty());
-}
-
-#[test]
 fn configured_device_must_ack_replacement() {
     let ui = at_confirm(true);
     ui.wizard_next();
     assert!(ui.wiz_err.get().contains("将替换当前存储与同步密钥"));
+    assert!(ui.link_mode.get(), "没勾不放行");
     ui.link_ack.set(true);
     ui.wizard_next();
-    assert_eq!(ui.wiz_err.get(), "", "勾了就放行（单测无通道，不真发）");
-    assert!(!ui.link_importing.get(), "没发出去不算在途");
+    assert_eq!(ui.wiz_err.get(), "");
+    assert!(!ui.link_mode.get(), "勾了就填进手动流程");
 }
 
 #[test]
@@ -871,74 +800,6 @@ fn reopening_forgets_link_input_and_picks_the_flow() {
     assert!(ui.link_mode.get() && ui.wiz_step.get() == WizStep::Storage);
 }
 
-fn unknown_after_confirm(configured: bool) -> SyncUi {
-    let ui = at_confirm(configured);
-    ui.on_wizard(
-        WizOp::ImportLink,
-        Err((0, "导入仍在进行，结果未知，请稍后刷新同步状态".into())),
-    );
-    assert!(ui.link_unknown.get());
-    ui
-}
-
-fn imported_storage() -> Form {
-    Form {
-        enabled: true,
-        wd_url: "https://dav.example.com/dav/".into(),
-        wd_user: "me".into(),
-        ..Form::default()
-    }
-}
-
-#[test]
-fn back_is_refused_while_result_unknown() {
-    let ui = unknown_after_confirm(false);
-    ui.link_back_clicked();
-    assert!(
-        !ui.link_rows.get().is_empty(),
-        "结果未知时不回粘贴页，免得二次导入"
-    );
-}
-
-#[test]
-fn unknown_import_advances_to_identity_once_landed() {
-    let ui = unknown_after_confirm(false);
-    // 还在导入：状态没变，保持提示。
-    ui.apply_status(&json!({ "installed": true, "joined": false }));
-    assert!(ui.link_unknown.get());
-    assert_eq!(ui.wiz_step.get(), WizStep::Storage);
-    ui.apply_form(&imported_storage());
-    ui.apply_status(&json!({ "installed": true, "joined": true, "needs_identity": true }));
-    assert_eq!(ui.wiz_step.get(), WizStep::Content);
-    assert!(!ui.link_unknown.get() && ui.link_rows.get().is_empty());
-}
-
-#[test]
-fn unknown_import_on_configured_device_waits_for_new_storage() {
-    let ui = unknown_after_confirm(true);
-    ui.apply_form(&Form {
-        wd_url: "https://old.example.com/".into(),
-        wd_user: "me".into(),
-        ..Form::default()
-    });
-    ui.apply_status(&json!({ "installed": true, "joined": true }));
-    assert!(ui.link_unknown.get(), "已配置但还是旧存储：仍在导入");
-    ui.apply_form(&imported_storage());
-    assert_eq!(ui.wiz_step.get(), WizStep::Done, "同一套身份，不用再确认");
-}
-
-#[test]
-fn landed_step_rules() {
-    let t = imported_storage();
-    assert_eq!(
-        link_landed_step(&t, &t, true, true),
-        Some(WizStep::Identity)
-    );
-    assert_eq!(link_landed_step(&t, &t, true, false), Some(WizStep::Done));
-    assert_eq!(link_landed_step(&t, &t, false, false), None);
-    assert_eq!(link_landed_step(&Form::default(), &t, true, true), None);
-}
-
 #[test]
 fn rejected_settings_show_reason_and_block_import() {
     let ui = link_wizard(false);
@@ -956,61 +817,11 @@ fn rejected_settings_show_reason_and_block_import() {
     assert_eq!(ui.wiz_err.get(), "");
     ui.wizard_next();
     assert!(
-        !ui.link_importing.get() && ui.wiz_err.get().is_empty(),
-        "不发导入"
+        ui.link_mode.get() && ui.wiz_err.get().is_empty() && ui.wd_url.get().is_empty(),
+        "过不了校验不填、不前进"
     );
-    ui.link_back_clicked();
+    ui.link_back();
     assert!(ui.link_rows.get().is_empty() && ui.link_reject.get().is_empty());
-}
-
-#[test]
-fn second_import_busy_is_shown_as_is() {
-    let ui = at_confirm(false);
-    ui.on_wizard(
-        WizOp::ImportLink,
-        Err((0, "正在导入配置文本，请稍后".into())),
-    );
-    assert_eq!(ui.wiz_err.get(), "正在导入配置文本，请稍后");
-    assert!(!ui.link_unknown.get());
-}
-
-#[test]
-fn refreshing_without_landing_allows_going_back() {
-    let ui = unknown_after_confirm(false);
-    // 单测无通道：只记下点过刷新，状态由下面手动送达。
-    ui.refresh_link_status();
-    ui.apply_status(&json!({
-        "installed": true, "joined": false, "phase": "error", "last_error": "认证失败：401"
-    }));
-    assert!(ui.link_unknown.get(), "没落地，提示还在");
-    assert_eq!(
-        ui.error.get(),
-        "认证失败：401",
-        "确认页显示状态里的最近错误"
-    );
-    ui.link_back_clicked();
-    assert!(
-        ui.link_rows.get().is_empty(),
-        "刷新过仍未落地：可以返回修改重试"
-    );
-    assert!(!ui.link_unknown.get() && !ui.link_refreshed.get());
-}
-
-#[test]
-fn imported_but_adopt_failed_is_shown_verbatim_and_waits_for_status() {
-    let ui = at_confirm(false);
-    let e = format!("{}：权限不足", wind_sync_ipc::LINK_IMPORT_ADOPT_FAILED);
-    ui.on_wizard(WizOp::ImportLink, Err((0, e.clone())));
-    assert_eq!(ui.wiz_err.get(), e, "原文显示，不加「导入配置文本失败：」");
-    assert!(ui.link_unknown.get(), "按已导入等状态，不许再导一次");
-    ui.apply_form(&imported_storage());
-    ui.apply_status(&json!({ "installed": true, "joined": true, "needs_identity": true }));
-    assert_eq!(
-        ui.wiz_step.get(),
-        WizStep::Content,
-        "设置读到后先选内容，再确认身份"
-    );
-    assert_eq!(ui.wiz_err.get(), "");
 }
 
 /// 从未知存储类型重新配置：已存的机密属于原来的存储，不能留空密码。
@@ -1142,14 +953,13 @@ fn official_inspected() -> Result<Vec<Value>, (usize, String)> {
     })])
 }
 
-/// 官方账号的配置文本：确认页的按钮先登录（带期望账号），登录成功才 import_link。
+/// 官方账号的配置文本：确认后存储页预填为官方同步，点下一步登录（带期望账号），登录成功后照手动流程走。
 #[test]
-fn link_official_logs_in_before_import() {
+fn link_official_prefills_then_logs_in_with_expected_account() {
     let _m = MockRun::start();
     let ui = link_wizard(false);
     ui.link_text.set("windinput-sync#abc".into());
     ui.on_wizard(WizOp::InspectLink, official_inspected());
-    assert!(ui.link_official.get(), "确认页按钮是「登录并导入」");
     assert!(
         ui.link_rows
             .get()
@@ -1157,20 +967,27 @@ fn link_official_logs_in_before_import() {
     );
     ui.inline_rpc.set(true);
     ui.wizard_next();
-    assert_eq!(ui.wiz_step.get(), WizStep::Login, "先登录");
+    assert_eq!(ui.wiz_step.get(), WizStep::Storage, "先停在预填的存储页");
+    assert_eq!(ui.backend.get(), StorageKind::Official.choice_index());
     assert_eq!(ui.login_expect.borrow().as_deref(), Some("acc-1"));
-    assert_eq!(ui.login_phase.get(), LoginPhase::Waiting);
-    // 等待中：还没导入
-    ui.apply_status(
-        &json!({ "installed": true, "login": { "state": "waiting", "method": "browser" } }),
-    );
+    ui.wizard_next();
     assert_eq!(ui.wiz_step.get(), WizStep::Login);
+    assert_eq!(ui.login_phase.get(), LoginPhase::Waiting);
+    assert!(
+        !sent_ops().iter().any(|o| o == "import_link"),
+        "没有一次性导入：{:?}",
+        sent_ops()
+    );
     ui.apply_status(&json!({
         "installed": true,
         "login": { "state": "ok", "method": "browser", "account_id": "acc-1", "account": "a***@example.com" }
     }));
-    assert_eq!(ui.wiz_step.get(), WizStep::Done, "登录成功后直接导入");
-    assert_eq!(ui.link_text.get(), "", "导入后清掉配置文本");
+    assert_ne!(
+        ui.wiz_step.get(),
+        WizStep::Login,
+        "登录成功后照手动流程往下"
+    );
+    assert!(!sent_ops().iter().any(|o| o == "import_link"));
 }
 
 #[test]
@@ -1530,7 +1347,6 @@ fn link_of_other_official_account_is_refused_before_login() {
     ui.apply_form(&saved);
     ui.link_text.set("windinput-sync#abc".into());
     ui.on_wizard(WizOp::InspectLink, official_inspected());
-    assert!(!ui.link_official.get());
     assert!(ui.link_reject.get().contains(SWITCH_ACCOUNT_HINT));
     super::SENT.with(|s| s.borrow_mut().clear());
     ui.inline_rpc.set(true);
@@ -1819,31 +1635,174 @@ fn content_step_has_no_back_and_failure_stays() {
     assert!(ui.wiz_err.get().contains("保存同步内容"));
 }
 
+// ───────────────────────────── 配置文本：预填、逐步走 ─────────────────────────────
+
+/// 确认页点「下一步」：存储地址、账号、密码、密钥填进手动流程，仍停在存储页，每项可改。
 #[test]
-fn link_import_asks_content_before_identity() {
+fn confirming_a_link_prefills_the_manual_flow() {
     let ui = at_confirm(false);
-    ui.on_wizard(
-        WizOp::ImportLink,
-        Ok(vec![
-            json!({ "ok": true, "settings": {} }),
-            json!({ "installed": true, "joined": true, "needs_identity": true }),
-        ]),
+    ui.wizard_next();
+    assert!(!ui.link_mode.get(), "之后就是手动流程");
+    assert_eq!(ui.wiz_step.get(), WizStep::Storage);
+    assert!(ui.wiz_from_link.get());
+    assert_eq!(ui.backend.get(), StorageKind::Webdav.choice_index());
+    assert_eq!(ui.wd_url.get(), "https://dav.example.com/dav/");
+    assert_eq!(ui.wd_user.get(), "me");
+    assert_eq!(ui.wd_password.get(), "dav-pw");
+    assert_eq!(ui.import_key.get(), LINK_KEY);
+    assert_eq!(
+        (ui.link_text.get(), ui.link_pass.get()),
+        (String::new(), String::new()),
+        "配置文本不再留着"
     );
-    assert_eq!(ui.wiz_step.get(), WizStep::Content);
-    assert_eq!(ui.wiz_no.get(), "4 / 5");
+    // 可改：改了地址，提交的就是改后的
+    ui.wd_url.set("https://other.example.com/".into());
+    assert_eq!(ui.storage_form().wd_url, "https://other.example.com/");
 }
 
+/// 预填的存储页直接「下一步」能通过校验（密码已填），发出的设置带上预填值，没有一次性导入。
 #[test]
-fn unknown_import_arms_auto_recheck_and_stops_when_cleared() {
-    let ui = unknown_after_confirm(false);
-    assert!(
-        ui.link_recheck_at.get().is_some(),
-        "结果未知：自动复查已排上"
+fn prefilled_storage_step_goes_through_the_normal_test() {
+    let _m = MockRun::start();
+    let ui = link_wizard(false);
+    ui.inline_rpc.set(true);
+    ui.link_text.set("windinput-sync#abc".into());
+    ui.wizard_next();
+    ui.wizard_next();
+    ui.wizard_next();
+    assert_eq!(ui.wiz_step.get(), WizStep::Test);
+    assert!(ui.wiz_test_ok.get(), "{}", ui.wiz_err.get());
+    let all = super::SENT.with(|s| format!("{:?}", s.borrow()));
+    assert!(all.contains("dav.example.com"), "存储地址随设置存下");
+    assert!(all.contains("mock-dav-password"), "密码走 set_secret");
+    assert!(!sent_ops().iter().any(|o| o == "import_link"));
+}
+
+/// 远端已有同步库：加入步的密钥框预填，可改；加入用的是框里最终的值。
+#[test]
+fn existing_remote_prefills_the_join_key_and_it_can_be_changed() {
+    let ui = at_confirm(false);
+    ui.wizard_next();
+    ui.wizard_next();
+    ui.on_wizard(WizOp::Test, test_reply(true, false));
+    ui.wizard_next();
+    assert_eq!(ui.wiz_step.get(), WizStep::Key);
+    assert!(ui.wiz_remote_init.get());
+    assert_eq!(ui.import_key.get(), LINK_KEY, "预填");
+    ui.import_key.set("abcd-efgh".into());
+    let steps = wizard_key_steps(ui.wiz_remote_init.get(), &ui.import_key.get()).unwrap();
+    assert_eq!(steps[0].1["args"]["key"], "abcd-efgh");
+}
+
+/// 远端没有同步库：进建库步（不是死路），密钥框预填导入的密钥；用它建库，可改成别的，清空则随机生成。
+#[test]
+fn empty_remote_goes_to_create_step_with_the_key_prefilled() {
+    let ui = at_confirm(false);
+    ui.wizard_next();
+    ui.wizard_next();
+    ui.on_wizard(WizOp::Test, test_reply(false, false));
+    ui.wizard_next();
+    assert_eq!(ui.wiz_step.get(), WizStep::Content, "没库先选内容");
+    ui.on_wizard(WizOp::Content, Ok(vec![json!({ "ok": true })]));
+    assert_eq!(ui.wiz_step.get(), WizStep::Key);
+    assert!(!ui.wiz_remote_init.get(), "建库形态");
+    assert_eq!(ui.wiz_err.get(), "", "不报错");
+    assert_eq!(ui.import_key.get(), LINK_KEY);
+    let key = ui.import_key.get();
+    let steps = wizard_key_steps(false, &key).unwrap();
+    assert_eq!(
+        steps[0].1,
+        json!({ "op": "create_key", "args": { "key": LINK_KEY } })
     );
-    let armed = ui.link_recheck_at.get();
-    ui.schedule_link_recheck();
-    assert_eq!(ui.link_recheck_at.get(), armed, "窗口内不重复排");
-    ui.link_unknown.set(false);
-    ui.schedule_link_recheck();
-    assert!(ui.link_recheck_at.get().is_none(), "不再未知：复查链停");
+    ui.import_key.set("zzzz".into());
+    assert_eq!(
+        wizard_key_steps(false, &ui.import_key.get()).unwrap()[0].1["args"]["key"],
+        "zzzz"
+    );
+    ui.import_key.set(String::new());
+    assert_eq!(
+        wizard_key_steps(false, &ui.import_key.get()),
+        Ok(create_key_steps()),
+        "清空：随机生成"
+    );
+}
+
+/// 以为远端有库、加入时才发现没有：切到建库形态并保留密钥框里的值。
+#[test]
+fn import_on_empty_remote_keeps_the_key_for_creating() {
+    let ui = at_confirm(false);
+    ui.wizard_next();
+    ui.wizard_next();
+    ui.on_wizard(WizOp::Test, test_reply(true, false));
+    ui.wizard_next();
+    ui.on_wizard(
+        WizOp::ImportKey,
+        Err((0, "远端还没有同步库，请改为创建同步库".into())),
+    );
+    assert!(!ui.wiz_remote_init.get());
+    assert_eq!(ui.import_key.get(), LINK_KEY, "密钥不丢");
+    assert!(ui.wiz_err.get().contains("远端还没有同步库"));
+}
+
+/// 回到存储页再测一次：预填的密钥仍会回到密钥步。
+#[test]
+fn going_back_and_retesting_restores_the_link_key() {
+    let ui = at_confirm(false);
+    ui.wizard_next();
+    ui.wizard_next();
+    ui.on_wizard(WizOp::Test, test_reply(true, false));
+    ui.wizard_back();
+    assert_eq!(ui.wiz_step.get(), WizStep::Storage);
+    assert_eq!(ui.import_key.get(), "");
+    ui.wizard_next();
+    ui.on_wizard(WizOp::Test, test_reply(true, false));
+    assert_eq!(ui.import_key.get(), LINK_KEY);
+}
+
+/// 手动流程不受影响：没有预填，密钥框是空的。
+#[test]
+fn manual_flow_has_no_prefilled_key() {
+    let ui = connected(true, false);
+    assert!(!ui.wiz_from_link.get());
+    assert_eq!(ui.import_key.get(), "");
+}
+
+/// 各后台命令在途时转圈旁的提示：都有文案、不超 20 字。
+#[test]
+fn busy_texts_cover_every_wizard_op_and_are_short() {
+    for op in [
+        WizOp::Test,
+        WizOp::CreateKey,
+        WizOp::ImportKey,
+        WizOp::Recover,
+        WizOp::RecoverExport,
+        WizOp::Devices,
+        WizOp::Confirm,
+        WizOp::InspectLink,
+        WizOp::LoginStart,
+        WizOp::Bind,
+        WizOp::Content,
+    ] {
+        let t = wiz_busy_text(op);
+        assert!(!t.is_empty() && t.chars().count() <= 20, "{op:?}: {t}");
+    }
+    assert_eq!(wiz_busy_text(WizOp::Test), "正在连接存储…");
+    assert_eq!(wiz_busy_text(WizOp::InspectLink), "正在解析配置文本…");
+    let reset = cmd_busy_text("reset_remote");
+    assert!(
+        reset.contains("较慢") && reset.chars().count() <= 20,
+        "{reset}"
+    );
+    assert_eq!(cmd_busy_text("refresh"), "", "没有说明的命令不显示");
+}
+
+/// 回执到了（或框已关）后提示清掉，不残留。
+#[test]
+fn busy_text_is_cleared_when_the_reply_arrives() {
+    let ui = SyncUi::new();
+    ui.open_wizard();
+    ui.busy.set(true);
+    ui.busy_text.set(wiz_busy_text(WizOp::Test).to_string());
+    ui.on_wizard(WizOp::Test, Err((0, "x".into())));
+    assert!(!ui.busy.get() && ui.busy_text.get().is_empty());
 }

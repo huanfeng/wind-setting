@@ -13,7 +13,7 @@
 //!
 //! WebDAV 密码、S3 secret、粘贴的同步密钥都只存在于输入框信号里，提交后立刻清空；
 //! 界面上唯一的「是否已有」来源是状态里的 `has_secret`，据此把占位符写成「已保存」。
-//! 回到界面的机密只有同步密钥：刚生成（建库、重置远端）或用户点「查看…」时放在只读框里（查看时默认遮住），关框即清。
+//! 回到界面的机密只有同步密钥：刚生成（建库、重置远端）或服务器卡的同步密钥对话框读到时放在密钥框里（默认遮住）；刚生成的在框内显示，关框即清。
 //!
 //! # 不在 UI 线程上等
 //!
@@ -40,6 +40,7 @@
 
 mod clip;
 mod dialogs;
+mod key;
 pub(crate) mod model;
 mod page;
 pub(crate) mod transfer;
@@ -150,8 +151,8 @@ pub struct SyncUi {
     name_line: Signal<String>,
     /// 名册里有同号设备时身份页默认「作为新设备」（见 [`StatusView::same_id_new_device`]）。
     same_id_new_device: Rc<Cell<bool>>,
-    /// 配置文本里的存储（`inspect_link` 解析出的）：导入结果未知时据它判断是否已落地。
-    link_target: Rc<RefCell<Option<Form>>>,
+    /// 配置文本解析出的存储、存储密码与同步密钥（`inspect_link` reveal）：预填向导各步，之后仍留着供回退重测。
+    link_target: Rc<RefCell<Option<LinkPrefill>>>,
     group: Signal<String>,
     group_name: Signal<String>,
     /// 本机卡「同步组」的值（组名 · N 台设备）。
@@ -213,8 +214,22 @@ pub struct SyncUi {
     key_ack: Signal<bool>,
     /// 会产出新密钥的命令在途（见 [`WizOp::yields_key`]）：回执回来前不许关框，否则密钥被丢、用户从没见过。
     key_pending: Signal<bool>,
-    /// 「查看…」读到的同步密钥；关框即清。
-    exported_key: Signal<String>,
+    /// 同步密钥对话框读到的密钥（原串）。
+    key_card: Signal<String>,
+    /// 对话框里的圈号（不带前缀）。
+    key_circle: Signal<String>,
+    /// 上次读密钥时的（状态、圈号）；变了才重读。
+    key_fetched: Rc<RefCell<Option<(KeyState, String)>>>,
+    /// 「指定密钥…」对话框：输入、本地格式提示、核心给的错误、按状态的说明；与「离开互联圈」确认框。
+    key_set_dialog: Signal<bool>,
+    key_set_input: Signal<String>,
+    key_set_hint: Signal<String>,
+    key_set_err: Signal<String>,
+    key_set_note: Signal<String>,
+    key_leave_dialog: Signal<bool>,
+    /// 「重置远端」框里可选的指定密钥与它的本地格式提示。
+    reset_key_input: Signal<String>,
+    reset_key_hint: Signal<String>,
     /// 导出配置文本时填的导入口令；关框即清。
     export_pass: Signal<String>,
     /// 导出区的校验错误（口令太短）。
@@ -232,15 +247,10 @@ pub struct SyncUi {
     link_rows: Signal<Vec<(String, String)>>,
     /// 解析出的设置过不了校验（`invalid_settings`）的原因；非空时确认页不给「导入」。
     link_reject: Signal<String>,
-    /// `import_link` 在途（可能几分钟）：向导不许关。
-    link_importing: Signal<bool>,
-    /// 导入超时、结果未知：不当失败，提示刷新状态。
-    link_unknown: Signal<bool>,
-    /// 结果未知后点过「刷新状态」且仍未落地：放开「返回修改」，显示最近的错误。
-    link_refreshed: Signal<bool>,
-    /// 结果未知期间下一次自动复查的时刻；用来去重，手点「刷新状态」不会叠出多条复查链。
-    link_recheck_at: Rc<Cell<Option<std::time::Instant>>>,
-    export_dialog: Signal<bool>,
+    /// 配置文本已确认并填进手动流程的各步：存储页顶上提示「已按配置文本填好」，测试通过后同步密钥框预填。
+    wiz_from_link: Signal<bool>,
+    /// 后台命令在途时的一句话说明（空 = 不显示转圈提示）。
+    busy_text: Signal<String>,
     /// 「导出配置文本…」对话框。
     link_export_dialog: Signal<bool>,
     reset_dialog: Signal<bool>,
@@ -365,8 +375,8 @@ pub struct SyncUi {
     login_expect: Rc<RefCell<Option<String>>>,
     /// 登录成功的账号 `(账号号, 打码邮箱)`；绑定失败重试时用。
     login_account: Rc<RefCell<Option<(String, String)>>>,
-    /// 确认页的配置文本是官方账号：按钮是「登录并导入」。
-    link_official: Signal<bool>,
+    /// 向导是从「重新配置…」的重新登录入口开的（要求登录当前账号，登录后沿用原去向）。
+    wiz_relogin: Signal<bool>,
     /// 仅 mock 截图跳步用：命令当场执行，不走后台线程。
     inline_rpc: Rc<Cell<bool>>,
     /// 剪贴板同步卡与它的配对对话框（见 [`clip`]）。
@@ -473,7 +483,17 @@ impl SyncUi {
             new_key: s(),
             key_ack: signal(false),
             key_pending: signal(false),
-            exported_key: s(),
+            key_card: s(),
+            key_circle: s(),
+            key_fetched: Rc::new(RefCell::new(None)),
+            key_set_dialog: signal(false),
+            key_set_input: s(),
+            key_set_hint: s(),
+            key_set_err: s(),
+            key_set_note: s(),
+            key_leave_dialog: signal(false),
+            reset_key_input: s(),
+            reset_key_hint: s(),
             export_pass: s(),
             export_err: s(),
             link_mode: signal(false),
@@ -483,11 +503,8 @@ impl SyncUi {
             link_ack: signal(false),
             link_rows: signal(Vec::new()),
             link_reject: s(),
-            link_importing: signal(false),
-            link_unknown: signal(false),
-            link_refreshed: signal(false),
-            link_recheck_at: Rc::new(Cell::new(None)),
-            export_dialog: signal(false),
+            wiz_from_link: signal(false),
+            busy_text: s(),
             link_export_dialog: signal(false),
             reset_dialog: signal(false),
             reset_typed: s(),
@@ -567,7 +584,7 @@ impl SyncUi {
             relogin_keep_off: Rc::new(Cell::new(false)),
             login_expect: Rc::new(RefCell::new(None)),
             login_account: Rc::new(RefCell::new(None)),
-            link_official: signal(false),
+            wiz_relogin: signal(false),
             inline_rpc: Rc::new(Cell::new(false)),
             clip: clip::ClipUi::new(),
             xfer: transfer::XferUi::new(),
@@ -796,7 +813,6 @@ impl SyncUi {
         self.status_received.set(true);
         self.update_storage_rows();
         self.update_residue();
-        self.check_link_landed();
         self.on_login_status(s.login.as_ref());
         self.apply_transfers(v);
     }
@@ -945,7 +961,6 @@ impl SyncUi {
         self.refresh_local_sizes();
         self.update_secret_hint();
         self.update_residue();
-        self.check_link_landed();
     }
 
     fn update_name_line(&self) {
@@ -970,7 +985,18 @@ impl SyncUi {
 
     fn reset_storage_form(&self) {
         let f = self.saved.borrow().clone();
-        self.backend.set(wizard_default_kind(&f).choice_index());
+        self.fill_storage_form(&Form {
+            kind: wizard_default_kind(&f),
+            ..f
+        });
+        self.wd_password.set(String::new());
+        self.s3_secret.set(String::new());
+    }
+
+    /// 把一份存储设置填进存储表单的各个输入（不动密码框）。
+    fn fill_storage_form(&self, f: &Form) {
+        let f = f.clone();
+        self.backend.set(f.kind.choice_index());
         self.wd_url.set(f.wd_url);
         self.wd_user.set(f.wd_user);
         self.s3_endpoint.set(f.s3_endpoint);
@@ -980,8 +1006,6 @@ impl SyncUi {
         self.s3_access_key_id.set(f.s3_access_key_id);
         self.s3_path_style.set(f.s3_path_style);
         self.skip_cert_verify.set(f.skip_cert_verify);
-        self.wd_password.set(String::new());
-        self.s3_secret.set(String::new());
     }
 
     /// 机密一提交（或对话框一关）就从界面清掉，不留在信号里。
@@ -1052,14 +1076,12 @@ impl SyncUi {
                 self.render_clip_peers();
                 self.update_group_line();
                 self.update_usage_rows();
-                self.schedule_link_recheck();
             }
             SyncMsg::Devices(Err(e)) => {
                 self.devices_loading.set(false);
                 self.devices_hint.set(String::new());
                 let (t, _) = failure_text("读取设备列表", &e);
                 self.devices_err.set(t);
-                self.schedule_link_recheck();
             }
             SyncMsg::Settings(Err(e)) => {
                 self.phase.set(format!("无法连接输入法服务：{e}"));
@@ -1073,7 +1095,19 @@ impl SyncUi {
             SyncMsg::TransferPeers(r) => self.on_send_peers(r),
             SyncMsg::Command { op, result } => {
                 self.busy.set(false);
+                self.busy_text.set(String::new());
                 let mut o = outcome(&op, &result);
+                // 区块在后台读密钥，读不到不弹错（密钥框保持「正在读取…」）
+                if op == "export_key" {
+                    o.toast.clear();
+                }
+                // 指定密钥的错误显示在对话框里（或弹确认），不另弹
+                let set_key_err = (op == "set_key" && !o.ok && self.key_dialogs_open())
+                    .then(|| result.as_ref().err().cloned())
+                    .flatten();
+                if set_key_err.is_some() {
+                    o.toast.clear();
+                }
                 if op == "export_link" && !self.link_export_dialog.get() {
                     o.toast.clear();
                 }
@@ -1087,11 +1121,8 @@ impl SyncUi {
                     (_, _, true) => ctx.toast_with(o.toast, ToastKind::Info, 3000),
                     _ => ctx.toast_err(o.toast),
                 }
-                // 框已关才回来的密钥不留在界面上。
                 match op.as_str() {
-                    "export_key" if self.export_dialog.get() => {
-                        self.exported_key.set(o.key.clone().unwrap_or_default());
-                    }
+                    "export_key" => self.on_key_exported(o.key.clone()),
                     // 框已关就不再往剪贴板里放凭据。
                     "export_link" if o.ok && self.link_export_dialog.get() => {
                         if let Some(link) = result.as_ref().ok().and_then(link_from_reply) {
@@ -1099,6 +1130,7 @@ impl SyncUi {
                         }
                     }
                     "reset_remote" if self.reset_dialog.get() => {
+                        self.forget_key_fetch();
                         self.key_ack.set(false);
                         self.new_key.set(o.key.clone().unwrap_or_default());
                     }
@@ -1106,10 +1138,12 @@ impl SyncUi {
                 }
                 if o.ok {
                     match op.as_str() {
+                        "set_key" => self.on_key_set_ok(),
+                        "create_key_local" | "create_key" => self.forget_key_fetch(),
                         "remove_device" => self.refresh_devices(),
                         "rename" => self.rename_dialog.set(false),
                         "group" => self.group_dialog.set(false),
-                        // 没拿到新密钥就不留框（可在「查看…」里看）。
+                        // 没拿到新密钥就不留框（可在服务器卡的同步密钥里看）。
                         "reset_remote" if self.new_key.get().is_empty() => {
                             self.reset_dialog.set(false);
                         }
@@ -1123,8 +1157,8 @@ impl SyncUi {
                         "enable" => self.saved.borrow_mut().enabled = true,
                         _ => {}
                     }
-                } else if op == "export_key" {
-                    self.export_dialog.set(false);
+                } else if let Some(e) = set_key_err {
+                    self.on_key_set_failed(&e);
                 } else if op == "reset_remote" && self.reset_dialog.get() {
                     // 失败后框还开着：可以直接再点一次。
                     self.reset_guard.arm();
@@ -1187,10 +1221,23 @@ impl SyncUi {
         if self.busy.get() {
             return;
         }
+        // 测试里记下发了什么、不真发（Sender 造不出来）
+        #[cfg(test)]
+        if SENT.with(|s| s.borrow().is_some()) {
+            self.busy.set(true);
+            self.busy_text.set(cmd_busy_text(op).to_string());
+            SENT.with(|s| {
+                if let Some(v) = s.borrow_mut().as_mut() {
+                    v.push((op.to_string(), steps));
+                }
+            });
+            return;
+        }
         let Some(tx) = self.tx.borrow().clone() else {
             return;
         };
         self.busy.set(true);
+        self.busy_text.set(cmd_busy_text(op).to_string());
         let op = op.to_string();
         std::thread::spawn(move || {
             let mut result = Ok(Value::Null);
@@ -1343,18 +1390,6 @@ impl SyncUi {
         }
     }
 
-    /// 「查看…」：先开框（显示「正在读取…」），密钥回来再填进去。
-    fn open_export(&self) {
-        self.exported_key.set(String::new());
-        self.export_dialog.set(true);
-        self.run("export_key", vec![("export_key", json!({}))]);
-    }
-
-    fn close_export(&self) {
-        self.export_dialog.set(false);
-        self.exported_key.set(String::new());
-    }
-
     /// 「导出配置文本…」：口令从空开始。
     fn open_link_export(&self) {
         self.export_pass.set(String::new());
@@ -1381,6 +1416,7 @@ impl SyncUi {
 
     fn open_reset_dialog(&self) {
         self.reset_typed.set(String::new());
+        self.reset_key_input.set(String::new());
         self.clear_new_key();
         self.reset_guard.arm();
         self.reset_dialog.set(true);
@@ -1401,6 +1437,7 @@ impl SyncUi {
             return;
         }
         if let Some(args) = self.reset_guard.take() {
+            let args = key::with_reset_key(args, &self.reset_key_input.get());
             self.run("reset_remote", vec![("reset_remote", args)]);
         }
     }
@@ -1582,6 +1619,12 @@ impl SyncUi {
             );
         }
     }
+}
+
+/// 测试用：`Some` 时 `run_steps` 只记录（操作名、步骤）而不发出。
+#[cfg(test)]
+thread_local! {
+    static SENT: RefCell<Option<Vec<(String, Vec<Step>)>>> = const { RefCell::new(None) };
 }
 
 #[cfg(test)]

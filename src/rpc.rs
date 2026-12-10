@@ -222,19 +222,7 @@ pub const CONNECT_FAILED: &str = "连接 core 失败";
 
 /// 连接核心并完成一次 RPC 调用。
 pub fn call_core(method: &str, params: &Value) -> Result<Value, String> {
-    call_core_within(method, params, timeout_for_call(method, params))
-}
-
-/// 导入配置文本：core 最多等同步进程 180 秒，超时回「结果未知」；客户端要等得比它久，
-/// 否则拿到的是自己的「core 无响应」，读不到 core 那句明确的提示。
-const SYNC_IMPORT_LINK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(200);
-
-fn timeout_for_call(method: &str, params: &Value) -> std::time::Duration {
-    if method == "sync.command" && params.get("op").and_then(Value::as_str) == Some("import_link") {
-        SYNC_IMPORT_LINK_TIMEOUT
-    } else {
-        timeout_for(method)
-    }
+    call_core_within(method, params, timeout_for(method))
 }
 
 /// 同 [`call_core`]，但由调用方给超时。用于建窗前那类「拿不到就先用默认值」的调用：
@@ -414,20 +402,6 @@ mod tests {
         // core 等同步进程连上最多 5 秒、等命令回执最多 30 秒；客户端先超时会把已完成的重置报成失败、丢掉新密钥。
         assert!(timeout_for("sync.command") > std::time::Duration::from_secs(35));
         assert_eq!(timeout_for("sync.status"), CALL_TIMEOUT, "其余 sync.* 不变");
-    }
-
-    #[test]
-    fn import_link_outlasts_core_import_wait() {
-        let import = serde_json::json!({ "op": "import_link", "args": {} });
-        assert!(
-            timeout_for_call("sync.command", &import) > std::time::Duration::from_secs(180),
-            "core 等 180 秒后回「结果未知」"
-        );
-        let other = serde_json::json!({ "op": "export_link" });
-        assert_eq!(
-            timeout_for_call("sync.command", &other),
-            timeout_for("sync.command")
-        );
     }
 
     /// ★★ 超限的请求要在**写出任何字节之前**被拒。
@@ -1734,6 +1708,59 @@ const MOCK_SYNC_KEY: &str = "rvzs-5yal-4xrm-gn2s-q42g-dxzq-g4da-2sqx-qq22-zhsg-x
 const MOCK_SYNC_RESET_KEY: &str =
     "irbl-k3kc-mrtv-7obb-2dtc-24bz-fdxd-3z3k-rbjw-pquj-q6ay-eoee-2qua";
 
+/// `WIND_RPC_MOCK_KEY_STATE`：mock 的密钥状态覆盖；不认识的值当没设。
+fn mock_key_state() -> Option<&'static str> {
+    let v = std::env::var("WIND_RPC_MOCK_KEY_STATE").ok()?;
+    ["none", "free", "circle", "locked"]
+        .into_iter()
+        .find(|s| *s == v)
+}
+
+/// 去掉空白与连字符、转小写（同 core `from_key_string` 的宽容度）。
+fn mock_clean_key(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '-' | '－' | '—' | '–'))
+        .map(|c| c.to_ascii_lowercase())
+        .collect()
+}
+
+/// mock 的密钥格式与弱密钥错误（`set_key` 与指定密钥建库共用）：文案同 core `commands.rs`。
+fn mock_key_format_error(raw: &str) -> Option<String> {
+    let key = mock_clean_key(raw);
+    if key.is_empty() {
+        return Some("请填写同步密钥".into());
+    }
+    if key.chars().count() != 52 {
+        return Some("同步密钥长度不对".into());
+    }
+    if !key
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || ('2'..='7').contains(&c))
+    {
+        return Some("同步密钥含非法字符".into());
+    }
+    let first = key.chars().next();
+    if key.chars().all(|c| Some(c) == first) {
+        return Some("这把密钥太规律，请用随机生成的".into());
+    }
+    None
+}
+
+/// mock 的 `set_key` 错误：格式之外再看密钥状态。
+fn mock_set_key_error(args: &Value) -> Option<String> {
+    if let Some(e) = mock_key_format_error(args["key"].as_str().unwrap_or("")) {
+        return Some(e);
+    }
+    let state = mock_key_state().unwrap_or("locked");
+    if state == "locked" {
+        return Some("本机已在用同步库，请到「重置远端」里使用指定密钥，或先关闭文件同步".into());
+    }
+    if state == "circle" && args["confirm"].as_bool() != Some(true) {
+        return Some("设置后本机会离开当前互联圈，请确认（confirm_leave_circle）".into());
+    }
+    None
+}
+
 fn mock_error(method: &str, params: &Value) -> Option<String> {
     #[cfg(test)]
     if let Some(e) = FORCED_ERRORS.with(|f| {
@@ -1761,8 +1788,18 @@ fn mock_error(method: &str, params: &Value) -> Option<String> {
         "sync.command" => {
             let fresh = std::env::var("WIND_RPC_MOCK_SYNC").as_deref() == Ok("fresh");
             match params.get("op").and_then(|v| v.as_str()) {
+                // 指定密钥（同 core）：locked 拒绝、circle 要 confirm、格式与弱密钥按串判。
+                Some("set_key") => mock_set_key_error(&params["args"]),
                 Some("create_key") if !fresh => {
                     Some("远端已有同步库，请粘贴同步密钥加入".to_string())
+                }
+                // 用指定的密钥建库：格式与弱密钥同 core
+                Some("create_key") => params["args"]["key"]
+                    .as_str()
+                    .and_then(mock_key_format_error),
+                // 远端其实是空的（`WIND_RPC_MOCK_SYNC=fresh`）：加入报「远端还没有同步库」
+                Some("import_key") if fresh => {
+                    Some("远端还没有同步库，请改为创建同步库".to_string())
                 }
                 Some("import_key")
                     if params["args"]["key"]
@@ -1770,20 +1807,6 @@ fn mock_error(method: &str, params: &Value) -> Option<String> {
                         .is_some_and(|k| k.trim().starts_with("wrong")) =>
                 {
                     Some("同步密钥不对".to_string())
-                }
-                // 配置文本：`bad` 打头的不完整，口令 `wrong` 不对，口令 `slow` 导入超时。
-                Some("import_link") if params["args"]["passphrase"].as_str() == Some("slow") => {
-                    Some("导入仍在进行，结果未知，请稍后刷新同步状态".to_string())
-                }
-                Some("import_link")
-                    if params["args"]["link"]
-                        .as_str()
-                        .is_some_and(|k| k.trim().starts_with("bad")) =>
-                {
-                    Some("配置文本不完整或已损坏，请重新复制完整内容".to_string())
-                }
-                Some("import_link") if params["args"]["passphrase"].as_str() == Some("wrong") => {
-                    Some("口令不对".to_string())
                 }
                 _ => None,
             }
@@ -2564,6 +2587,16 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
                 }
                 _ => {}
             }
+            // 同步密钥区块：`WIND_RPC_MOCK_KEY_STATE=none|free|circle|locked` 切密钥状态（默认 locked）。
+            if let Some(st) = mock_key_state() {
+                v["key_state"] = json!(st);
+                v["has_key"] = json!(st != "none");
+                if st == "none" {
+                    v["circle"] = json!("");
+                } else if v["circle"].as_str().is_none_or(str::is_empty) {
+                    v["circle"] = json!("ab12cd");
+                }
+            }
             // 互传（开发期开关开着时服务才给）：待确认的可执行文件、进行中、刚结束的各一项。
             if wind_sync_ipc::ANY_FILE {
                 v["transfers"] = mock_transfers();
@@ -2604,16 +2637,18 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
         "sync.now" => json!({ "outcome": "requested" }),
         "sync.command" => match params.get("op").and_then(Value::as_str) {
             Some("export_key") => json!({ "key": MOCK_SYNC_KEY }),
+            // 指定密钥：与现用相同回 same:true（mock 现用的就是 MOCK_SYNC_KEY）；错误见 `mock_error`。
+            Some("set_key") => {
+                let same = mock_clean_key(params["args"]["key"].as_str().unwrap_or(""))
+                    == mock_clean_key(MOCK_SYNC_KEY);
+                json!({ "ok": true, "same": same })
+            }
             Some("export_link") => {
                 let pass = params["args"]["passphrase"].as_str().unwrap_or("").trim();
                 json!({
                     "link": "windinput-sync#eyJ2IjoxLCJiYWNrZW5kIjp7InR5cGUiOiJ3ZWJkYXYifX0",
                     "encrypted": !pass.is_empty()
                 })
-            }
-            Some("import_link") => {
-                set_mock_sync_cleared(false);
-                json!({ "ok": true, "settings": { "enabled": true } })
             }
             Some("clear_config") => {
                 set_mock_sync_cleared(true);
@@ -2631,15 +2666,24 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
                 } else if enc && pass == Some("wrong") {
                     json!({ "encrypted": true, "error_code": "bad_passphrase", "error": "口令不对" })
                 } else {
-                    json!({
+                    let mut v = json!({
                         "encrypted": enc,
                         "backend": { "type": "webdav", "url": "https://dav.example.com/dav/", "user": "me" },
                         "skip_cert_verify": false
-                    })
+                    });
+                    // `reveal` 才带存储密码与同步密钥（同 core）
+                    if params["args"]["reveal"].as_bool() == Some(true) {
+                        v["secret"] = json!("mock-dav-password");
+                        v["key"] = json!(mock_clean_key(MOCK_SYNC_KEY));
+                    }
+                    v
                 }
             }
             // 远端为空时建库回新密钥；已有同步库时报错见 `mock_error`。
-            Some("create_key") => json!({ "ok": true, "key": MOCK_SYNC_KEY }),
+            Some("create_key") => {
+                let given = params["args"]["key"].as_str().map(str::trim);
+                json!({ "ok": true, "key": given.filter(|k| !k.is_empty()).unwrap_or(MOCK_SYNC_KEY) })
+            }
             // 剪贴板同步：本地密钥、配对与附近设备（同 `apps/sync` 的回执形状）
             Some("create_key_local") => json!({ "device": "desk-7f3k", "key_check": "mock" }),
             Some("pair_open") => json!({ "code": "482916", "expires_in": 300 }),
@@ -2652,7 +2696,13 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
                 "pairing": [{ "dev": "phone-81ab" }],
                 "window": null
             }),
-            Some("reset_remote") => json!({ "ok": true, "key": MOCK_SYNC_RESET_KEY }),
+            Some("reset_remote") => {
+                // 带了指定密钥就回它（core 同），否则回随机生成的
+                let given = params["args"]["key"]
+                    .as_str()
+                    .filter(|k| !k.trim().is_empty());
+                json!({ "ok": true, "key": given.unwrap_or(MOCK_SYNC_RESET_KEY) })
+            }
             Some("transfer_list") => mock_transfer_records(),
             Some("transfer_clear") => json!({ "removed": 4 }),
             Some("transfer_send") => json!({ "id": "desk-7f3k-1795000300000-9a9a" }),

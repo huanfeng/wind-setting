@@ -19,6 +19,8 @@ pub type Card = (Option<&'static str>, Element, Vis);
 
 /// 二级导航与卡片标题；未配置时只显示第一项。
 pub(super) const NAV: [&str; 7] = ["服务器", "设备互联", "状态", "本机", "设备", "内容", "安全"];
+/// 同步密钥对话框的标题（入口是服务器卡里的一行）。
+pub(super) const KEY_TITLE: &str = "同步密钥";
 /// 内容卡标题；二级导航里叫「内容」。
 pub(super) const CONTENT_TITLE: &str = "同步内容";
 pub(super) const BTN_MODIFY: &str = "修改…";
@@ -29,8 +31,6 @@ pub(super) const BTN_ACCOUNT: &str = "账号中心";
 pub(super) const ROW_RELOGIN: &str = "需要登录";
 pub(super) const RELOGIN_DESC: &str = "登录已失效或尚未登录，登录后继续同步";
 pub(super) const BTN_RELOGIN: &str = "重新登录";
-pub(super) const ROW_KEY: &str = "同步密钥";
-pub(super) const KEY_DESC: &str = "其他设备加入时要粘贴它；请离线保存";
 
 /// 未配置时服务器卡首行的介绍。
 pub(super) const WIZARD_INTRO: &str = "用官方同步、WebDAV 或 S3 在多台设备间同步，数据先在本机加密";
@@ -224,7 +224,8 @@ fn server_card(ui: &SyncUi) -> Element {
         ));
     }
     items.extend(storage_rows(ui));
-    items.push(CardItem::RowWhen(key_row(ui), vis(move || cfg.get())));
+    // 没配存储时也显示（设备互联同样用这把密钥）
+    items.push(super::key::key_row(ui));
     items.push(CardItem::Row(actions));
     section_items(NAV[0], items)
 }
@@ -305,17 +306,6 @@ fn storage_rows(ui: &SyncUi) -> Vec<CardItem> {
             vis(move || cfg.get() && !warn.get().is_empty()),
         ),
     ]
-}
-
-fn key_row(ui: &SyncUi) -> Element {
-    let (busy, u_key) = (ui.busy, ui.clone());
-    setting_row(
-        ROW_KEY,
-        Some(KEY_DESC),
-        btn2("查看…")
-            .enabled_when(move || !busy.get())
-            .on_click(move |_| u_key.open_export()),
-    )
 }
 
 fn status_card(ui: &SyncUi) -> Element {

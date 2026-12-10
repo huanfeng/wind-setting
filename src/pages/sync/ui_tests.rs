@@ -38,10 +38,7 @@ fn layout_texts_follow_the_spec() {
         NAV,
         ["服务器", "设备互联", "状态", "本机", "设备", "内容", "安全"]
     );
-    assert_eq!(
-        (ROW_KEY, KEY_DESC),
-        ("同步密钥", "其他设备加入时要粘贴它；请离线保存")
-    );
+    assert_eq!(KEY_TITLE, "同步密钥");
     assert_eq!(configured_title(StorageKind::Official), "已配置 · 官方同步");
     assert_eq!(configured_title(StorageKind::Webdav), "已配置 · WebDAV");
     assert_eq!(configured_title(StorageKind::S3), "已配置 · S3");
@@ -95,22 +92,12 @@ fn hooks_open_their_dialog_signals() {
 }
 
 #[test]
-fn key_view_and_link_export_are_separate_dialogs() {
+fn key_set_and_link_export_are_separate_dialogs() {
     let ui = SyncUi::new();
     ui.open_link_export();
-    assert!(ui.link_export_dialog.get() && !ui.export_dialog.get());
+    assert!(ui.link_export_dialog.get() && !ui.key_set_dialog.get());
     ui.close_link_export();
     assert!(!ui.link_export_dialog.get());
-}
-
-#[test]
-fn closing_export_forgets_the_key() {
-    let ui = SyncUi::new();
-    ui.open_export();
-    assert!(ui.export_dialog.get());
-    ui.exported_key.set("k".into());
-    ui.close_export();
-    assert_eq!(ui.exported_key.get(), "");
 }
 
 fn status_with(phase: &str, err: &str) -> Value {
@@ -216,22 +203,6 @@ fn status_drives_status_value_and_sync_now_gate() {
     ui.apply_status(&v);
     assert_eq!(ui.phase.get(), "需要给本机改号");
     assert!(!ui.can_sync.get());
-}
-
-#[test]
-fn late_exported_key_is_dropped_after_close() {
-    let ui = SyncUi::new();
-    windui::testing::run_with_ctx(|ctx| {
-        let key = || SyncMsg::Command {
-            op: "export_key".into(),
-            result: Ok(json!({ "key": "k" })),
-        };
-        ui.on_msg(ctx, key());
-        assert_eq!(ui.exported_key.get(), "", "框已关，迟到的密钥不留");
-        ui.export_dialog.set(true);
-        ui.on_msg(ctx, key());
-        assert_eq!(ui.exported_key.get(), "k");
-    });
 }
 
 #[test]
@@ -447,15 +418,6 @@ fn unconfigured_switch_shows_off() {
 // ───────────────────────────── 同步密钥 ─────────────────────────────
 
 const KEY: &str = "abcd-efgh-ijkl-mnop-qrst-uvwx-yz23-4567-abcd-efgh-ijkl-mnop-qrst";
-
-#[test]
-fn key_view_is_cleared_on_close() {
-    let ui = SyncUi::new();
-    ui.export_dialog.set(true);
-    ui.exported_key.set(KEY.into());
-    ui.close_export();
-    assert_eq!(ui.exported_key.get(), "");
-}
 
 #[test]
 fn reset_shows_new_key_and_needs_ack_to_close() {
@@ -748,9 +710,9 @@ fn exported_link_is_copied_only_while_dialog_open() {
     let res = windui::testing::run_with_ctx_in(&mut tree, root, |ctx| ui.on_msg(ctx, reply()));
     assert_eq!(*clip.borrow(), "", "框已关，凭据不进剪贴板");
     assert!(res.toast.is_none(), "也不报「已复制」");
-    ui.export_dialog.set(true);
+    ui.key_set_dialog.set(true);
     let _ = windui::testing::run_with_ctx_in(&mut tree, root, |ctx| ui.on_msg(ctx, reply()));
-    assert_eq!(*clip.borrow(), "", "只开着「查看…」不算");
+    assert_eq!(*clip.borrow(), "", "只开着「指定密钥」不算");
     ui.link_export_dialog.set(true);
     let res = windui::testing::run_with_ctx_in(&mut tree, root, |ctx| ui.on_msg(ctx, reply()));
     assert_eq!(*clip.borrow(), "windinput-sync#x");

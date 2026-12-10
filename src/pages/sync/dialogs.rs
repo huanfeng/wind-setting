@@ -10,7 +10,6 @@ pub(super) fn mount(ui: &SyncUi, state: &AppState) {
     let all = [
         super::wizard::wizard_dialog(ui),
         super::wizard::identity_dialog(ui),
-        key_view_dialog(ui),
         link_export_dialog(ui),
         clear_dialog(ui),
         conflicts_dialog(ui),
@@ -25,6 +24,11 @@ pub(super) fn mount(ui: &SyncUi, state: &AppState) {
         base_dialog(ui),
     ];
     state.fields.dialogs.borrow_mut().extend(all);
+    state
+        .fields
+        .dialogs
+        .borrow_mut()
+        .extend(super::key::key_dialogs(ui));
     state
         .fields
         .dialogs
@@ -404,13 +408,15 @@ fn reset_dialog(ui: &SyncUi) -> Element {
         .width_match()
         .spacing(10)
         .child(tone(
-            "这会删除远端存储里全部同步数据（含其他设备上传的内容），以本机当前数据重新上传，并生成新的同步密钥。其他设备需要用新密钥重新加入。此操作不可撤销。",
+            "这会删除远端存储里全部同步数据（含其他设备上传的内容），以本机当前数据重新上传，并换用新的同步密钥（随机生成，或用下面指定的）。其他设备需要用新密钥重新加入。此操作不可撤销。",
             Role::Danger,
         ))
+        .child(super::key::reset_key_field(ui))
         .child(field(
             &format!("请输入「{RESET_CONFIRM_WORD}」以确认"),
             Element::text_input(typed, "").width_match(),
         ))
+        .child(busy_line(ui, 0))
         .visible_when(move || key.get().is_empty());
     let done = Element::col()
         .width_match()
@@ -453,22 +459,18 @@ fn reset_dialog(ui: &SyncUi) -> Element {
     Element::dialog(visible, dialog_frame("重置远端", body, footer))
 }
 
-/// 显示同步密钥：等宽两行 + 「复制」（复制的是原串）。字体缺失时 windui 回退系统默认。
+/// 显示同步密钥：密码框 + 眼睛（只读）+ 「复制」（复制的是原串）。字体缺失时 windui 回退系统默认。
 pub(super) fn key_box(key: Signal<String>) -> Element {
     Element::row()
         .width_match()
         .cross(Align::Center)
         .spacing(10)
         .child(
-            Element::label_signal(key.map(|k| key_lines(k)))
+            Element::text_input(key, "")
+                .password()
+                .reveal_toggle()
+                .read_only()
                 .font_family("Consolas")
-                .font_size(14.0)
-                .fg_role(Role::Text)
-                .max_lines(2)
-                .bg_role(Role::InputBg)
-                .border_role(Role::InputBorder, 1)
-                .corner(6.0)
-                .padding_xy(12, 8)
                 .weight(1.0),
         )
         .child(btn2("复制").on_click(move |ctx| {
@@ -487,11 +489,32 @@ pub(super) fn new_key_block(ui: &SyncUi) -> Element {
         .child(Element::checkbox(KEY_ACK, ui.key_ack))
 }
 
-/// 粘贴同步密钥的输入框（明文，便于核对）。
+/// 同步密钥的输入框：默认遮住，可点眼睛显示（预填的密钥也一样），便于核对与修改。
 pub(super) fn key_input(key: Signal<String>) -> Element {
     Element::text_input(key, KEY_PLACEHOLDER)
+        .password()
+        .reveal_toggle()
         .font_family("Consolas")
         .width_match()
+}
+
+/// 后台命令在途时的转圈（windui 的不确定进度条）与一句话；`busy_text` 为空时不占位。
+pub(super) fn busy_line(ui: &SyncUi, pad_x: i32) -> Element {
+    let (busy, text) = (ui.busy, ui.busy_text);
+    Element::row()
+        .width_match()
+        .cross(Align::Center)
+        .spacing(10)
+        .padding_xy(pad_x, 8)
+        .child(Element::progress_indeterminate().width(90))
+        .child(
+            Element::label_signal(text)
+                .font_size(12.5)
+                .fg_role(Role::TextMuted)
+                .weight(1.0)
+                .max_lines(1),
+        )
+        .visible_when(move || busy.get() && !text.get().is_empty())
 }
 
 pub(super) fn muted(text: &str) -> Element {
@@ -664,54 +687,6 @@ pub(super) fn storage_fields(ui: &SyncUi) -> Element {
                         .visible_when(move || skip.get()),
                 ),
         )
-}
-
-/// 「查看…」：只有同步密钥，默认遮住，点眼睛显示；同步密钥回来前显示「正在读取…」，关框即清。
-fn key_view_dialog(ui: &SyncUi) -> Element {
-    let key = ui.exported_key;
-    let body = Element::col()
-        .width_match()
-        .padding_xy(18, 14)
-        .spacing(10)
-        .child(muted(
-            "其他设备加入同步时粘贴这串同步密钥。它能解开全部同步数据。",
-        ))
-        .child(
-            Element::row()
-                .width_match()
-                .cross(Align::Center)
-                .spacing(10)
-                .child(
-                    Element::text_input(key, "正在读取…")
-                        .password()
-                        .reveal_toggle()
-                        .read_only()
-                        .font_family("Consolas")
-                        .weight(1.0),
-                )
-                .child(
-                    btn2("复制")
-                        .enabled_when(move || !key.get().is_empty())
-                        .on_click(move |ctx| {
-                            ctx.clipboard_set(&key.get());
-                            ctx.toast_ok("已复制同步密钥，粘贴后请清空剪贴板");
-                        }),
-                ),
-        )
-        .child(tone(
-            "同步数据只有用这串密钥才能解开。请离线保存（如密码管理器），不要发给他人或存到网盘；丢失后已同步的数据将无法解开。",
-            Role::Warning,
-        ));
-    let (u, u2) = (ui.clone(), ui.clone());
-    Element::dialog_closable(
-        ui.export_dialog,
-        dialog_frame(
-            "同步密钥",
-            body,
-            btn("完成").on_click(move |_| u.close_export()),
-        ),
-        move |_| u2.close_export(),
-    )
 }
 
 /// 「导出配置文本…」：填口令（可留空）后复制；另一台设备在「从配置文本导入…」里粘贴即可加入。

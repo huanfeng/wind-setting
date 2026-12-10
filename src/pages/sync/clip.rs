@@ -49,7 +49,8 @@ pub(super) const IMAGE_MAX_HINT: &str = "仅同一局域网内同步；大图传
 pub(super) const ROW_PAIR: &str = "设备配对";
 pub(super) const PAIR_DESC: &str = "给新设备配对，或让本机加入另一台设备的互通圈";
 /// C 态「加入设备」灰掉时，行说明换成这句（原因 + 办法）。
-pub(crate) const JOIN_LOCKED_REASON: &str = "本机已开启文件同步，密钥属于同步库，不能加入别的设备；要互通请在对方导入本机的配置文本，或先关闭本机的文件同步";
+pub(crate) const JOIN_LOCKED_REASON: &str =
+    "已在用同步库：在「服务器」的同步密钥里指定同一把，或到重置远端指定";
 pub(super) const BTN_PAIR_ADD: &str = "添加设备…";
 pub(super) const BTN_PAIR_JOIN: &str = "加入设备…";
 /// 附近一台设备都没有时的提示。
@@ -577,6 +578,7 @@ impl SyncUi {
         set_changed(self.clip.circle, circle);
         set_changed(self.clip.pair_desc, pair_desc(state).to_string());
         set_changed(self.clip.pair_note, pair_note(state, peers).to_string());
+        self.update_key_card();
     }
 
     fn update_clip_status(&self) {
