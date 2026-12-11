@@ -830,12 +830,12 @@ const COLS_PHRASE: &[ColumnSpec] = &[
     },
     ColumnSpec {
         header: "短语",
-        weight: 2.2,
+        weight: 1.8,
         field: WordField::Text,
     },
     ColumnSpec {
         header: "权重",
-        weight: 0.7,
+        weight: 0.95,
         field: WordField::Weight,
     },
 ];
@@ -848,12 +848,12 @@ const COLS_USERDICT: &[ColumnSpec] = &[
     },
     ColumnSpec {
         header: "词条",
-        weight: 2.4,
+        weight: 2.0,
         field: WordField::Text,
     },
     ColumnSpec {
         header: "权重",
-        weight: 0.7,
+        weight: 0.95,
         field: WordField::Weight,
     },
 ];
@@ -868,7 +868,7 @@ const COLS_TEMP: &[ColumnSpec] = &[
     },
     ColumnSpec {
         header: "词条",
-        weight: 1.8,
+        weight: 1.6,
         field: WordField::Text,
     },
     ColumnSpec {
@@ -891,12 +891,12 @@ const COLS_FREQ: &[ColumnSpec] = &[
     },
     ColumnSpec {
         header: "词条",
-        weight: 2.0,
+        weight: 1.7,
         field: WordField::Text,
     },
     ColumnSpec {
         header: "次数",
-        weight: 0.8,
+        weight: 1.0,
         field: WordField::Count,
     },
     ColumnSpec {
@@ -1109,12 +1109,12 @@ const SPEC_FREQ: CategorySpec = CategorySpec {
 const COLS_COMPLETION: &[ColumnSpec] = &[
     ColumnSpec {
         header: "内容",
-        weight: 3.0,
+        weight: 2.6,
         field: WordField::Text,
     },
     ColumnSpec {
         header: "次数",
-        weight: 0.8,
+        weight: 1.0,
         field: WordField::Count,
     },
     ColumnSpec {
@@ -1752,6 +1752,13 @@ impl CategorySpec {
             // 一枚「加进用户词库」（六个字），与 COLS_SYS_ENTRIES 一组配比：窄表（三列合计 3.6）
             // 在约 350 宽时操作列约 120，按钮刚好完整。
             WordCategory::SysEntries => 2.0,
+            // 并排按钮的类别：除按钮本身外，右侧还要给竖向滚动条留出约 14px——滚动条浮在
+            // 内容上，不留就会压住最右那枚按钮。用户短语是「启用 + 编辑 + 删除」。
+            WordCategory::PhraseUser => 1.75,
+            // 「转正」「删除」两枚。
+            WordCategory::Temp => 1.7,
+            // 「编辑」「撤销」两枚。
+            WordCategory::Shadow => 1.9,
             _ => 1.5,
         }
     }
@@ -2120,20 +2127,20 @@ mod tests {
     #[test]
     fn quick_format_actions_column_is_wider() {
         let quick = spec_for(WordCategory::QuickFormat).actions_weight();
-        let other = spec_for(WordCategory::PhraseUser).actions_weight();
-        assert!(
-            quick > other,
-            "快捷输入的操作列要宽一档: {quick} vs {other}"
-        );
-        // 其余类别保持默认，不该被这次改动波及
+        let default = spec_for(WordCategory::UserDict).actions_weight();
+        // 快捷输入最多五个控件，比任何并排按钮的类别都宽
         for cat in [
-            WordCategory::PhraseSystem,
-            WordCategory::UserDict,
+            WordCategory::PhraseUser,
             WordCategory::Temp,
-            WordCategory::Freq,
             WordCategory::Shadow,
         ] {
-            assert_eq!(spec_for(cat).actions_weight(), other, "cat={cat:?}");
+            let w = spec_for(cat).actions_weight();
+            assert!(quick > w, "快捷输入的操作列要更宽: {quick} vs {cat:?} {w}");
+            // 并排按钮的类别要给滚动条留余量，比默认宽
+            assert!(w > default, "{cat:?} 的操作列要比默认宽: {w} vs {default}");
+        }
+        for cat in [WordCategory::PhraseSystem, WordCategory::Freq] {
+            assert_eq!(spec_for(cat).actions_weight(), default, "cat={cat:?}");
         }
     }
 
