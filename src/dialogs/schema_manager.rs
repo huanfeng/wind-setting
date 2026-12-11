@@ -1102,6 +1102,19 @@ impl SchemaManagerState {
         *self.open_dict_at.borrow_mut() = Some(f);
     }
 
+    /// 注入「打开词库窗并切到某方案」入口（落在该方案上次停留的子标签，首次为用户词库）。
+    pub fn set_open_dict_of(&self, f: OpenDictAt) {
+        *self.open_dict_of.borrow_mut() = Some(f);
+    }
+
+    /// 打开词库窗并切到方案 `id`（方案行右键「词库管理…」）。
+    pub fn open_dict_of(&self, ctx: &mut EventCtx, id: &str) {
+        let f = self.open_dict_of.borrow().clone();
+        if let Some(f) = f {
+            f(ctx, id);
+        }
+    }
+
     /// 在词库窗里定位到当前设置对话框方案的「系统词库 → 词库列表」。
     pub fn open_dict_for_current(&self, ctx: &mut EventCtx) {
         let f = self.open_dict_at.borrow().clone();
@@ -1181,6 +1194,8 @@ pub struct SchemaManagerState {
     /// 「带目标打开词库窗」的入口，由窗口层在构建界面时注入（对话框自己拿不到 AppState）。
     /// 参数是方案 id。未注入（测试、对话框单独构建）时点链接什么都不做。
     pub open_dict_at: Rc<RefCell<Option<OpenDictAt>>>,
+    /// 「打开词库窗并切到某方案」入口，见 [`Self::set_open_dict_of`]。
+    pub open_dict_of: Rc<RefCell<Option<OpenDictAt>>>,
     /// 设置对话框打开时经 schema.getConfig 拉取的完整方案配置（保存时改写后回传）。
     pub settings_cfg: Rc<RefCell<Value>>,
     /// 对话框开着期间外部改了这个方案（`schema.configChanged`）后重拉到的配置。
@@ -1543,6 +1558,7 @@ impl SchemaManagerState {
             settings_entry: Rc::new(RefCell::new(None)),
             settings_schema_id: Rc::new(RefCell::new(String::new())),
             open_dict_at: Rc::new(RefCell::new(None)),
+            open_dict_of: Rc::new(RefCell::new(None)),
             settings_cfg: Rc::new(RefCell::new(Value::Null)),
             settings_cfg_fresh: Rc::new(RefCell::new(None)),
             settings_is_shuangpin: signal(false),
@@ -4398,6 +4414,12 @@ fn row_menu_items(mgr: &SchemaManagerState, entry: &SchemaEntry) -> Vec<MenuItem
     items.push(MenuItem::run(
         "方案设置…",
         move |_ctx| m.open_settings_selected(),
+        false,
+    ));
+    let (m, id) = (mgr.clone(), entry.id.clone());
+    items.push(MenuItem::run(
+        "词库管理…",
+        move |ctx| m.open_dict_of(ctx, &id),
         false,
     ));
     let (m, id) = (mgr.clone(), entry.id.clone());
@@ -9130,7 +9152,19 @@ mod row_menu_tests {
     fn special_schema_menu_omits_activation_and_ordering() {
         let st = fixture();
         let items = row_menu_items(&st, &entry("s", "user", true));
-        assert_eq!(labels(&items), ["方案设置…", "导出方案包…", "删除"]);
+        assert_eq!(
+            labels(&items),
+            ["方案设置…", "词库管理…", "导出方案包…", "删除"]
+        );
+    }
+
+    /// 每个方案行都能直接进它的词库管理（特殊方案的覆盖见上一条）。
+    #[test]
+    fn every_schema_row_offers_dict_management() {
+        let st = fixture();
+        for e in [entry("a", "user", false), entry("b", "builtin", false)] {
+            assert!(item(&row_menu_items(&st, &e), "词库管理…").enabled);
+        }
     }
 
     /// 当前方案：不能"再设为当前"，也不能被禁用（toggle 会拒），菜单里直接置灰。

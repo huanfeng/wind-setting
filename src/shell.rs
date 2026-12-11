@@ -69,6 +69,12 @@ pub fn build(app: &Rc<RefCell<AppState>>) -> Element {
                 crate::dict_window::open_at(ctx, &app, id);
             }
         }));
+        let weak_app = Rc::downgrade(app);
+        st.schema_mgr.set_open_dict_of(Rc::new(move |ctx, id| {
+            if let Some(app) = weak_app.upgrade() {
+                crate::dict_window::open_schema(ctx, &app, id);
+            }
+        }));
         // all_tabs 后各「支持全局」的功能键已登记 global_flags，汇总为 keys.global_hotkeys 写回/回填。
         crate::manifest::register_global_hotkeys_collector(&st);
         let field_dialogs = std::mem::take(&mut *st.fields.dialogs.borrow_mut());

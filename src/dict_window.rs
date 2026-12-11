@@ -89,6 +89,13 @@ pub fn open(ctx: &mut EventCtx, app: &Rc<RefCell<AppState>>) {
     );
 }
 
+/// 打开词库窗并切到方案 `schema_id`，落在它上次停留的子标签（首次为用户词库）。
+pub fn open_schema(ctx: &mut EventCtx, app: &Rc<RefCell<AppState>>, schema_id: &str) {
+    let mgr = app.borrow().dict_mgr.clone();
+    mgr.apply_deep_link(schema_id, None);
+    open(ctx, app);
+}
+
 /// 带目标打开词库窗：定位到 `schema_id` 所在数据域的「系统词库 → 词库列表」。
 ///
 /// 窗已开着则激活到前台并切过去（`open` 的 `single`）；方案不在域列表里时退化为只开窗。
