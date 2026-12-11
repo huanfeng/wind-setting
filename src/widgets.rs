@@ -809,6 +809,21 @@ pub fn summary_label(text: Signal<String>) -> Element {
 /// 网格固定 300px（两列各 ~145），不会撑宽；左侧 weight(1) 自由伸展，
 /// 窗口变宽时标签获得更多空间，与 hotkey 行的控件组视觉一致靠右。
 pub fn setting_row_checks(label: &str, sub: Option<&str>, grid: Element) -> Element {
+    checks_row(label, sub, None, grid)
+}
+
+/// [`setting_row_checks`] + 标题后的「可被方案覆盖」角标（同 [`setting_row_schema_hint`]）。
+pub fn setting_row_checks_schema_hint(
+    label: &str,
+    sub: Option<&str>,
+    tip: Signal<String>,
+    on_click: impl FnMut(&mut EventCtx) + 'static,
+    grid: Element,
+) -> Element {
+    checks_row(label, sub, Some(info_badge(tip, on_click)), grid)
+}
+
+fn checks_row(label: &str, sub: Option<&str>, badge: Option<Element>, grid: Element) -> Element {
     // 字号/字重/间距与库版设置行同源（`FormTheme`），只是本行型自行拼装：库没有
     // 「右侧固定宽网格」这一种，而它与普通行的差别（cross 对齐、控件定宽、允许两行）
     // 都在骨架上，套不进 `setting_row_desc`。
@@ -817,7 +832,7 @@ pub fn setting_row_checks(label: &str, sub: Option<&str>, grid: Element) -> Elem
     // 限行取 2 而非跟随 `form.*_max_lines`：键组行的标签常是「候选翻页键（上一页/下一页）」
     // 这类长名，右侧又被 300px 网格占死，压成一行会把大半个名字吃掉；而本行型总共只有
     // 三五行，不像清单页那样需要严格等高。
-    let left = row_left(label, 2, None, sub.map(Desc::Text), 2);
+    let left = row_left(label, 2, badge, sub.map(Desc::Text), 2);
     Element::row()
         .width_match()
         .cross(Align::Start)

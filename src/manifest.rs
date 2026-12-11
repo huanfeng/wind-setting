@@ -18,7 +18,9 @@ use crate::config::Config;
 use crate::dialogs::key_binding::ForeignBinding;
 use crate::mode::AppMode;
 use crate::state::{AppState, FieldRegistry, PunctCells, SchemaInfo};
-use crate::widgets::{setting_row, setting_row_checks, setting_row_schema_hint};
+use crate::widgets::{
+    setting_row, setting_row_checks, setting_row_checks_schema_hint, setting_row_schema_hint,
+};
 
 /// 单个清单项（来自 manifest.toml 经 system.manifest 暴露的 JSON）。
 /// 部分字段（key/group/section/unit）暂未消费，保留以备分组/单位展示。
@@ -1398,18 +1400,8 @@ fn field_item(state: &AppState, key: &str, item: &MItem) -> Element {
 fn field_row(state: &AppState, key: &str, item: &MItem, control: Element) -> Element {
     // 「此项可被方案级配置覆盖」的角标。
     let schema_hint = schema_override_of(state, key);
-    // ⚠️ checkbox_group 分支**没有**角标形态。当前没有可覆盖的键是这个类型（实测：
-    // toggle 11 / number 7 / select 3 / dialog_button 2 / number_select 1 / segmented 1
-    // / string 1），故不是缺口；真出现了要给 setting_row_checks 也补上，否则那一行
-    // 静默失去提示——与本仓「控件类型两处分派漏一处」是同一个形状。
-    debug_assert!(
-        !(item.typ == "checkbox_group" && schema_hint.is_some()),
-        "{key}: checkbox_group 行还没有「可被方案覆盖」角标形态"
-    );
-    // 多选键组用专用行（固定宽标签 + 占满网格），避免宽网格把组名挤掉。
-    let mut row = if item.typ == "checkbox_group" {
-        setting_row_checks(&item.label, item.hint.as_deref(), control)
-    } else if let Some(h) = schema_hint {
+    // 多选键组用专用行（固定宽标签 + 占满网格），避免宽网格把组名挤掉；两种行型都带角标形态。
+    let mut row = if let Some(h) = schema_hint {
         // 「已被 N 个方案覆盖」是运行期数据（`schema.overrideSummary`），页面树建于
         // 数据到达之前，故走 Signal 现算——见 `override_badge_text` 与
         // `AppState::override_summary` 的文档。
@@ -1438,7 +1430,19 @@ fn field_row(state: &AppState, key: &str, item: &MItem, control: Element) -> Ele
                 }
             }
         };
-        setting_row_schema_hint(&item.label, item.hint.as_deref(), tip, on_click, control)
+        if item.typ == "checkbox_group" {
+            setting_row_checks_schema_hint(
+                &item.label,
+                item.hint.as_deref(),
+                tip,
+                on_click,
+                control,
+            )
+        } else {
+            setting_row_schema_hint(&item.label, item.hint.as_deref(), tip, on_click, control)
+        }
+    } else if item.typ == "checkbox_group" {
+        setting_row_checks(&item.label, item.hint.as_deref(), control)
     } else {
         setting_row(&item.label, item.hint.as_deref(), control)
     };
