@@ -726,6 +726,8 @@ pub fn session_verb_categories() -> Vec<VerbCategory> {
                 "page_screen_next",
                 "highlight_up",
                 "highlight_down",
+                "grid_category_prev",
+                "grid_category_next",
                 "toggle_tip",
             ]
             .iter()
@@ -740,6 +742,8 @@ pub fn session_verb_categories() -> Vec<VerbCategory> {
                 "下一屏（展开时翻整屏，否则同下一页）",
                 "高亮上移",
                 "高亮下移",
+                "上一个分类（候选展开时）",
+                "下一个分类（候选展开时）",
                 "显示 / 收起高亮项提示",
             ])
             .map(|(v, l)| Verb {
@@ -2480,6 +2484,8 @@ mod tests {
                         | "page_screen_next"
                         | "highlight_up"
                         | "highlight_down"
+                        | "grid_category_prev"
+                        | "grid_category_next"
                         | "toggle_tip"
                         | "cancel"
                         | "clear"
