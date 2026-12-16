@@ -143,6 +143,9 @@ pub enum Artifact {
     /// Linux 的 `.rpm`（Fedora / openSUSE），键 `rpms.<架构>`（`x86_64` / `aarch64`）。
     /// 结构同 `debs`；老元数据没有这一项，缺失时按「缺少下载地址」报错。
     Rpm(&'static str),
+    /// deepin / UOS 商店包（`com.windinput.ime`），键 `storeDebs.<架构>`。与上架商店的是同一份文件，
+    /// 商店安装的程序只能取它：通用 `.deb` 与之互斥（Conflicts），装上去会换掉商店那份。
+    StoreDeb(&'static str),
 }
 
 impl Artifact {
@@ -155,6 +158,7 @@ impl Artifact {
         match platform {
             Platform::Windows => Self::Exe,
             Platform::Mac => Self::Pkg,
+            Platform::Linux if store_managed() => Self::StoreDeb(deb_arch()),
             Platform::Linux => Self::for_pkg_format(pkg_format()),
         }
     }
@@ -174,6 +178,7 @@ impl Artifact {
             Self::Pkg => "pkgUrl".to_string(),
             Self::Deb(arch) => format!("debs.{arch}"),
             Self::Rpm(arch) => format!("rpms.{arch}"),
+            Self::StoreDeb(arch) => format!("storeDebs.{arch}"),
         }
     }
 }
@@ -438,21 +443,21 @@ impl UpdateError {
 /// 用 `cfg!` 而非 `#[cfg]`：两边都参与编译，改坏了任一平台都会当场编译失败，
 /// 不会出现"条件写错位置、悄悄失效"那种只在另一个平台才暴露的问题。
 pub fn self_update_supported() -> bool {
-    cfg!(any(windows, target_os = "macos", target_os = "linux")) && !store_managed()
+    cfg!(any(windows, target_os = "macos", target_os = "linux"))
 }
 
-/// 应用商店托管的安装根：该目录下的程序只能经商店更新，应用内不得自带升级通路。
+/// 应用商店目录的安装根（deepin / UOS 商店包装在 `/opt/apps/<appid>/`）。
 const STORE_ROOT: &str = "/opt/apps/";
 
-/// 路径是否在商店托管目录下。抽出以便单测。
+/// 路径是否在商店目录下。抽出以便单测。
 fn is_store_managed_path(exe: &std::path::Path) -> bool {
     exe.starts_with(STORE_ROOT)
 }
 
 /// 本进程是否装在应用商店目录（deepin / UOS 商店包，`/opt/apps/<appid>/`）。
 ///
-/// 商店审核要求更新只走商店分发机制，所以这里整条升级通路（自动检查、「检查更新」按钮、
-/// 升级对话框的安装按钮）一并关掉。按 exe 实际位置判断，不另设开关：商店包与通用包是同一份二进制。
+/// 商店包与通用包是同一份二进制，按 exe 实际位置判断，不另设开关。升级通路照常开放，
+/// 但只取元数据里的 `storeDebs`（[`Artifact::StoreDeb`]），保证升级后的文件与商店分发的一致。
 pub fn store_managed() -> bool {
     std::env::current_exe()
         .ok()
@@ -464,7 +469,7 @@ pub fn store_managed() -> bool {
 /// 检查本身不会落空；与 [`self_update_supported`] 分开，是为了日后某平台能查不能装时
 /// 仍可只提示。
 pub fn update_check_supported() -> bool {
-    !store_managed()
+    true
 }
 
 /// 启动时是否应发起自动检查。

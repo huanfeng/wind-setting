@@ -61,6 +61,9 @@ struct EntryJson {
     /// Linux：按架构给出的 `.rpm`，结构同 `debs`。老元数据没有这一项。
     #[serde(default)]
     rpms: std::collections::HashMap<String, DebJson>,
+    /// Linux：deepin / UOS 商店包，按 deb 架构名给出，结构同 `debs`。老元数据没有这一项。
+    #[serde(default, rename = "storeDebs")]
+    store_debs: std::collections::HashMap<String, DebJson>,
     /// Windows：非 x64 架构的安装包（目前只有 `arm64`），结构同 `debs` 的一项。x64 包仍在顶层
     /// （`exeUrl` / `sha256` / `size`）。老元数据没有这一项。
     #[serde(default)]
@@ -218,6 +221,11 @@ fn build_release(
             let d = raw.rpms.get(arch).unwrap_or(&missing);
             (&d.url, &d.sha256, d.size)
         }
+        // 商店包是后加的可选产物：这一版没带它不是故障，等于「商店版这一版没有更新」。
+        Artifact::StoreDeb(arch) => match raw.store_debs.get(arch) {
+            Some(d) => (&d.url, &d.sha256, d.size),
+            None => return Err(UpdateError::NoPackageForArch(format!("商店版 {arch}"))),
+        },
     };
     if !super::scheme_ok(url) {
         return Err(UpdateError::InvalidMetadata(format!(
@@ -757,6 +765,41 @@ mod tests {
             "{}",
             err.user_message()
         );
+    }
+
+    /// 商店安装的程序只取 `storeDebs`，不会退到通用 `debs`（两者互斥，装错会换掉商店包）；
+    /// 这一版没有商店包时是「无更新」而不是故障。
+    #[test]
+    fn store_deb_reads_only_store_debs() {
+        assert_eq!(Artifact::StoreDeb("arm64").key(), "storeDebs.arm64");
+        let json = format!(
+            r#"{{ "version": "0.137.0", "channel": "stable",
+                 "debs": {{ "amd64": {{ "url": "https://x/a.deb", "sha256": "{a}", "size": 10 }} }},
+                 "storeDebs": {{
+                   "amd64": {{ "url": "https://x/s-amd64.deb", "sha256": "{b}", "size": 20 }},
+                   "arm64": {{ "url": "https://x/s-arm64.deb", "sha256": "{b}", "size": 30 }}
+                 }} }}"#,
+            a = "a".repeat(64),
+            b = "b".repeat(64)
+        );
+        let amd = parse_latest_json(&json, Channel::Stable, Artifact::StoreDeb("amd64")).unwrap();
+        assert!(amd.download_url.ends_with("s-amd64.deb"));
+        assert_eq!(amd.size, 20);
+        let arm = parse_latest_json(&json, Channel::Stable, Artifact::StoreDeb("arm64")).unwrap();
+        assert_eq!(arm.size, 30);
+        // 通用 deb 不受影响
+        let deb = parse_latest_json(&json, Channel::Stable, Artifact::Deb("amd64")).unwrap();
+        assert_eq!(deb.size, 10);
+
+        let no_store = format!(
+            r#"{{ "version": "0.137.0", "channel": "stable",
+                 "debs": {{ "amd64": {{ "url": "https://x/a.deb", "sha256": "{}", "size": 1 }} }} }}"#,
+            "a".repeat(64)
+        );
+        let err =
+            parse_latest_json(&no_store, Channel::Stable, Artifact::StoreDeb("amd64")).unwrap_err();
+        assert!(matches!(err, UpdateError::NoPackageForArch(_)));
+        assert!(!err.is_failure());
     }
 
     /// 该元数据在正式版客户端上应触发升级判定（本地版本更旧时）。
