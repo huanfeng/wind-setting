@@ -1916,6 +1916,11 @@
     },
     {
       "default": 0,
+      "key": "ui.candidate.truncate_keep_tail",
+      "type": "int"
+    },
+    {
+      "default": 0,
       "key": "ui.candidate.min_window_width_horizontal",
       "type": "int"
     },

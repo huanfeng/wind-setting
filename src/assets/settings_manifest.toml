@@ -3681,6 +3681,16 @@ hint = "候选文本超过此字数时截断并追加省略号；0 = 不限。�
 min = 0
 max = 64
 
+[[items]]
+key = "ui.candidate.truncate_keep_tail"
+group = "ui"
+section = "候选排版"
+type = "number"
+label = "截断时保留末尾字数"
+hint = "候选被截断时保留末尾几个字、省略号移到中间（如「中华人民…务院」），便于区分前面相同的长短语；0 = 省略号在末尾。超出字数与超出窗口宽度两种截断都适用"
+min = 0
+max = 8
+
 # 展开候选（卷轴）：开关排在「候选排版」高级设置之上，细节进它自己的对话框并随它置灰。
 # 核心设计见 core 仓 docs/design/candidate-grid-expand.md。
 [[items]]

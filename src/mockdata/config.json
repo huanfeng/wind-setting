@@ -579,7 +579,8 @@
    "preedit_display": "app_inline",
    "shadow": "follow",
    "swap_preedit_when_above": false,
-   "syllable_separator": "'"
+   "syllable_separator": "'",
+   "truncate_keep_tail": 0
   },
   "comment": {
    "assign": {
