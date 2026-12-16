@@ -3643,6 +3643,49 @@ options = [
   { value = "candidate_inline", label = "候选窗首单元内联" },
 ]
 
+# ── 嵌入高亮候选 ──
+# 与编码显示方式正交：只决定光标处（组合区）放不放高亮候选，不挪编码。core 设计见
+# WindInput/docs/design/inline-first-candidate.md。联想开关（inline_highlight.association）
+# 是预留项，不在此暴露（capabilities.rs 的 UNCOVERED_BY_DESIGN）。
+[[items]]
+key = "ui.candidate.inline_highlight.enabled"
+group = "ui"
+section = "候选排版"
+opens_dialog = "inline_highlight"
+type = "toggle"
+label = "嵌入高亮候选在光标处"
+hint = "把当前高亮的候选显示在应用光标处，按空格上屏的就是它；只是预览，不会提前上屏，编码显示位置不变"
+
+[[items]]
+key = "ui.candidate.inline_highlight.content"
+group = "ui"
+section = "候选排版"
+dialog_group = "inline_highlight"
+type = "select"
+label = "显示内容"
+hint = "高亮候选 = 光标处只显示候选，编码照「编码显示方式」显示在原处（选「内嵌应用光标处」时编码就看不到了）；编码 + 高亮候选 = 光标处先显示编码、后面接着候选"
+enabled_when = "ui.candidate.inline_highlight.enabled == true"
+options = [
+  { value = "candidate", label = "高亮候选" },
+  { value = "code_candidate", label = "编码 + 高亮候选" },
+]
+
+[[items]]
+key = "ui.candidate.inline_highlight.timing"
+group = "ui"
+section = "候选排版"
+dialog_group = "inline_highlight"
+type = "select"
+label = "显示时机"
+hint = "总是 = 输入时一直显示；仅候选窗口隐藏时 = 用「隐藏候选窗」或快捷键收起候选窗后才显示，适合盲打；非嵌入编码模式 = 编码显示在候选窗里（顶部独立栏 / 首单元内联）且候选窗显示着时才显示，保证总能看到编码"
+enabled_when = "ui.candidate.inline_highlight.enabled == true"
+width = 210
+options = [
+  { value = "always", label = "总是" },
+  { value = "hidden", label = "仅候选窗口隐藏时" },
+  { value = "code_in_window", label = "非嵌入编码模式" },
+]
+
 [[items]]
 key = "ui.candidate.syllable_separator"
 group = "ui"

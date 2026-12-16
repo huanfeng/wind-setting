@@ -555,6 +555,9 @@ mod tests {
         "ui.comment.assign.type",
         "ui.comment.assign.schema",
         "ui.comment.assign.mode",
+        // ㉗ 嵌入高亮候选的联想开关：预留项（默认开，联想态也嵌入高亮联想词），先不在设置页
+        //    暴露，等有人要「联想不嵌入」时再接进「嵌入高亮候选」对话框。
+        "ui.candidate.inline_highlight.association",
         // 注：㉔ 区块名列表两项（`input.rare_char.include_blocks` /
         // `schema.frequency.exclude_blocks`）曾登记在此，注明「待接入，缺区块多选控件」。
         // 2026-09-01 已接进清单（输入页的「生僻字」与「词频」两块），故从名单撤出。

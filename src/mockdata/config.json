@@ -560,6 +560,12 @@
    "grid_rows": 5,
    "hide_window": false,
    "index_labels": [],
+   "inline_highlight": {
+    "association": true,
+    "content": "candidate",
+    "enabled": false,
+    "timing": "always"
+   },
    "layout": "horizontal",
    "max_chars": 16,
    "min_rows": 0,

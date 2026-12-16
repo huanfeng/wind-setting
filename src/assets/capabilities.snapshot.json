@@ -1857,6 +1857,35 @@
       "type": "bool"
     },
     {
+      "default": false,
+      "key": "ui.candidate.inline_highlight.enabled",
+      "type": "bool"
+    },
+    {
+      "default": "candidate",
+      "key": "ui.candidate.inline_highlight.content",
+      "type": "enum",
+      "values": [
+        "candidate",
+        "code_candidate"
+      ]
+    },
+    {
+      "default": "always",
+      "key": "ui.candidate.inline_highlight.timing",
+      "type": "enum",
+      "values": [
+        "always",
+        "hidden",
+        "code_in_window"
+      ]
+    },
+    {
+      "default": true,
+      "key": "ui.candidate.inline_highlight.association",
+      "type": "bool"
+    },
+    {
       "default": "fast",
       "key": "ui.candidate.first_show_mode",
       "type": "enum",
