@@ -138,11 +138,15 @@ pub struct MOption {
     pub hint: String,
 }
 
-/// 解析 `[{value, label, hint}]` 选项数组；非数组/缺 value 的项跳过，label 缺省取 value。
+/// 解析 `[{value, label, hint, platform}]` 选项数组；非数组/缺 value 的项跳过，label 缺省取 value。
+///
+/// 选项级 `platform` 与清单项的同义（见 [`platform_matches`]）：本平台没有落点的单个取值不列出，
+/// 如 macOS 没有悬浮工具栏，候选窗定位的「跟随工具栏」不出现。
 fn parse_options(v: Option<&Value>) -> Vec<MOption> {
     v.and_then(|x| x.as_array())
         .map(|opts| {
             opts.iter()
+                .filter(|o| platform_matches(o.get("platform").and_then(|x| x.as_str())))
                 .filter_map(|o| {
                     let value = o.get("value").and_then(|x| x.as_str())?.to_string();
                     let label = o
@@ -7419,6 +7423,34 @@ mod tests {
         );
         // 写错名字宁可整项消失（一眼看得见），也不要静默当成全平台显示。
         assert!(!platform_matches(Some("darwin")));
+    }
+
+    /// 选项级 `platform`：本平台没有落点的单个取值不列出，其余选项不受影响。
+    #[test]
+    fn option_level_platform_gate() {
+        let v = serde_json::json!({ "options": [
+            { "value": "a" },
+            { "value": "w", "platform": "windows" },
+            { "value": "x", "platform": "darwin" },
+        ]});
+        let got: Vec<String> = parse_options(v.get("options"))
+            .into_iter()
+            .map(|o| o.value)
+            .collect();
+        let mut want = vec!["a".to_string()];
+        if cfg!(windows) {
+            want.push("w".into());
+        }
+        assert_eq!(got, want);
+    }
+
+    /// 候选窗定位的「跟随工具栏」只在有悬浮工具栏的平台列出（macOS 的状态在菜单栏）。
+    #[test]
+    fn follow_toolbar_option_hidden_on_macos() {
+        let m = Manifest::from_embedded();
+        let it = m.get("ui.candidate.position_mode").expect("清单缺定位方式");
+        let has = it.options.iter().any(|o| o.value == "follow_toolbar");
+        assert_eq!(has, cfg!(any(windows, target_os = "linux")));
     }
 
     /// 示警判据必须是**全等**而不是包含。

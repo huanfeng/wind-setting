@@ -2193,7 +2193,8 @@
       "type": "enum",
       "values": [
         "follow_caret",
-        "fixed"
+        "fixed",
+        "follow_toolbar"
       ]
     },
     {

@@ -36,16 +36,18 @@
       "label": "候选窗定位",
       "optionLabels": [
         "跟随光标",
-        "固定位置"
+        "固定位置",
+        "跟随工具栏"
       ],
       "options": [
         "follow_caret",
-        "fixed"
+        "fixed",
+        "follow_toolbar"
       ],
       "problem": "有些软件报不出可靠的光标位置，候选窗会乱跑。固定到一个你拖好的位置就不再受影响。不设置则跟随全局设置。",
       "protocol": false,
       "section": "apps",
-      "summary": "跟随光标，或固定在屏幕上你指定的位置。"
+      "summary": "跟随光标、固定在屏幕上你指定的位置，或贴在工具栏旁边。"
     },
     {
       "advanced": false,

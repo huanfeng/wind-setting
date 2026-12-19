@@ -3482,10 +3482,12 @@ section = "候选窗口"
 opens_dialog = "cand_position"
 type = "select"
 label = "定位方式"
-hint = "跟随光标=候选窗随输入位置移动；固定位置=停在屏幕固定处，不再随光标跑动。固定位置下直接拖动候选窗即可摆放，位置自动记住"
+hint = "跟随光标=候选窗随输入位置移动；固定位置=停在屏幕固定处，不再随光标跑动，直接拖动候选窗即可摆放，位置自动记住；跟随工具栏=贴在工具栏右侧（放不下换到左侧），底边对齐向上展开；关闭工具栏或它因全屏、英文状态被隐藏时改为跟随光标"
+# 「跟随工具栏」标 platform：macOS 没有悬浮工具栏（状态进菜单栏），选了也只会回退跟随光标。
 options = [
   { value = "follow_caret", label = "跟随光标" },
   { value = "fixed", label = "固定位置" },
+  { value = "follow_toolbar", label = "跟随工具栏", platform = "windows, linux" },
 ]
 
 [[items]]
