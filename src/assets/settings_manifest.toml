@@ -4608,7 +4608,7 @@ group = "general"
 section = "默认状态"
 type = "select"
 label = "中英状态作用域"
-hint = "全局统一：所有应用共享同一中英状态；按应用独立：每个应用各自记忆中英文（适合游戏等需保持英文的场景，重启输入法后重置）"
+hint = "全局统一：所有应用共享同一中英状态；按应用独立：每个应用首次进入时用初始状态，之后各自记住自己的中英文（适合游戏等需保持英文的场景）。各应用的状态只在内存中，重启输入法后重置"
 options = [
   { value = "global", label = "全局统一" },
   { value = "app", label = "按应用独立" },
@@ -4620,7 +4620,7 @@ group = "general"
 section = "默认状态"
 type = "toggle"
 label = "记忆前次状态"
-hint = "启用后恢复上次的中英文、全半角和标点状态"
+hint = "启用后，重启输入法、重启电脑或从其他输入法切回时，恢复最后一次手动切换的中英文、全半角和标点状态（保存在本机）；关闭则使用下面的初始状态"
 
 [[items]]
 key = "input.default.chinese_mode"
@@ -4628,7 +4628,7 @@ group = "general"
 section = "默认状态"
 type = "segmented"
 label = "初始语言模式"
-hint = "每次激活输入法时的默认语言（开启「记忆前次状态」后此项不生效）"
+hint = "重启输入法或从其他输入法切回时的默认语言；按应用独立时也是各应用首次进入时的语言（开启「记忆前次状态」后此项不生效）"
 enabled_when = "input.default.remember_last_state == false"
 options = [{ value = "false", label = "英文" }, { value = "true", label = "中文" }]
 
@@ -4638,7 +4638,7 @@ group = "general"
 section = "默认状态"
 type = "segmented"
 label = "初始字符宽度"
-hint = "每次激活输入法时的默认字符宽度（开启「记忆前次状态」后此项不生效）"
+hint = "重启输入法或从其他输入法切回时的默认字符宽度；按应用独立时也是各应用首次进入时的字符宽度（开启「记忆前次状态」后此项不生效）"
 enabled_when = "input.default.remember_last_state == false"
 options = [{ value = "false", label = "半角" }, { value = "true", label = "全角" }]
 
@@ -4648,7 +4648,7 @@ group = "general"
 section = "默认状态"
 type = "segmented"
 label = "初始标点模式"
-hint = "每次激活输入法时的默认标点类型（开启「记忆前次状态」后此项不生效）"
+hint = "重启输入法或从其他输入法切回时的默认标点类型；按应用独立时也是各应用首次进入时的标点类型（开启「记忆前次状态」后此项不生效）"
 enabled_when = "input.default.remember_last_state == false"
 options = [
   { value = "false", label = "英文标点" },
