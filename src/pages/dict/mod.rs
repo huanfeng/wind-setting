@@ -10,6 +10,7 @@ pub mod batch;
 pub mod category_nav;
 pub mod charset_new;
 pub mod dialogs;
+mod emoji;
 pub mod file_edit;
 pub mod reactive;
 pub mod sidebar;

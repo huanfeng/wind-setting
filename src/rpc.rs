@@ -1765,6 +1765,16 @@ fn mock_set_key_error(args: &Value) -> Option<String> {
 }
 
 fn mock_error(method: &str, params: &Value) -> Option<String> {
+    if matches!(
+        method,
+        "emoji.saveEntry"
+            | "emoji.createTable"
+            | "emoji.exportTable"
+            | "config.setEmojiModule"
+            | "config.setEmojiMinChars"
+    ) {
+        return Some("模拟模式只预览，不保存文件".into());
+    }
     #[cfg(test)]
     if let Some(e) = FORCED_ERRORS.with(|f| {
         f.borrow()
@@ -2764,13 +2774,17 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
             _ => json!({ "ok": true }),
         },
         // 与 core 的 EMOJI_MODULES 同序同默认值，外加一个用户放置的文件。
+        "emoji.readTable" => json!({
+            "revision":"demo","enabled":false, "minChars":2, "maxPerWord":3,
+            "items":[{"word":"测试","symbols":"🔎 📝"},{"word":"一","symbols":"① ⑴ 1️⃣"},{"word":"灵感","symbols":"💡 ✨"}]
+        }),
         "emoji.modules" => json!({
             "userDir": "emoji",
             "modules": [
                 { "id": "frost_emoji", "label": "白霜 Emoji", "description": "补充更多词语的 emoji 与符号，如「右箭头」→ ➡️", "file": "emoji/frost_emoji.txt", "user": false, "defaultOn": true },
                 { "id": "frost_radicals", "label": "偏旁部首", "description": "如「提手旁」→ 扌", "file": "emoji/frost_others.txt", "user": false, "defaultOn": false },
                 { "id": "frost_greek", "label": "希腊字母", "description": "如「阿尔法」→ alpha α Α", "file": "emoji/frost_others.txt", "user": false, "defaultOn": false },
-                { "id": "猫猫", "label": "猫猫", "description": "", "file": "emoji/猫猫.txt", "user": true, "defaultOn": false }
+                { "id": "猫猫", "label": "猫猫", "description": "", "file": "emoji/猫猫.txt", "user": true, "editable": true, "defaultOn": false }
             ]
         }),
         "schema.list" => json!([
