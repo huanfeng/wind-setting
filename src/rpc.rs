@@ -1768,10 +1768,10 @@ fn mock_error(method: &str, params: &Value) -> Option<String> {
     if matches!(
         method,
         "emoji.saveEntry"
+            | "emoji.deleteEntry"
             | "emoji.createTable"
             | "emoji.exportTable"
             | "config.setEmojiModule"
-            | "config.setEmojiMinChars"
     ) {
         return Some("模拟模式只预览，不保存文件".into());
     }
@@ -2773,11 +2773,11 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
             }
             _ => json!({ "ok": true }),
         },
-        // 与 core 的 EMOJI_MODULES 同序同默认值，外加一个用户放置的文件。
         "emoji.readTable" => json!({
             "revision":"demo","enabled":false, "minChars":2, "maxPerWord":3,
             "items":[{"word":"测试","symbols":"🔎 📝"},{"word":"一","symbols":"① ⑴ 1️⃣"},{"word":"灵感","symbols":"💡 ✨"}]
         }),
+        // 与 core 的 EMOJI_MODULES 同序同默认值，外加一个用户放置的文件。
         "emoji.modules" => json!({
             "userDir": "emoji",
             "modules": [

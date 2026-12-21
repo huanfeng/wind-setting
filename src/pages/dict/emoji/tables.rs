@@ -3,7 +3,7 @@ use super::super::dialogs::{dialog_body, dialog_footer, dialog_frame, dialog_hea
 use super::super::state::{DOMAIN_EMOJI, DictManagerState};
 use crate::rpc::call_core;
 use serde_json::{Value, json};
-use std::{fs, io::Read, path::Path};
+use std::{fs, path::Path};
 use windui::core::EventCtx;
 use windui::prelude::*;
 
@@ -19,29 +19,9 @@ pub(in crate::pages::dict) struct TableDialog {
     checked: Signal<Option<(u64, u64)>>,
 }
 
-fn read_from(path: &Path) -> Result<String, String> {
-    let mut value = String::new();
-    let file = fs::File::open(path).map_err(|e| e.to_string())?;
-    if !file.metadata().map_err(|e| e.to_string())?.is_file() {
-        return Err("请选择普通文本文件。".into());
-    }
-    file.take(MAX_BYTES as u64 + 1)
-        .read_to_string(&mut value)
-        .map_err(|_| "无法读取，请选择 UTF-8 文本文件。".to_string())?;
-    if value.len() > MAX_BYTES {
-        return Err("词表超过 2 MB。".into());
-    }
-    Ok(value)
-}
-
+// 保存对话框已让用户确认替换。新建词表仍由核心单独防止覆盖。
 pub(super) fn export_to(path: &Path, text: &str) -> Result<(), String> {
-    wind_config::emoji_table::write_new(path, text).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::AlreadyExists {
-            "文件已存在，请换一个名字导出。".into()
-        } else {
-            format!("导出失败，{e}")
-        }
-    })
+    fs::write(path, text).map_err(|e| format!("导出失败，{e}"))
 }
 
 fn import_summary(info: &Value) -> String {
@@ -109,7 +89,14 @@ impl TableDialog {
                     return;
                 }
                 self.checked.set(None);
-                match read_from(&path) {
+                // 用公共编码诊断，读入前先限制文件大小。
+                let input = match fs::metadata(&path) {
+                    Ok(meta) if !meta.is_file() => Err("请选择普通文本文件。".into()),
+                    Ok(meta) if meta.len() > MAX_BYTES as u64 => Err("词表超过 2 MB。".into()),
+                    Ok(_) => crate::text_file::read_utf8(&path),
+                    Err(e) => Err(format!("读文件失败: {e}")),
+                };
+                match input {
                     Ok(text) => {
                         self.body.set(text);
                         self.name.set(
@@ -225,13 +212,13 @@ pub(super) fn toggle(mgr: &DictManagerState) -> Result<(), String> {
         || result["id"] != id
         || result["enabled"] != !was
         || ui.selected.get() != id
-        || ui.revision.get().is_empty()
+        || !ui.has_table()
         || ui.module_on.get() == was
     {
         return Err("未能确认开关，请在附加模块中检查。".into());
     }
     if !was && !ui.enabled.get() {
-        mgr.notify_info("已选中此表。请在输入设置中打开 Emoji/OpenCC 总开关。")
+        mgr.notify_info("已启用此表，但 Emoji/OpenCC 总开关未开")
     } else {
         mgr.notify_ok(if was {
             "已停用此表"
@@ -251,8 +238,8 @@ pub(in crate::pages::dict) fn actions(mgr: &DictManagerState) -> Element {
         Element::button(label)
             .small()
             .outline_soft()
-            .enabled_when(move || ui.revision.with(|s| !s.is_empty()))
-            .visible_when(move || ui.module_on.get() == was && ui.revision.with(|s| !s.is_empty()))
+            .enabled_when(move || ui.has_table())
+            .visible_when(move || ui.module_on.get() == was && ui.has_table())
             .on_click(move |_| {
                 if let Err(e) = toggle(&m) {
                     m.notify_err(&e)
@@ -277,7 +264,7 @@ pub(in crate::pages::dict) fn actions(mgr: &DictManagerState) -> Element {
                 .small()
                 .outline_soft()
                 .tooltip("导出当前词表的 OpenCC 原文")
-                .enabled_when(move || ui.revision.with(|s| !s.is_empty()))
+                .enabled_when(move || ui.has_table())
                 .on_click(move |ctx| export(&exp, ctx)),
         )
 }

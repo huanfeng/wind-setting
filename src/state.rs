@@ -2060,6 +2060,14 @@ impl AppState {
             // core 侧配置落盘。**本端自己保存也会收到这条**（core 在 setItems 后广播同名
             // 事件，且带 key），故不能一见到就当外部改动。
             "config.changed" => {
+                // 从词条跳到全局设置后，刷新预览规则，不改草稿内容和打开时的版本。
+                if self.dict_mgr.domain.get() == crate::pages::dict::state::DOMAIN_EMOJI
+                    && ev.data["key"]
+                        .as_str()
+                        .is_none_or(|key| key.starts_with("input.emoji."))
+                {
+                    self.dict_mgr.reload();
+                }
                 let (Some(key), Some(value)) = (
                     ev.data.get("key").and_then(|v| v.as_str()),
                     ev.data.get("value"),

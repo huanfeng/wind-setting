@@ -23,3 +23,4 @@ pub mod view;
 pub mod wordlist;
 
 pub use dialogs::build_dict_dialogs;
+pub(crate) use emoji::build_dialog as build_emoji_dialog;

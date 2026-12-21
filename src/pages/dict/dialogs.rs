@@ -36,7 +36,6 @@ pub fn build_dict_dialogs(mgr: &DictManagerState) -> Element {
         .child(build_lib_prompt_dialog(mgr))
         .child(build_confirm_dialog(mgr))
         .child(build_edit_dialog(mgr))
-        .child(super::emoji::build_dialog(mgr))
         .child(super::emoji::tables::dialog(mgr))
         .child(build_auto_encode(mgr))
         .child(build_quick_dialog(mgr))

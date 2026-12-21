@@ -832,7 +832,6 @@ pub struct CategorySpec {
     pub rpc: RpcNames,
 }
 
-// 短语无「启用」数据列：启用开关是交互控件，移入表格尾部操作列（见 view::build_row_actions）。
 const SPEC_EMOJI: CategorySpec = CategorySpec {
     category: WordCategory::Emoji,
     title: "候选符号",
@@ -855,16 +854,19 @@ const SPEC_EMOJI: CategorySpec = CategorySpec {
     ops: OpFlags {
         add: true,
         edit: true,
+        remove: true,
         ..OpFlags::NONE
     },
     rpc: RpcNames {
         list: "emoji.readTable",
         add: "emoji.saveEntry",
         update: "emoji.saveEntry",
+        remove: "emoji.deleteEntry",
         ..RpcNames::EMPTY
     },
 };
 
+// 短语无「启用」数据列：启用开关是交互控件，移入表格尾部操作列（见 view::build_row_actions）。
 const COLS_PHRASE: &[ColumnSpec] = &[
     ColumnSpec {
         header: "编码",

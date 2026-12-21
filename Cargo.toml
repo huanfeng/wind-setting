@@ -11,7 +11,7 @@ wind-ipc = { path = "../WindInput/wind_input/crates/wind-ipc" }
 wind-sync-ipc = { path = "../WindInput/wind_input/crates/wind-sync-ipc" }
 # 定制版清单（`data_custom/custom.toml`）与 `[settings] hide` 选择器：与 core 同一份解析，
 # 页面树建成之前就要知道哪些设置项不建（见 `custom_hide.rs`），等不到 `system.info`。
-wind-config = { path = "../WindInput/wind_input/crates/wind-config", features = ["emoji-table-io"] }
+wind-config = { path = "../WindInput/wind_input/crates/wind-config" }
 # 扩展程序的选项声明与取值校验：与扩展宿主同一份（高级 → 扩展程序）。
 wind-hook = { path = "../WindInput/wind_input/crates/wind-hook" }
 # 词条正文的转义：对话框里是原文，RPC 上是转义形态，两边换算用 core 同一对函数

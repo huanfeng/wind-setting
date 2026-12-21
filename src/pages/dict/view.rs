@@ -359,7 +359,10 @@ fn build_toolbar(mgr: &DictManagerState) -> Element {
                 _ => m_add.open_add(),
             }
         })
-        .visible_when(move || v_add.current_spec().ops.add);
+        .visible_when(move || {
+            let spec = v_add.current_spec();
+            spec.ops.add && (spec.category != WordCategory::Emoji || v_add.emoji.has_table())
+        });
 
     // 批量：全部转正（temp）/ 清空（dict/temp/freq/shadow）/ 恢复默认（phrase）
     let m_pa = mgr.clone();

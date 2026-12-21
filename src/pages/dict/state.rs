@@ -486,6 +486,12 @@ const TEMP_IDLE_DAYS_MAX: u64 = 36500;
 pub(super) enum PendingAction {
     /// 删除一行（code, text/word）。
     DeleteRow(String, String),
+    /// 确认框打开时的词表与版本。确认前列表可能因其他窗口的修改而刷新。
+    DeleteEmoji {
+        id: String,
+        revision: String,
+        word: String,
+    },
     /// 删除一条快捷输入的自定义格式（kind, id）。
     ///
     /// 与 [`Self::DeleteRow`] 分开而不是复用它：快捷输入的主键是 `(kind, id)`，
@@ -2795,6 +2801,12 @@ impl DictManagerState {
     // ── 破坏性操作确认 ───────────────────────────────────────
 
     pub fn request_delete_row(&self, code: &str, text: &str) {
+        if self.current_category() == WordCategory::Emoji {
+            if self.emoji_row_is_current(code, text) {
+                self.request_emoji_delete(code);
+            }
+            return;
+        }
         *self.pending.borrow_mut() = Some(PendingAction::DeleteRow(code.into(), text.into()));
         self.confirm_msg
             .set(format!("确定删除「{text}」？此操作不可恢复。"));
@@ -2920,6 +2932,9 @@ impl DictManagerState {
         self.confirm_visible.set(false);
         match act {
             Some(PendingAction::DeleteRow(c, t)) => self.do_delete_row(&c, &t),
+            Some(PendingAction::DeleteEmoji { id, revision, word }) => {
+                self.delete_emoji(&id, &revision, &word)
+            }
             Some(PendingAction::DeleteQuickFormat { kind, id }) => self.do_quick_delete(&kind, &id),
             Some(PendingAction::Clear { params, filtered }) => self.do_clear(params, filtered),
             Some(PendingAction::DeleteSelected) => self.do_delete_selected(),
@@ -3038,7 +3053,9 @@ impl DictManagerState {
     /// `position` 仅短语用（用户词库无此维度，传 0 即可）。
     pub fn open_edit(&self, code: &str, text: &str, weight: i64, position: i64) {
         if self.current_category() == WordCategory::Emoji {
-            self.open_emoji(code, text);
+            if self.emoji_row_is_current(code, text) {
+                self.open_emoji(code, text);
+            }
             return;
         }
         let cat = self.current_category();
@@ -3603,6 +3620,8 @@ impl DictManagerState {
             // （`current_schema_id()` 对全局域恒 `None` ⇒ false）碰巧是对的，但那是
             // 巧合而不是声明。
             DomainKind::Completion => false,
+            // 候选符号用独立的 OpenCC 导入导出按钮。
+            DomainKind::Emoji => false,
             _ => self.current_schema_id().is_some(),
         }
     }
@@ -3622,6 +3641,7 @@ impl DictManagerState {
             // 这是它的另一面。
             DomainKind::CommonChars => self.current_category() == WordCategory::CommonChars,
             DomainKind::QuickFormat => true,
+            DomainKind::Emoji | DomainKind::Completion => false,
             _ => self.current_schema_id().is_some(),
         }
     }

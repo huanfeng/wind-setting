@@ -49,18 +49,10 @@ pub(super) fn search(ui: super::EmojiUi) -> Element {
     let picker = ui.picker;
     let input =
         Element::text_input(picker.query, "搜索常用符号，如 爱心、箭头、U+1F4A1").weight(1.0);
-    let search = Element::row()
-        .width_match()
+    let pager = Element::row()
+        .visible_when(move || picker.total.get() > 1)
         .cross(Align::Center)
         .spacing(6)
-        .child(input)
-        .child(
-            Element::button("清空")
-                .small()
-                .outline_soft()
-                .enabled_when(move || picker.query.with(|q| !q.is_empty()))
-                .on_click(move |_| picker.reset()),
-        )
         .child(
             Element::button("‹")
                 .small()
@@ -89,7 +81,18 @@ pub(super) fn search(ui: super::EmojiUi) -> Element {
             move || picker.query.version(),
             move || picker.show(0),
         ))
-        .child(search)
+        .child(
+            Element::row()
+                .width_match()
+                .cross(Align::Center)
+                .spacing(6)
+                .child(input)
+                .child(
+                    crate::widgets::clear_text_button(picker.query)
+                        .visible_when(move || picker.query.with(|q| !q.is_empty())),
+                )
+                .child(pager),
+        )
 }
 
 pub(super) fn grid(ui: super::EmojiUi) -> Element {
