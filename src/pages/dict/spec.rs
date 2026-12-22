@@ -45,6 +45,7 @@ pub enum WordCategory {
     /// 与网址历史同一张 core 表的第三个分区。默认同样**不产生**数据：只有用户在「快捷
     /// 候选来源」里勾上 `quick_input.history` 之后，快捷输入里上屏的字面文本才会记下来。
     QuickHistory,
+    Emoji,
     /// 字符集分类（全局；一行一个字符类，改的是**整个类**的属性）。
     ///
     /// ★ 与 [`Self::CommonChars`] 是同一件事的两层，差别必须让用户看见：
@@ -79,6 +80,7 @@ pub enum LogicalTab {
     MailSuffix,
     UrlHistory,
     QuickHistory,
+    Emoji,
 }
 
 impl LogicalTab {
@@ -97,6 +99,7 @@ impl LogicalTab {
             LogicalTab::MailSuffix => "邮箱后缀",
             LogicalTab::UrlHistory => "网址历史",
             LogicalTab::QuickHistory => "快捷输入历史",
+            LogicalTab::Emoji => "候选符号",
         }
     }
     pub fn category(self) -> WordCategory {
@@ -113,6 +116,7 @@ impl LogicalTab {
             LogicalTab::MailSuffix => WordCategory::MailSuffix,
             LogicalTab::UrlHistory => WordCategory::UrlHistory,
             LogicalTab::QuickHistory => WordCategory::QuickHistory,
+            LogicalTab::Emoji => WordCategory::Emoji,
         }
     }
     /// 短语两级：Some(true)=系统，Some(false)=用户；非短语=None。
@@ -140,6 +144,7 @@ impl LogicalTab {
             LogicalTab::MailSuffix => "mail-suffix",
             LogicalTab::UrlHistory => "url-history",
             LogicalTab::QuickHistory => "quick-history",
+            LogicalTab::Emoji => "emoji",
         }
     }
 
@@ -157,6 +162,7 @@ impl LogicalTab {
         LogicalTab::MailSuffix,
         LogicalTab::UrlHistory,
         LogicalTab::QuickHistory,
+        LogicalTab::Emoji,
     ];
 
     /// 由 `--type` 取值反查（大小写不敏感）。`dict` 是 `user-dict` 的顺手别名。
@@ -278,6 +284,11 @@ impl WordRow {
         let i = |k: &str| v.get(k).and_then(|x| x.as_i64()).unwrap_or(0);
         let b = |k: &str| v.get(k).and_then(|x| x.as_bool()).unwrap_or(false);
         match cat {
+            WordCategory::Emoji => WordRow {
+                code: s("word"),
+                text: s("symbols"),
+                ..Default::default()
+            },
             WordCategory::PhraseSystem | WordCategory::PhraseUser => WordRow {
                 code: s("code"),
                 text: s("text"),
@@ -820,6 +831,40 @@ pub struct CategorySpec {
     pub ops: OpFlags,
     pub rpc: RpcNames,
 }
+
+const SPEC_EMOJI: CategorySpec = CategorySpec {
+    category: WordCategory::Emoji,
+    title: "候选符号",
+    scoped_by_schema: false,
+    paged: false,
+    searchable: true,
+    client_search: true,
+    columns: &[
+        ColumnSpec {
+            header: "候选词",
+            weight: 1.0,
+            field: WordField::Code,
+        },
+        ColumnSpec {
+            header: "对应符号",
+            weight: 2.0,
+            field: WordField::Text,
+        },
+    ],
+    ops: OpFlags {
+        add: true,
+        edit: true,
+        remove: true,
+        ..OpFlags::NONE
+    },
+    rpc: RpcNames {
+        list: "emoji.readTable",
+        add: "emoji.saveEntry",
+        update: "emoji.saveEntry",
+        remove: "emoji.deleteEntry",
+        ..RpcNames::EMPTY
+    },
+};
 
 // 短语无「启用」数据列：启用开关是交互控件，移入表格尾部操作列（见 view::build_row_actions）。
 const COLS_PHRASE: &[ColumnSpec] = &[
@@ -1780,6 +1825,7 @@ pub fn spec_for(cat: WordCategory) -> &'static CategorySpec {
         WordCategory::MailSuffix => &SPEC_MAIL_SUFFIX,
         WordCategory::UrlHistory => &SPEC_URL_HISTORY,
         WordCategory::QuickHistory => &SPEC_QUICK_HISTORY,
+        WordCategory::Emoji => &SPEC_EMOJI,
         WordCategory::SysDicts => &SPEC_SYS_DICTS,
         WordCategory::SysEntries => &SPEC_SYS_ENTRIES,
     }
@@ -1813,16 +1859,17 @@ mod tests {
                 LogicalTab::MailSuffix => 9,
                 LogicalTab::UrlHistory => 10,
                 LogicalTab::QuickHistory => 11,
+                LogicalTab::Emoji => 12,
             }
         }
         assert_eq!(
             LogicalTab::ALL.len(),
-            12,
+            13,
             "加了新的 LogicalTab 变体就要加进 ALL，否则 --type 反查不到它"
         );
         let mut seen: Vec<usize> = LogicalTab::ALL.iter().map(|t| seq(*t)).collect();
         seen.sort_unstable();
-        assert_eq!(seen, (0..12).collect::<Vec<_>>(), "ALL 里有重复或缺项");
+        assert_eq!(seen, (0..13).collect::<Vec<_>>(), "ALL 里有重复或缺项");
 
         // 每个 cli_id 都能反查回自己——大小写不敏感那条也顺带覆盖。
         for t in LogicalTab::ALL {

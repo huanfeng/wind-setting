@@ -10,6 +10,7 @@ pub mod batch;
 pub mod category_nav;
 pub mod charset_new;
 pub mod dialogs;
+mod emoji;
 pub mod file_edit;
 pub mod reactive;
 pub mod sidebar;
@@ -22,3 +23,4 @@ pub mod view;
 pub mod wordlist;
 
 pub use dialogs::build_dict_dialogs;
+pub(crate) use emoji::build_dialog as build_emoji_dialog;

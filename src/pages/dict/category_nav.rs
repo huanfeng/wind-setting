@@ -449,6 +449,9 @@ fn build_head(mgr: &DictManagerState) -> Element {
 }
 
 fn build_list(mgr: &DictManagerState) -> Element {
+    if mgr.domain.get() == super::state::DOMAIN_EMOJI {
+        return super::emoji::build_tables(mgr);
+    }
     let mut col = Element::col().width_match().spacing(1);
     for e in mgr.nav_entries_now() {
         col = col.child(if e.node.is_heading() {

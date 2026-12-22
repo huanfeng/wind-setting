@@ -126,6 +126,16 @@ impl SearchState {
         *self.filter.borrow_mut() = Some(f);
     }
 
+    /// 页内链接与搜索框使用相同的落点和隐藏规则，不改搜索词。
+    pub(crate) fn visible_target(&self, id: &str) -> Option<JumpTarget> {
+        let entry = self.entries.iter().find(|e| e.id == id)?;
+        self.filter
+            .borrow()
+            .as_ref()
+            .is_none_or(|f| f(entry))
+            .then(|| entry.target.clone())
+    }
+
     /// 按当前 `query` 重算结果。查询为空即收起浮层。
     pub fn refresh(&self) {
         let q = self.query.get();

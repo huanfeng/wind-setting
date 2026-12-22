@@ -114,8 +114,9 @@ fn weight_hint_for(cat: WordCategory) -> String {
 /// 词库管理状态（Signal 为 Copy，可直接 Clone 进闭包）。
 #[derive(Clone)]
 pub struct DictManagerState {
-    /// 数据域：0 = 命令短语（全局）；>=1 = `schemas[idx-1]`。
+    /// 数据域：全局项在前，随后是折叠后的方案。
     pub domain: Signal<usize>,
+    pub(super) emoji: super::emoji::EmojiUi,
     /// 方案域下的子标签：0=用户词库 1=临时词库 2=词频 3=候选调整。
     pub sub_tab: Signal<usize>,
     /// 数据域下拉的响应式选项（首项"命令短语"，其后各方案；set_schemas 后填充）。
@@ -485,6 +486,12 @@ const TEMP_IDLE_DAYS_MAX: u64 = 36500;
 pub(super) enum PendingAction {
     /// 删除一行（code, text/word）。
     DeleteRow(String, String),
+    /// 确认框打开时的词表与版本。确认前列表可能因其他窗口的修改而刷新。
+    DeleteEmoji {
+        id: String,
+        revision: String,
+        word: String,
+    },
     /// 删除一条快捷输入的自定义格式（kind, id）。
     ///
     /// 与 [`Self::DeleteRow`] 分开而不是复用它：快捷输入的主键是 `(kind, id)`，
@@ -530,6 +537,7 @@ pub enum DomainKind {
     /// 输入补全的学习数据（邮箱后缀 / 网址历史 / 快捷输入历史）。**全局域**：core 那张表的键是
     /// `{类别}\0{文本}`，不带方案——「我常用哪个邮箱后缀」与五笔拼音无关。
     Completion,
+    Emoji,
     Pinyin,
     Codetable,
     Mixed,
@@ -547,10 +555,11 @@ pub(crate) const DOMAIN_PHRASE: usize = 0;
 pub(crate) const DOMAIN_QUICK: usize = 1;
 pub(crate) const DOMAIN_COMMON: usize = 2;
 pub(crate) const DOMAIN_COMPLETION: usize = 3;
-pub(crate) const GLOBAL_DOMAINS: usize = 4;
+pub(crate) const DOMAIN_EMOJI: usize = 4;
+pub(crate) const GLOBAL_DOMAINS: usize = 5;
 
 /// 全局域的展示名，**按槽位顺序**（`[DOMAIN_PHRASE]` / `[DOMAIN_QUICK]` /
-/// `[DOMAIN_COMMON]` / `[DOMAIN_COMPLETION]`）。
+/// `[DOMAIN_COMMON]` / `[DOMAIN_COMPLETION]` / `[DOMAIN_EMOJI]`）。
 ///
 /// ★ 数组长度锁死 [`GLOBAL_DOMAINS`]：加一个全局域却忘了在这里补名字会**当场编译失败**。
 /// 这条约束是补出来的——上面那段注释当年把「域下标算术」收敛进了 [`domain_slot`]，
@@ -558,7 +567,7 @@ pub(crate) const GLOBAL_DOMAINS: usize = 4;
 /// 与 `GLOBAL_DOMAINS` 毫无编译期关联。加第三个全局域时它们照旧只产出两项，症状正是那段
 /// 注释描述的：侧栏少画一项、其后的方案域整体错位一格，且不报错不 panic。
 pub(crate) const GLOBAL_DOMAIN_LABELS: [&str; GLOBAL_DOMAINS] =
-    ["命令短语", "快捷输入", "字符集", "输入补全"];
+    ["命令短语", "快捷输入", "字符集", "输入补全", "候选符号"];
 
 /// 域下标的语义。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -569,6 +578,7 @@ pub enum DomainSlot {
     CommonChars,
     /// 输入补全的学习数据（全局：邮箱后缀 + 网址历史 + 快捷输入历史三张子表）。
     Completion,
+    Emoji,
     /// 折叠后的方案域下标（**已减去全局槽位**，可直接索引 `folded_domains()`）。
     Schema(usize),
 }
@@ -580,6 +590,7 @@ pub fn domain_slot(domain: usize) -> DomainSlot {
         DOMAIN_QUICK => DomainSlot::QuickFormat,
         DOMAIN_COMMON => DomainSlot::CommonChars,
         DOMAIN_COMPLETION => DomainSlot::Completion,
+        DOMAIN_EMOJI => DomainSlot::Emoji,
         d => DomainSlot::Schema(d - GLOBAL_DOMAINS),
     }
 }
@@ -619,6 +630,7 @@ pub fn tabs_for_kind(kind: DomainKind) -> Vec<LogicalTab> {
         // 邮箱模式开关即开始积累，网址历史还要多开一道 history_enabled，快捷输入历史要
         // 用户自己在候选来源里勾上 quick_input.history，默认三者都空。
         DomainKind::Completion => vec![MailSuffix, UrlHistory, QuickHistory],
+        DomainKind::Emoji => vec![Emoji],
         DomainKind::Pinyin => vec![UserDict, Temp, Freq, Shadow],
         DomainKind::Mixed => vec![Shadow],
         // 英文自动造词（schema.english.auto_learn）落英文临时词库，故与码表/拼音一样四类。
@@ -658,6 +670,7 @@ impl DictManagerState {
     pub fn new() -> Self {
         Self {
             domain: signal(0),
+            emoji: super::emoji::EmojiUi::new(),
             sub_tab: signal(0),
             domain_items: signal(vec!["命令短语".to_string()]),
             domain_rich_items: signal(vec![
@@ -849,6 +862,7 @@ impl DictManagerState {
             DomainSlot::QuickFormat => return DomainKind::QuickFormat,
             DomainSlot::CommonChars => return DomainKind::CommonChars,
             DomainSlot::Completion => return DomainKind::Completion,
+            DomainSlot::Emoji => return DomainKind::Emoji,
             DomainSlot::Schema(i) => i,
         };
         match self.folded_domains().get(i).map(|e| e.kind.as_str()) {
@@ -887,6 +901,7 @@ impl DictManagerState {
             DomainSlot::Phrase => return GLOBAL_DOMAIN_LABELS[DOMAIN_PHRASE].to_string(),
             DomainSlot::QuickFormat => return GLOBAL_DOMAIN_LABELS[DOMAIN_QUICK].to_string(),
             DomainSlot::CommonChars => return GLOBAL_DOMAIN_LABELS[DOMAIN_COMMON].to_string(),
+            DomainSlot::Emoji => return GLOBAL_DOMAIN_LABELS[DOMAIN_EMOJI].to_string(),
             DomainSlot::Completion => {
                 return GLOBAL_DOMAIN_LABELS[DOMAIN_COMPLETION].to_string();
             }
@@ -1007,6 +1022,9 @@ impl DictManagerState {
         }
         if s.eq_ignore_ascii_case("phrase") {
             return Some(DOMAIN_PHRASE);
+        }
+        if s.eq_ignore_ascii_case("emoji") {
+            return Some(DOMAIN_EMOJI);
         }
         if s.eq_ignore_ascii_case("quick") {
             return Some(DOMAIN_QUICK);
@@ -1464,6 +1482,10 @@ impl DictManagerState {
         }
         self.ensure_user_libs();
         self.ensure_sys_cats();
+        if self.domain.get() == DOMAIN_EMOJI {
+            self.reload_emoji();
+            return;
+        }
         let (title, subtitle) = self.pane_titles_now();
         if self.pane_title.get() != title {
             self.pane_title.set(title);
@@ -2779,6 +2801,12 @@ impl DictManagerState {
     // ── 破坏性操作确认 ───────────────────────────────────────
 
     pub fn request_delete_row(&self, code: &str, text: &str) {
+        if self.current_category() == WordCategory::Emoji {
+            if self.emoji_row_is_current(code, text) {
+                self.request_emoji_delete(code);
+            }
+            return;
+        }
         *self.pending.borrow_mut() = Some(PendingAction::DeleteRow(code.into(), text.into()));
         self.confirm_msg
             .set(format!("确定删除「{text}」？此操作不可恢复。"));
@@ -2904,6 +2932,9 @@ impl DictManagerState {
         self.confirm_visible.set(false);
         match act {
             Some(PendingAction::DeleteRow(c, t)) => self.do_delete_row(&c, &t),
+            Some(PendingAction::DeleteEmoji { id, revision, word }) => {
+                self.delete_emoji(&id, &revision, &word)
+            }
             Some(PendingAction::DeleteQuickFormat { kind, id }) => self.do_quick_delete(&kind, &id),
             Some(PendingAction::Clear { params, filtered }) => self.do_clear(params, filtered),
             Some(PendingAction::DeleteSelected) => self.do_delete_selected(),
@@ -2933,6 +2964,10 @@ impl DictManagerState {
 
     /// 打开"添加"对话框（清空字段，按类别设标签与默认权重）。
     pub fn open_add(&self) {
+        if self.current_category() == WordCategory::Emoji {
+            self.open_emoji("", "");
+            return;
+        }
         let cat = self.current_category();
         let (title, lc, lt) = match cat {
             WordCategory::UserDict | WordCategory::UserLib => ("添加词条", "编码", "词条"),
@@ -3017,6 +3052,12 @@ impl DictManagerState {
     /// 打开"编辑"对话框（回填字段，记录原始键）。
     /// `position` 仅短语用（用户词库无此维度，传 0 即可）。
     pub fn open_edit(&self, code: &str, text: &str, weight: i64, position: i64) {
+        if self.current_category() == WordCategory::Emoji {
+            if self.emoji_row_is_current(code, text) {
+                self.open_emoji(code, text);
+            }
+            return;
+        }
         let cat = self.current_category();
         let (title, lc, lt) = match cat {
             WordCategory::UserDict | WordCategory::UserLib => ("编辑词条", "编码", "词条"),
@@ -3541,7 +3582,8 @@ impl DictManagerState {
             DomainKind::Phrase
             | DomainKind::QuickFormat
             | DomainKind::CommonChars
-            | DomainKind::Completion => &[],
+            | DomainKind::Completion
+            | DomainKind::Emoji => &[],
         }
     }
 
@@ -3578,6 +3620,8 @@ impl DictManagerState {
             // （`current_schema_id()` 对全局域恒 `None` ⇒ false）碰巧是对的，但那是
             // 巧合而不是声明。
             DomainKind::Completion => false,
+            // 候选符号用独立的 OpenCC 导入导出按钮。
+            DomainKind::Emoji => false,
             _ => self.current_schema_id().is_some(),
         }
     }
@@ -3597,6 +3641,7 @@ impl DictManagerState {
             // 这是它的另一面。
             DomainKind::CommonChars => self.current_category() == WordCategory::CommonChars,
             DomainKind::QuickFormat => true,
+            DomainKind::Emoji | DomainKind::Completion => false,
             _ => self.current_schema_id().is_some(),
         }
     }
@@ -4891,13 +4936,14 @@ mod tests {
             DOMAIN_QUICK,
             DOMAIN_COMMON,
             DOMAIN_COMPLETION,
+            DOMAIN_EMOJI,
         ];
         assert_eq!(slots.len(), GLOBAL_DOMAINS, "新增全局域要在这里补一格");
         let mut sorted = slots;
         sorted.sort_unstable();
         assert_eq!(
             sorted,
-            [0, 1, 2, 3],
+            [0, 1, 2, 3, 4],
             "全局槽位必须从 0 起连续，不能重号或跳号"
         );
         // 标签表与槽位同长，且每格都有名字（空名字＝侧栏上一条看不见的项）。
@@ -5775,7 +5821,7 @@ mod tests {
     fn resolve_domain_matches_id_kind_and_folded_pinyin_variant() {
         let st = deep_link_fixture();
         assert_eq!(st.resolve_domain(""), None, "空 = 不指定");
-        // 四个全局域**逐个**钉住：此前这里只有 phrase 一条，于是「加了全局域却忘了
+        // 全局域**逐个**钉住：此前这里只有 phrase 一条，于是「加了全局域却忘了
         // 给它留关键字」不会变红——`--type` 那一侧解析得动、深链却到不了，且不报错，
         // 只 toast 一句「『命令短语』没有『邮箱后缀』」。输入补全当初正是这么漏的。
         assert_eq!(st.resolve_domain("phrase"), Some(DOMAIN_PHRASE));
@@ -5787,6 +5833,7 @@ mod tests {
             "旧别名"
         );
         assert_eq!(st.resolve_domain("completion"), Some(DOMAIN_COMPLETION));
+        assert_eq!(st.resolve_domain("emoji"), Some(DOMAIN_EMOJI));
         // 两个 tab 的 cli_id 也该认：单给 `--type mail-suffix` 时用户多半没再给 --schema。
         assert_eq!(st.resolve_domain("mail-suffix"), Some(DOMAIN_COMPLETION));
         assert_eq!(st.resolve_domain("url-history"), Some(DOMAIN_COMPLETION));
@@ -5798,6 +5845,7 @@ mod tests {
             st.resolve_domain("quick"),
             st.resolve_domain("charsets"),
             st.resolve_domain("completion"),
+            st.resolve_domain("emoji"),
         ];
         assert!(
             globals.iter().all(|x| x.is_some()),

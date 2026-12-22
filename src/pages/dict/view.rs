@@ -153,6 +153,7 @@ pub fn build_page_for(mgr: DictManagerState) -> Element {
         .child(pane_heading(&mgr))
         .child(mixed_hint)
         .child(edit_file)
+        .child(super::emoji::tables::actions(&mgr))
         .child(import_entry)
         .child(export_entry);
 
@@ -358,7 +359,10 @@ fn build_toolbar(mgr: &DictManagerState) -> Element {
                 _ => m_add.open_add(),
             }
         })
-        .visible_when(move || v_add.current_spec().ops.add);
+        .visible_when(move || {
+            let spec = v_add.current_spec();
+            spec.ops.add && (spec.category != WordCategory::Emoji || v_add.emoji.has_table())
+        });
 
     // 批量：全部转正（temp）/ 清空（dict/temp/freq/shadow）/ 恢复默认（phrase）
     let m_pa = mgr.clone();
@@ -454,6 +458,7 @@ fn build_toolbar(mgr: &DictManagerState) -> Element {
     // 导入/导出入口在标题行（见 build_page_for 的 title_row），工具栏不再放置。
 
     // 搜索（输入即搜，仅留清除按钮；分页类/非分页类均显示）
+    let search_domain = mgr.domain;
     let m_clr_s = mgr.clone();
     let e_clr_s = mgr.clone();
     let v_search = mgr.clone();
@@ -468,7 +473,14 @@ fn build_toolbar(mgr: &DictManagerState) -> Element {
         .cross(Align::Center)
         .spacing(4)
         .child(
+            Element::text_input(mgr.search, "搜索候选词或符号…")
+                .height(small_h)
+                .weight(1.0)
+                .visible_when(move || search_domain.get() == super::state::DOMAIN_EMOJI),
+        )
+        .child(
             Element::text_input(mgr.search, "搜索编码或词条…")
+                .visible_when(move || search_domain.get() != super::state::DOMAIN_EMOJI)
                 // 回车立即搜（系统词条平时停手才搜，见 `sys_cats::build_search_debounce`）
                 .on_submit(move |_| m_sub_s.flush_sys_search())
                 .weight(1.0)
@@ -784,6 +796,13 @@ fn render_cell(
     text: &str,
 ) -> Option<Element> {
     match columns.get(col)?.field {
+        WordField::Text if mgr.domain.get() == super::state::DOMAIN_EMOJI => Some(
+            super::emoji::symbol_label(text)
+                .font_size(16.0)
+                .max_lines(1)
+                .truncate(Truncate::End)
+                .tooltip(text),
+        ),
         // 启用列：勾选即生效（系统词库表）；行级不可关的禁用并说明原因。
         WordField::Enabled => {
             let r = mgr.display_row(row)?;
