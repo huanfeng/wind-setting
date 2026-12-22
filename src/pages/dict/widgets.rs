@@ -110,6 +110,8 @@ pub(crate) struct NavCheck {
     pub enabled: bool,
     pub warn: bool,
     pub count: u64,
+    /// 不能单独开关：勾选框置灰，悬停显示这句说明。
+    pub locked: Option<&'static str>,
 }
 
 /// 勾选框 + 名字 + 条数的一行；`set_enabled` 返回是否写成功。
@@ -122,13 +124,18 @@ pub(crate) fn nav_check_row(
     // 选中 / 未选中两套行共用一个信号
     let on = signal(d.enabled);
     selectable(NAV_ROW_H, is_selected, on_click, move |active| {
+        let check = live_checkbox("", on, set_enabled.clone());
+        let check = match d.locked {
+            Some(why) => check.enabled(false).tooltip(why),
+            None => check.tooltip("启用"),
+        };
         let mut row = nav_row_frame()
             .tooltip(d.tip.clone())
             .child(
                 Element::row()
                     .width(NAV_CHECK_W)
                     .cross(Align::Center)
-                    .child(live_checkbox("", on, set_enabled.clone()).tooltip("启用")),
+                    .child(check),
             )
             .child(nav_label(d.label.clone(), active));
         if d.warn {

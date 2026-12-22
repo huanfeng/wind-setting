@@ -1789,6 +1789,7 @@ fn mock_error(method: &str, params: &Value) -> Option<String> {
             | "emoji.deleteEntry"
             | "emoji.createTable"
             | "emoji.exportTable"
+            | "emoji.deleteTable"
             | "config.setEmojiModule"
     ) {
         return Some("模拟模式只预览，不保存文件".into());
@@ -2791,6 +2792,20 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
             }
             _ => json!({ "ok": true }),
         },
+        "emoji.tables" => json!({
+            "enabled": true,
+            "tables": [
+                { "id": "emoji_word", "label": "基础 Emoji", "description": "如「开心」→ 😄", "editable": false, "fixed": true, "enabled": true, "count": 4027, "broken": false },
+                { "id": "emoji_category", "label": "Emoji 分类词", "description": "如「动物」→ 整组动物 emoji", "editable": false, "fixed": false, "enabled": false, "count": 118, "broken": false },
+                { "id": "frost_emoji", "label": "白霜 Emoji", "description": "补充更多词语的 emoji 与符号，如「右箭头」→ ➡️", "editable": false, "fixed": false, "enabled": true, "count": 4694, "broken": false },
+                { "id": "frost_greek", "label": "希腊字母", "description": "如「阿尔法」→ alpha α Α", "editable": false, "fixed": false, "enabled": false, "count": 24, "broken": false },
+                { "id": "猫猫", "label": "猫猫", "description": "", "editable": true, "fixed": false, "enabled": false, "count": 3, "broken": false }
+            ]
+        }),
+        "emoji.readTable" if !matches!(params["id"].as_str(), None | Some("猫猫")) => json!({
+            "readonly": true, "enabled": true, "moduleEnabled": true, "minChars": 2, "maxPerWord": 3,
+            "items":[{"word":"阿尔法","symbols":"alpha α Α"},{"word":"贝塔","symbols":"beta β Β"}]
+        }),
         "emoji.readTable" => json!({
             "revision":"demo","enabled":false, "minChars":2, "maxPerWord":3,
             "items":[{"word":"测试","symbols":"🔎 📝"},{"word":"一","symbols":"① ⑴ 1️⃣"},{"word":"灵感","symbols":"💡 ✨"}]

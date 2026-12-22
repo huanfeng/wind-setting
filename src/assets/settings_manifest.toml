@@ -2338,20 +2338,20 @@ section = "Emoji/OpenCC"
 dialog_group = "emoji"
 type = "toggle"
 label = "有追加时不自动上屏"
-hint = "全码唯一自动上屏时，若候选追加了 emoji 或附加模块的符号（如「提手旁」→ 扌），不自动上屏，留出选择的机会"
+hint = "全码唯一自动上屏时，若候选追加了 emoji 或附加词表的符号（如「提手旁」→ 扌），不自动上屏，留出选择的机会"
 enabled_when = "input.emoji.enabled == true"
 
-# 附加模块（core 的 EMOJI_MODULES + 用户放进用户目录 emoji\ 的 OpenCC 表）：条数不定，走对话框，
+# 附加词表（core 的 EMOJI_MODULES + 用户放进用户目录 emoji\ 的 OpenCC 表）：条数不定，走对话框，
 # 整张 input.emoji.modules 表读写。
 [[items]]
 key = "input.emoji.modules"
 group = "input"
 section = "Emoji/OpenCC"
 type = "dialog_button_emoji_modules"
+# 不随总开关置灰：没开时也要能进去看词表、建词表。
 indent = false
-label = "附加模块"
-hint = "按模块加挂 emoji 与符号表（偏旁、希腊字母、单位等）；同样只为前 N 个候选追加，见「追加范围」。也可在用户目录 emoji\\ 下放 OpenCC 格式的 .txt 自行扩充"
-enabled_when = "input.emoji.enabled == true"
+label = "附加词表"
+hint = "加挂更多 emoji 与符号词表（偏旁、希腊字母、单位等）；同样只为前 N 个候选追加，见「追加范围」。查看词条、新建或编辑自己的词表，点「管理词表」"
 
 # ── 网址/邮箱输入 ──
 # 两个模式合成一个分区：它们共用同一个补全候选源（core 的 mode_completion.rs），

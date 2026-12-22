@@ -1,7 +1,9 @@
 //! 词表导航、排序列表、编辑对话框与跳转到输入设置的入口。
+use super::super::category_nav::{FOLD_EMOJI_SYS, FOLD_EMOJI_USER};
 use super::super::dialogs::{dialog_body, dialog_footer, dialog_frame, dialog_header};
-use super::super::sidebar::selectable;
-use super::{DictManagerState, EmojiUi, picker, reactive_effect};
+use super::super::sidebar::fold_group_title;
+use super::super::widgets::{NAV_ROW_PAD_X, NavCheck, nav_check_row};
+use super::{DictManagerState, EmojiUi, TableInfo, picker, reactive_effect, tables};
 use crate::state::AppState;
 use std::{cell::RefCell, rc::Rc};
 use windui::core::EventCtx;
@@ -16,59 +18,89 @@ pub(in crate::pages::dict) fn symbol_label(text: impl Into<String>) -> Element {
     label
 }
 
+pub(super) const USER_TITLE: &str = "用户词表";
+pub(super) const SYS_TITLE: &str = "系统词表";
+
+/// 中栏：可折叠的「用户词表」「系统词表」两组，行首勾选启用（样式同方案的词库列表）。
 pub(in crate::pages::dict) fn build_tables(mgr: &DictManagerState) -> Element {
-    let mut list = Element::col().width_match().spacing(3);
-    let ui = mgr.emoji;
-    list = list.child(
-        Element::button("+ 新建词表")
-            .small()
-            .outline_soft()
-            .width_match()
-            .on_click(move |_| ui.files.open(false)),
-    );
-    for id in ui.tables.get() {
-        let current = id.clone();
-        let dest = id.clone();
+    let tables = mgr.emoji.tables.get();
+    let mut col = Element::col().width_match().spacing(1);
+    for (title, key, editable) in [
+        (USER_TITLE, FOLD_EMOJI_USER, true),
+        (SYS_TITLE, FOLD_EMOJI_SYS, false),
+    ] {
+        let rows: Vec<_> = tables.iter().filter(|t| t.editable == editable).collect();
+        if rows.is_empty() && !editable {
+            continue;
+        }
+        let collapsed = mgr.nav_fold_collapsed(key);
+        let holds = rows.iter().any(|t| mgr.emoji.selected.get() == t.id);
         let m = mgr.clone();
-        list = list.child(selectable(
-            32,
-            move || ui.selected.get() == current,
-            move || {
-                if ui.selected.get() != dest {
-                    m.search.set(String::new());
-                }
-                ui.selected.set(dest.clone());
-                m.reload();
-            },
-            move |active| {
-                Element::row()
+        let head = fold_group_title(title, !collapsed, collapsed && holds, move || {
+            m.toggle_nav_fold(key)
+        });
+        let m = mgr.clone();
+        col = col.child(if editable {
+            head.on_context_menu(move || m.emoji_add_menu_items())
+        } else {
+            head
+        });
+        if collapsed {
+            continue;
+        }
+        if rows.is_empty() {
+            col = col.child(
+                Element::label("还没有词表，点上方「+」新建或导入")
+                    .font_size(12.0)
+                    .fg_role(Role::TextMuted)
                     .width_match()
-                    .height(32)
-                    .corner(7.0)
-                    .padding_xy(8, 0)
-                    .cross(Align::Center)
-                    .child(
-                        Element::label(id.clone())
-                            .font_size(13.0)
-                            .weight(1.0)
-                            .max_lines(1)
-                            .truncate(Truncate::End)
-                            .fg_role(if active {
-                                Role::Accent
-                            } else {
-                                Role::TextMuted
-                            }),
-                    )
-            },
-        ));
+                    .max_lines(2)
+                    .padding_xy(NAV_ROW_PAD_X, 6),
+            );
+        }
+        for t in rows {
+            col = col.child(table_row(mgr, t));
+        }
     }
-    list.child(
-        Element::label("仅列出用户对照表")
-            .font_size(11.0)
-            .fg_role(Role::TextMuted)
-            .width_match()
-            .padding_xy(8, 10),
+    col
+}
+
+fn table_row(mgr: &DictManagerState, t: &TableInfo) -> Element {
+    let ui = mgr.emoji;
+    let (id_sel, id_click, id_on, id_menu) =
+        (t.id.clone(), t.id.clone(), t.id.clone(), t.id.clone());
+    let (m_click, m_on, m_menu) = (mgr.clone(), mgr.clone(), mgr.clone());
+    let mut tip = t.label.clone();
+    if t.broken {
+        tip.push_str("\n文件缺失或无法读取");
+    } else if !t.description.is_empty() {
+        tip = format!("{tip}\n{}", t.description);
+    }
+    nav_check_row(
+        NavCheck {
+            label: t.label.clone(),
+            tip,
+            enabled: t.enabled,
+            warn: t.broken,
+            count: t.count,
+            locked: t
+                .fixed
+                .then_some("随 Emoji/OpenCC 总开关启用，不能单独关闭"),
+        },
+        move || ui.selected.with(|s| *s == id_sel),
+        move || m_click.select_emoji_table(&id_click),
+        move |on| match tables::set_enabled(&m_on, &id_on, on) {
+            Ok(()) => true,
+            Err(e) => {
+                m_on.notify_err(&e);
+                false
+            }
+        },
     )
+    .on_context_menu(move || {
+        m_menu.select_emoji_table(&id_menu);
+        m_menu.emoji_table_menu_items(&id_menu)
+    })
 }
 
 fn symbol_order(ui: EmojiUi) -> Element {
@@ -107,11 +139,13 @@ pub(super) fn open_emoji_settings(ctx: &mut EventCtx, app: &Rc<RefCell<AppState>
         .filter(|_| state.current_config.get_bool(master) != Some(false))
         .or_else(|| state.search.visible_target(master));
     let Some(target) = target else {
-        state
-            .dict_mgr
-            .emoji
-            .feedback
-            .set("当前界面已隐藏 Emoji/OpenCC 设置。".into());
+        let msg = "当前界面已隐藏 Emoji/OpenCC 设置。";
+        let mgr = &state.dict_mgr;
+        if mgr.emoji.visible.get() {
+            mgr.emoji.feedback.set(msg.into());
+        } else {
+            mgr.notify_info(msg);
+        }
         return;
     };
     crate::search::jump::request(state.tab, state.jump, target);
@@ -122,6 +156,13 @@ pub(super) fn open_emoji_settings(ctx: &mut EventCtx, app: &Rc<RefCell<AppState>
 pub(crate) fn build_dialog(app: Rc<RefCell<AppState>>) -> Element {
     let submit = app.borrow().dict_mgr.clone();
     let ui = submit.emoji;
+    // 弱引用：mgr 归 AppState 所有，强引用会成环
+    let weak = Rc::downgrade(&app);
+    *submit.emoji_settings.borrow_mut() = Some(Rc::new(move |ctx: &mut EventCtx| {
+        if let Some(app) = weak.upgrade() {
+            open_emoji_settings(ctx, &app);
+        }
+    }));
     let add = move || {
         ui.append(&ui.input.get());
         ui.input.set(String::new());

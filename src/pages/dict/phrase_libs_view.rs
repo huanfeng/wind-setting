@@ -34,6 +34,7 @@ pub(crate) fn nav_row(mgr: &DictManagerState, name: &str) -> Element {
             enabled: l.enabled,
             warn: l.broken,
             count: l.entries,
+            locked: None,
         },
         move || m_sel.is_nav_selected(&node),
         move || m_click.select_plib((!n_click.is_empty()).then(|| n_click.clone())),

@@ -49,6 +49,7 @@ pub(crate) fn nav_row(mgr: &DictManagerState, id: &str) -> Element {
             enabled: d.enabled,
             warn: false,
             count: d.entries,
+            locked: None,
         },
         move || m_sel.is_nav_selected(&node),
         move || m_click.select_pgroup(&id_click),

@@ -1,6 +1,6 @@
-//! 候选符号的整表操作。文件选择留在设置端，核心只接受表名和原文。
+//! 词表的整表操作。文件选择留在设置端，核心只接受表名和原文。
 use super::super::dialogs::{dialog_body, dialog_footer, dialog_frame, dialog_header};
-use super::super::state::{DOMAIN_EMOJI, DictManagerState};
+use super::super::state::{DOMAIN_EMOJI, DictManagerState, PendingAction};
 use crate::rpc::call_core;
 use serde_json::{Value, json};
 use std::{fs, path::Path};
@@ -50,7 +50,7 @@ impl TableDialog {
         self.importing.set(import);
         self.title.set(
             if import {
-                "导入候选符号"
+                "导入词表"
             } else {
                 "新建词表"
             }
@@ -176,7 +176,7 @@ fn export(mgr: &DictManagerState, ctx: &mut EventCtx) {
     let mgr = mgr.clone();
     ctx.request_save_file(
         PickDialog::new()
-            .title("导出候选符号")
+            .title("导出词表")
             .file_name(format!("{id}.txt"))
             .filter("OpenCC 文本", &["txt"]),
         move |path| {
@@ -198,74 +198,151 @@ fn export(mgr: &DictManagerState, ctx: &mut EventCtx) {
     );
 }
 
-pub(super) fn toggle(mgr: &DictManagerState) -> Result<(), String> {
+pub(super) fn set_enabled(mgr: &DictManagerState, id: &str, on: bool) -> Result<(), String> {
     let ui = mgr.emoji;
-    let id = ui.selected.get();
-    let was = ui.module_on.get();
     let result = call_core(
         "config.setEmojiModule",
-        &json!({"id":id,"expected":was,"enabled":!was}),
+        &json!({"id":id,"expected":!on,"enabled":on}),
     );
     mgr.reload();
     let result = result?;
-    if result["needsRestart"] != false
-        || result["id"] != id
-        || result["enabled"] != !was
-        || ui.selected.get() != id
-        || !ui.has_table()
-        || ui.module_on.get() == was
-    {
-        return Err("未能确认开关，请在附加模块中检查。".into());
+    if result["enabled"] != on || !ui.info(id).is_some_and(|t| t.enabled == on) {
+        return Err("未能确认开关，请刷新后检查。".into());
     }
-    if !was && !ui.enabled.get() {
+    if on && !ui.enabled.get() && ui.selected.with(|s| s == id) {
         mgr.notify_info("已启用此表，但 Emoji/OpenCC 总开关未开")
     } else {
-        mgr.notify_ok(if was {
-            "已停用此表"
-        } else {
-            "已启用此表"
-        })
+        mgr.notify_ok(if on { "已启用" } else { "已停用" })
     }
     Ok(())
 }
 
+impl DictManagerState {
+    /// 栏顶「+」与「用户词表」标题的菜单。
+    pub(in crate::pages::dict) fn emoji_add_menu_items(&self) -> Vec<MenuItem> {
+        let files = self.emoji.files;
+        let m = self.clone();
+        vec![
+            MenuItem::run("新建词表…", move |_| files.open(false), false),
+            MenuItem::run("从文件或剪贴板导入…", move |_| files.open(true), false),
+            MenuItem::separator(),
+            MenuItem::run("打开词表目录", move |_| m.open_emoji_dir(), false),
+        ]
+    }
+
+    /// 一张词表的右键菜单（右键时已先选中它）。系统词表只有开关。
+    pub(super) fn emoji_table_menu_items(&self, id: &str) -> Vec<MenuItem> {
+        let Some(t) = self.emoji.info(id) else {
+            return Vec::new();
+        };
+        let mut items = Vec::new();
+        if !t.fixed {
+            let (m, id, next) = (self.clone(), t.id.clone(), !t.enabled);
+            items.push(MenuItem::run(
+                if t.enabled { "停用" } else { "启用" },
+                move |_| {
+                    if let Err(e) = set_enabled(&m, &id, next) {
+                        m.notify_err(&e);
+                    }
+                },
+                false,
+            ));
+        }
+        if t.editable {
+            let (m_exp, m_dir, m_del) = (self.clone(), self.clone(), self.clone());
+            if self.emoji.has_table() {
+                items.push(MenuItem::run(
+                    "导出…",
+                    move |ctx| export(&m_exp, ctx),
+                    false,
+                ));
+            }
+            items.push(MenuItem::run(
+                "打开词表目录",
+                move |_| m_dir.open_emoji_dir(),
+                false,
+            ));
+            items.push(MenuItem::separator());
+            items.push(
+                MenuItem::run(
+                    "删除词表…",
+                    move |_| m_del.request_delete_emoji_table(),
+                    false,
+                )
+                .danger(),
+            );
+        }
+        items
+    }
+
+    fn open_emoji_dir(&self) {
+        if let Err(e) = crate::dialogs::emoji_modules_dialog::open_tables_dir("emoji") {
+            self.notify_err(&e);
+        }
+    }
+
+    pub(super) fn request_delete_emoji_table(&self) {
+        let ui = self.emoji;
+        let Some(t) = ui.info(&ui.selected.get()).filter(|t| t.editable) else {
+            return;
+        };
+        self.confirm_msg.set(format!(
+            "确定删除词表「{}」？其中 {} 条词条会一并删除，不可恢复；需要保留可先导出。",
+            t.label, t.count
+        ));
+        *self.pending.borrow_mut() = Some(PendingAction::DeleteEmojiTable {
+            id: t.id,
+            revision: ui.has_table().then(|| ui.revision.get()),
+        });
+        self.confirm_visible.set(true);
+    }
+
+    pub(in crate::pages::dict) fn delete_emoji_table(&self, id: &str, revision: Option<&str>) {
+        let result = call_core("emoji.deleteTable", &json!({"id":id,"revision":revision}));
+        self.reload();
+        match result {
+            Ok(_) => self.notify_ok(&format!("已删除词表「{id}」")),
+            Err(e) => self.notify_err(&e),
+        }
+    }
+}
+
+/// 标题行右侧：用户词表的导出、删除，以及到 Emoji/OpenCC 设置的入口。
 pub(in crate::pages::dict) fn actions(mgr: &DictManagerState) -> Element {
     let ui = mgr.emoji;
     let domain = mgr.domain;
-    let exp = mgr.clone();
-    let switch = |label: &'static str, was: bool| {
-        let m = mgr.clone();
-        Element::button(label)
-            .small()
-            .outline_soft()
-            .enabled_when(move || ui.has_table())
-            .visible_when(move || ui.module_on.get() == was && ui.has_table())
-            .on_click(move |_| {
-                if let Err(e) = toggle(&m) {
-                    m.notify_err(&e)
-                }
-            })
-    };
+    let (m_exp, m_del, m_set) = (mgr.clone(), mgr.clone(), mgr.clone());
     Element::row()
         .spacing(6)
         .cross(Align::Center)
         .visible_when(move || domain.get() == DOMAIN_EMOJI)
-        .child(switch("启用此表", false))
-        .child(switch("停用此表", true))
-        .child(
-            Element::button("导入")
-                .small()
-                .outline_soft()
-                .tooltip("从文件或剪贴板新建词表")
-                .on_click(move |_| ui.files.open(true)),
-        )
         .child(
             Element::button("导出")
                 .small()
                 .outline_soft()
                 .tooltip("导出当前词表的 OpenCC 原文")
-                .enabled_when(move || ui.has_table())
-                .on_click(move |ctx| export(&exp, ctx)),
+                .visible_when(move || ui.has_table())
+                .on_click(move |ctx| export(&m_exp, ctx)),
+        )
+        .child(
+            Element::button("删除词表")
+                .small()
+                .outline_soft()
+                .danger()
+                .visible_when(move || ui.info(&ui.selected.get()).is_some_and(|t| t.editable))
+                .on_click(move |_| m_del.request_delete_emoji_table()),
+        )
+        .child(
+            Element::button("输入设置")
+                .small()
+                .outline_soft()
+                .tooltip("前往「输入 → Emoji/OpenCC」：总开关、显示位置、数量等")
+                .on_click(move |ctx| {
+                    let open = m_set.emoji_settings.borrow().clone();
+                    if let Some(open) = open {
+                        open(ctx);
+                    }
+                }),
         )
 }
 

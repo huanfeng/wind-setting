@@ -42,6 +42,101 @@ fn table_export_replaces_confirmed_destination_verbatim() {
     super::tables::export_to(&out, source).unwrap();
     assert_eq!(std::fs::read_to_string(&out).unwrap(), source);
 }
+fn user_tables(m: &DictManagerState) -> Vec<String> {
+    let all = m.emoji.tables.get();
+    let user = all.into_iter().filter(|t| t.editable);
+    user.map(|t| t.id).collect()
+}
+
+fn labels(items: &[MenuItem]) -> Vec<String> {
+    let shown = items.iter().filter(|i| !i.label.is_empty());
+    shown.map(|i| i.label.clone()).collect()
+}
+
+/// 系统词表：能看能开关，不能改；切回用户词表恢复编辑。
+#[test]
+fn system_tables_are_read_only_but_can_be_toggled() {
+    with_mock(|| {
+        let m = DictManagerState::new();
+        m.apply_deep_link("emoji", None);
+        m.reload();
+        let epoch = m.table_epoch.get();
+        m.select_emoji_table("frost_greek");
+        assert_ne!(m.table_epoch.get(), epoch, "操作列去掉，整表重建");
+        assert_eq!(m.pane_title.get(), "系统词表");
+        assert_eq!(m.pane_subtitle.get(), "希腊字母（未启用）");
+        assert!(m.domain_note.get().contains("只读"));
+        assert_eq!(m.visible_rows().len(), 2);
+        let ops = m.current_spec().ops;
+        assert!(!ops.add && !ops.edit && !ops.remove);
+        let row = m.display_row(0).unwrap();
+        assert!(!super::super::spec::row_ops(WordCategory::Emoji, &row).remove);
+        m.open_edit(&row.code, &row.text, 0, 0);
+        m.request_delete_row(&row.code, &row.text);
+        m.request_delete_emoji_table();
+        assert!(!m.emoji.visible.get() && !m.confirm_visible.get());
+        assert_eq!(labels(&m.emoji_table_menu_items("frost_greek")), ["启用"]);
+        assert!(
+            m.emoji_table_menu_items("emoji_word").is_empty(),
+            "随总开关"
+        );
+
+        // 总开关关着时先说明它
+        rpc::force_mock_reply(
+            "emoji.tables",
+            Some(json!({"enabled":false,"tables":[
+                {"id":"猫猫","label":"猫猫","editable":true,"enabled":true,"count":3}
+            ]})),
+        );
+        m.reload();
+        assert_eq!(m.emoji.selected.get(), "猫猫", "选中的表没了就换一张");
+        assert!(m.domain_note.get().contains("总开关未开"));
+        assert!(m.current_spec().ops.edit && m.emoji.has_table());
+
+        // 离开这个域，说明不留到别处
+        m.apply_deep_link("quick", None);
+        m.reload();
+        assert_eq!(m.domain_note.get(), "");
+        assert!(!m.emoji_readonly_pane());
+    });
+}
+
+/// 删整张词表：确认框写明条数，按打开时的版本提交；坏文件不带版本也能删。
+#[test]
+fn deleting_a_table_confirms_and_keeps_the_seen_revision() {
+    with_mock(|| {
+        let m = DictManagerState::new();
+        m.apply_deep_link("emoji", None);
+        m.reload();
+        assert_eq!(
+            labels(&m.emoji_table_menu_items("猫猫")),
+            ["启用", "导出…", "打开词表目录", "删除词表…"]
+        );
+        m.request_delete_emoji_table();
+        assert!(m.confirm_msg.get().contains("猫猫") && m.confirm_msg.get().contains("3 条"));
+        m.emoji.revision.set("changed".into());
+        rpc::take_mock_calls();
+        rpc::force_mock_reply("emoji.deleteTable", Some(json!({"deleted":true})));
+        m.confirm_pending();
+        assert_eq!(
+            rpc::take_mock_calls()[0],
+            (
+                "emoji.deleteTable".to_string(),
+                json!({"id":"猫猫","revision":"demo"})
+            )
+        );
+        assert_eq!(m.feedback.get().unwrap().0, ToastKind::Success);
+
+        rpc::force_mock_reply("emoji.readTable", Some(json!({})));
+        m.reload();
+        assert!(!m.emoji.has_table());
+        m.request_delete_emoji_table();
+        rpc::take_mock_calls();
+        m.confirm_pending();
+        assert_eq!(rpc::take_mock_calls()[0].1["revision"], json!(null));
+    });
+}
+
 fn with_mock(f: impl FnOnce()) {
     let _guard = rpc::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let previous = std::env::var_os("WIND_RPC_MOCK");
@@ -51,7 +146,8 @@ fn with_mock(f: impl FnOnce()) {
     }
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
     for method in [
-        "emoji.modules",
+        "emoji.tables",
+        "emoji.deleteTable",
         "emoji.saveEntry",
         "emoji.deleteEntry",
         "config.setEmojiModule",
@@ -153,22 +249,11 @@ fn emoji_global_navigation_and_draft() {
         m.reload();
         assert_eq!(m.current_category(), WordCategory::Emoji);
         assert_eq!(m.current_schema_id(), None);
-        assert_eq!(m.emoji.tables.get(), ["猫猫"]);
+        assert_eq!(user_tables(&m), ["猫猫"], "默认先看自己的词表");
+        assert_eq!(m.emoji.selected.get(), "猫猫");
         assert_eq!(m.visible_rows().len(), 3);
-        rpc::force_mock_reply(
-            "emoji.modules",
-            Some(json!({"modules":[
-                {"id":"仅定制层","user":true,"editable":false},
-                {"id":"内置","user":false,"editable":false},
-                {"id":"猫猫","user":true,"editable":true}
-            ]})),
-        );
-        m.reload();
-        assert_eq!(m.emoji.tables.get(), ["猫猫"]);
-        rpc::force_mock_reply(
-            "emoji.modules",
-            Some(json!({"modules":[{"id":"旧核心","user":true}]})),
-        );
+        // 旧核心没有这个接口：说明要升级，也不去读词表。
+        rpc::force_mock_reply("emoji.tables", Some(json!({"modules":[]})));
         rpc::take_mock_calls();
         m.reload();
         assert!(m.emoji.tables.get().is_empty());
@@ -179,20 +264,19 @@ fn emoji_global_navigation_and_draft() {
                 .iter()
                 .all(|(method, _)| method != "emoji.readTable")
         );
-        rpc::force_mock_reply("emoji.modules", None);
+        rpc::force_mock_reply("emoji.tables", None);
         m.reload();
         m.search.set("📝".into());
         assert_eq!(m.visible_rows()[0].code, "测试");
         rpc::take_mock_calls();
-        let was = m.emoji.module_on.get();
         // 模拟模式拒绝写入。失败也不能退回到整表覆盖。
-        assert!(tables::toggle(&m).is_err());
+        assert!(tables::set_enabled(&m, "猫猫", true).is_err());
         let calls = rpc::take_mock_calls();
         assert!(
             calls
                 .iter()
                 .any(|(method, args)| method == "config.setEmojiModule"
-                    && args == &json!({"id":"猫猫","expected":was,"enabled":!was}))
+                    && args == &json!({"id":"猫猫","expected":false,"enabled":true}))
         );
         assert!(!calls.iter().any(|(method, _)| method == "config.setItems"));
         // 打开后直接保存、调整后撤销，都不该改写原文。
@@ -254,7 +338,7 @@ fn emoji_window_hides_add_until_a_table_is_loaded_and_confirms_delete() {
         let app = Rc::new(RefCell::new(AppState::empty()));
         let m = app.borrow().dict_mgr.clone();
         m.apply_deep_link("emoji", None);
-        rpc::force_mock_reply("emoji.modules", Some(json!({"modules":[]})));
+        rpc::force_mock_reply("emoji.tables", Some(json!({"enabled":true,"tables":[]})));
         m.reload();
         let mut tree = Tree::new();
         let root = crate::dict_window::build_content(app)
@@ -274,7 +358,7 @@ fn emoji_window_hides_add_until_a_table_is_loaded_and_confirms_delete() {
                 .map(|n| n.bounds)
         };
         assert!(visible(&tree, "+ 添加").is_none());
-        rpc::force_mock_reply("emoji.modules", None);
+        rpc::force_mock_reply("emoji.tables", None);
         m.reload();
         layout(&mut tree);
         layout(&mut tree);

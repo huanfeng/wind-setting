@@ -122,7 +122,7 @@ impl DictManagerState {
         ui.draft_id.set(ui.selected.get());
         ui.draft_revision.set(ui.revision.get());
         ui.title.set(format!(
-            "{}候选符号 · {}",
+            "{}词条 · {}",
             if word.is_empty() { "添加" } else { "编辑" },
             ui.selected.get()
         ));

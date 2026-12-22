@@ -117,6 +117,7 @@ pub struct DictManagerState {
     /// 数据域：全局项在前，随后是折叠后的方案。
     pub domain: Signal<usize>,
     pub(super) emoji: super::emoji::EmojiUi,
+    pub(super) emoji_settings: super::emoji::OpenSettings,
     /// 方案域下的子标签：0=用户词库 1=临时词库 2=词频 3=候选调整。
     pub sub_tab: Signal<usize>,
     /// 数据域下拉的响应式选项（首项"命令短语"，其后各方案；set_schemas 后填充）。
@@ -500,6 +501,11 @@ pub(super) enum PendingAction {
         revision: String,
         word: String,
     },
+    /// 删除一张用户词表；版本取自确认框打开时，读不出内容的坏文件为 `None`。
+    DeleteEmojiTable {
+        id: String,
+        revision: Option<String>,
+    },
     /// 删除一条快捷输入的自定义格式（kind, id）。
     ///
     /// 与 [`Self::DeleteRow`] 分开而不是复用它：快捷输入的主键是 `(kind, id)`，
@@ -579,7 +585,7 @@ pub(crate) const GLOBAL_DOMAINS: usize = 5;
 /// 与 `GLOBAL_DOMAINS` 毫无编译期关联。加第三个全局域时它们照旧只产出两项，症状正是那段
 /// 注释描述的：侧栏少画一项、其后的方案域整体错位一格，且不报错不 panic。
 pub(crate) const GLOBAL_DOMAIN_LABELS: [&str; GLOBAL_DOMAINS] =
-    ["命令短语", "快捷输入", "字符集", "输入补全", "候选符号"];
+    ["命令短语", "快捷输入", "字符集", "输入补全", "候选补充"];
 
 /// 域下标的语义。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -683,6 +689,7 @@ impl DictManagerState {
         Self {
             domain: signal(0),
             emoji: super::emoji::EmojiUi::new(),
+            emoji_settings: Default::default(),
             sub_tab: signal(0),
             domain_items: signal(vec!["命令短语".to_string()]),
             domain_rich_items: signal(vec![
@@ -961,6 +968,7 @@ impl DictManagerState {
             WordCategory::SysEntries => {
                 sys_entries_spec(self.cats.has_tables(), self.cats.narrow.get())
             }
+            WordCategory::Emoji if self.emoji.is_readonly() => &super::spec::SPEC_EMOJI_SYS,
             c => spec_for(c),
         }
     }
@@ -2971,6 +2979,9 @@ impl DictManagerState {
             Some(PendingAction::DeleteEmoji { id, revision, word }) => {
                 self.delete_emoji(&id, &revision, &word)
             }
+            Some(PendingAction::DeleteEmojiTable { id, revision }) => {
+                self.delete_emoji_table(&id, revision.as_deref())
+            }
             Some(PendingAction::DeleteQuickFormat { kind, id }) => self.do_quick_delete(&kind, &id),
             Some(PendingAction::Clear { params, filtered }) => self.do_clear(params, filtered),
             Some(PendingAction::DeleteSelected) => self.do_delete_selected(),
@@ -3672,7 +3683,7 @@ impl DictManagerState {
             // （`current_schema_id()` 对全局域恒 `None` ⇒ false）碰巧是对的，但那是
             // 巧合而不是声明。
             DomainKind::Completion => false,
-            // 候选符号用独立的 OpenCC 导入导出按钮。
+            // 候选补充用独立的 OpenCC 导入导出按钮。
             DomainKind::Emoji => false,
             _ => self.current_schema_id().is_some(),
         }

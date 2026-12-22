@@ -706,16 +706,21 @@ fn build_table(mgr: &DictManagerState) -> Element {
         .cloned()
         .unwrap_or_default();
     let store = mgr.col_weights.clone();
+    // 系统词表只读，不留一列空的操作列。
+    let table = if mgr.emoji_readonly_pane() {
+        table
+    } else {
+        // 宽度按类别取：表格随类别整表重建（table_epoch 驱动），故这里读到的恒是当前类别。
+        table.actions("操作", spec.actions_weight(), move |disp| {
+            build_row_actions(&m_act, disp)
+        })
+    };
     table
         .column_weights(signal(saved))
         .on_columns_resized(move |_, w| {
             store.borrow_mut().insert(key.clone(), w.to_vec());
         })
         .cell_render(move |row, col, text| render_cell(&m_cell, columns, row, col, text))
-        // 宽度按类别取：表格随类别整表重建（table_epoch 驱动），故这里读到的恒是当前类别。
-        .actions("操作", mgr.current_spec().actions_weight(), move |disp| {
-            build_row_actions(&m_act, disp)
-        })
         // 双击整行进入编辑（仅支持编辑的类别；落点在操作列按钮上不触发）。
         .on_row_activate(move |_ctx, disp| activate_row(&m_dbl, disp))
         // 右击整行：与操作列同源的菜单，外加复制与「转为用户短语」（列宽装不下的那几样）。

@@ -2087,7 +2087,7 @@ impl AppState {
             "config.changed" => {
                 // 从词条跳到全局设置后，刷新预览规则，不改草稿内容和打开时的版本。
                 // core 的 config.changed 不带具体键，无从按 `input.emoji.*` 过滤；只在词库窗
-                // 开着且停在候选符号页时刷新，免得任何一次保存都在后台整份重载词库列表。
+                // 开着且停在候选补充页时刷新，免得任何一次保存都在后台整份重载词库列表。
                 if self.dict_mgr.window_open.get()
                     && self.dict_mgr.domain.get() == crate::pages::dict::state::DOMAIN_EMOJI
                 {

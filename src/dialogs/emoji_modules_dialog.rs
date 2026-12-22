@@ -108,13 +108,17 @@ impl EmojiModulesUi {
 
     /// 打开用户目录下的模块目录（不存在就先建）。
     fn open_user_dir(&self) -> Result<(), String> {
-        let root = crate::user_dir::user_config_dir_for_mode(crate::mode::get())
-            .ok_or_else(|| "找不到用户配置目录".to_string())?;
-        let path = root.join(self.user_dir.borrow().as_str());
-        std::fs::create_dir_all(&path)
-            .map_err(|e| format!("创建目录失败 {}: {e}", path.display()))?;
-        crate::open_external::open_with_default_app(&path)
+        open_tables_dir(&self.user_dir.borrow())
     }
+}
+
+/// 打开用户配置目录下的词表目录 `name`（不存在就先建）。
+pub fn open_tables_dir(name: &str) -> Result<(), String> {
+    let root = crate::user_dir::user_config_dir_for_mode(crate::mode::get())
+        .ok_or_else(|| "找不到用户配置目录".to_string())?;
+    let path = root.join(name);
+    std::fs::create_dir_all(&path).map_err(|e| format!("创建目录失败 {}: {e}", path.display()))?;
+    crate::open_external::open_with_default_app(&path)
 }
 
 /// RPC 结果 → 行。字段缺失的条目跳过（没有 id 就没法开关）。
@@ -175,7 +179,7 @@ pub fn build_emoji_modules_dialog(ui: &EmojiModulesUi) -> Element {
         .outline_soft()
         .tooltip(
             "打开用户目录下的 emoji 文件夹。放进 OpenCC 格式的 .txt（每行「词<Tab>符号1 符号2…」），\
-             重开本窗口后出现在列表里，勾选生效；内置模块不在这里",
+             重开本窗口后出现在列表里，勾选生效；系统词表不在这里",
         )
         .on_click(move |_| {
             if let Err(e) = ui_open.open_user_dir() {
@@ -184,7 +188,7 @@ pub fn build_emoji_modules_dialog(ui: &EmojiModulesUi) -> Element {
         });
     crate::dialogs::field_dialogs::build_group_dialog_shell(
         ui.visible,
-        "Emoji/OpenCC 附加模块",
+        "Emoji/OpenCC 附加词表",
         list,
         vec![open_btn],
     )

@@ -102,7 +102,7 @@ impl LogicalTab {
             LogicalTab::MailSuffix => "邮箱后缀",
             LogicalTab::UrlHistory => "网址历史",
             LogicalTab::QuickHistory => "快捷输入历史",
-            LogicalTab::Emoji => "候选符号",
+            LogicalTab::Emoji => "候选补充",
         }
     }
     pub fn category(self) -> WordCategory {
@@ -290,6 +290,7 @@ impl WordRow {
             WordCategory::Emoji => WordRow {
                 code: s("word"),
                 text: s("symbols"),
+                is_system: v["readonly"] == true,
                 ..Default::default()
             },
             WordCategory::PhraseSystem | WordCategory::PhraseUser | WordCategory::PhraseLib => {
@@ -840,7 +841,7 @@ pub struct CategorySpec {
 
 const SPEC_EMOJI: CategorySpec = CategorySpec {
     category: WordCategory::Emoji,
-    title: "候选符号",
+    title: "候选补充",
     scoped_by_schema: false,
     paged: false,
     searchable: true,
@@ -870,6 +871,12 @@ const SPEC_EMOJI: CategorySpec = CategorySpec {
         remove: "emoji.deleteEntry",
         ..RpcNames::EMPTY
     },
+};
+
+/// 候选补充的系统词表：列同用户词表，只读。
+pub(crate) const SPEC_EMOJI_SYS: CategorySpec = CategorySpec {
+    ops: OpFlags::NONE,
+    ..SPEC_EMOJI
 };
 
 // 短语无「启用」数据列：启用开关是交互控件，移入表格尾部操作列（见 view::build_row_actions）。
@@ -1799,6 +1806,8 @@ pub fn row_ops(cat: WordCategory, row: &WordRow) -> OpFlags {
             set_enabled: row.togglable,
             ..base
         },
+        // 系统词表只读。
+        WordCategory::Emoji if row.is_system => OpFlags::NONE,
         _ => base,
     }
 }

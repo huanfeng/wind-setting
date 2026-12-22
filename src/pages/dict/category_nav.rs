@@ -118,6 +118,8 @@ pub(crate) const FOLD_USER_LIBS: &str = "user-libs";
 pub(crate) const FOLD_SYS_DICTS: &str = "sys-dicts";
 pub(crate) const FOLD_PHRASE_SYS: &str = "phrase-sys";
 pub(crate) const FOLD_PHRASE_USER: &str = "phrase-user";
+pub(crate) const FOLD_EMOJI_USER: &str = "emoji-user";
+pub(crate) const FOLD_EMOJI_SYS: &str = "emoji-sys";
 
 impl NavEntry {
     fn plain(node: NavNode, title: &str, depth: u8) -> Self {
@@ -657,6 +659,19 @@ fn build_head(mgr: &DictManagerState) -> Element {
                 .max_lines(1)
                 .weight(1.0),
         );
+    if mgr.domain.get() == super::state::DOMAIN_EMOJI {
+        let m = mgr.clone();
+        row = row.child(
+            Element::button("+")
+                .small()
+                .outline_soft()
+                .tooltip("新建或导入词表")
+                .on_click(move |ctx| {
+                    let items = m.emoji_add_menu_items();
+                    ctx.show_dropdown_menu(ctx.bounds(), items);
+                }),
+        );
+    }
     if mgr.has_lib_group() {
         let m = mgr.clone();
         row = row.child(

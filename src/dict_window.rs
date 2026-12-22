@@ -154,7 +154,7 @@ pub fn build_content(app: Rc<RefCell<AppState>>) -> Element {
         .child(Element::divider())
         .child(body);
 
-    // 候选符号需要跳回主窗的输入设置，AppState 只交给该对话框。
+    // 候选补充需要跳回主窗的输入设置，AppState 只交给该对话框。
     let dialogs = build_dict_dialogs(&mgr).child(crate::pages::dict::build_emoji_dialog(app));
     Element::stack()
         .fill()

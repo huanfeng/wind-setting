@@ -3891,7 +3891,23 @@ fn open_dialog_button(visible: Signal<bool>) -> Element {
 /// 有 gate_key 者不走此路，由 [`build_gated_dialog_row`] 合并成「开关 + 设置」整行。
 fn build_dialog_button(state: &AppState, key: &str, item: &MItem, cfg: &Config) -> Element {
     let visible = build_dialog_body(state, key, item, cfg);
-    open_dialog_button(visible)
+    let open = open_dialog_button(visible);
+    if item.typ != "dialog_button_emoji_modules" {
+        return open;
+    }
+    // 这里只管开关；看词条、新建与编辑词表在词库窗的「候选补充」。
+    let schema_mgr = state.schema_mgr.clone();
+    Element::row()
+        .cross(Align::Center)
+        .spacing(8)
+        .child(
+            Element::button("管理词表")
+                .small()
+                .outline_soft()
+                .tooltip("打开「词库管理 → 候选补充」")
+                .on_click(move |ctx| schema_mgr.open_dict_of(ctx, "emoji")),
+        )
+        .child(open)
 }
 
 /// 按 capability 类型分派构建对话框主体，挂到根，返回控制其显隐的 `visible` Signal。
