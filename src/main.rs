@@ -50,6 +50,7 @@ mod net_task;
 mod open_external;
 mod pages;
 mod protocol;
+mod reload;
 mod rpc;
 mod schema_url_import;
 mod scheme_cards;
@@ -620,6 +621,23 @@ fn main() {
         if tx.send(data).is_err() {
             tracing::warn!("窗口已关闭，后台数据发送取消");
         }
+    });
+
+    let reload_state = app_state.clone();
+    let reload_tx = app.channel(move |ctx, (req, data)| {
+        let toast = reload_state.borrow_mut().on_reloaded(req, data);
+        if let Some(t) = toast {
+            ctx.toast(t);
+        }
+        // 通道回调里的信号写入 windui 不升整窗
+        ctx.mark_dirty_all();
+    });
+    app_state.borrow().reloader.set_tx(reload_tx);
+    let probe = Rc::downgrade(&app_state);
+    app_state.borrow().backup_mgr.set_unsaved_probe(move || {
+        probe
+            .upgrade()
+            .is_some_and(|a| a.try_borrow().is_ok_and(|s| s.has_unsaved_changes()))
     });
 
     // core 事件订阅：控制通道是请求-响应的，问不到 core 自发的状态变更（用户用快捷键

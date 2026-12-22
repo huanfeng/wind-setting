@@ -187,6 +187,13 @@ impl StatsState {
         );
     }
 
+    /// 已经进过本页才重取（没进过的，进去时自会取）。
+    pub fn reload_if_loaded(&self) {
+        if self.loaded.get() {
+            self.reload();
+        }
+    }
+
     /// [`Self::reload`] 的可注入版本。
     fn reload_with(
         &self,

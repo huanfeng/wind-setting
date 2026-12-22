@@ -1039,6 +1039,13 @@ pub fn build_config_import_dialog(
                                 for (key, value) in applied {
                                     st.apply_external_config_change(&key, value);
                                 }
+                                st.reloader.request(crate::reload::ReloadReq::IMPORTED);
+                            } else {
+                                // 导入的是短语：开着的词库窗跟上
+                                let mgr = app_apply.borrow().dict_mgr.clone();
+                                if mgr.window_open.get() {
+                                    mgr.reload();
+                                }
                             }
                         }),
                 ),

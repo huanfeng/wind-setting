@@ -119,15 +119,20 @@ pub struct BackupState {
     /// 上次选的文件夹，下次的默认位置。
     last_dir: Rc<RefCell<Option<PathBuf>>>,
     net: Rc<NetTasks>,
-    on_sync_changed: Rc<dyn Fn(SyncChange)>,
+    on_changed: Rc<dyn Fn(Changed)>,
+    /// 设置里有没有未保存的修改（还原、重置会丢弃它们）。
+    has_unsaved: Rc<RefCell<Option<Box<dyn Fn() -> bool>>>>,
+    pub unsaved: Signal<bool>,
     pub feedback: Feedback,
 }
 
-/// 这里的操作改动了本机的同步配置，同步页要跟上。
+/// 这里的操作改动了什么，其他页要跟上。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SyncChange {
-    Cleared,
-    Restored,
+pub enum Changed {
+    /// 配置、方案、主题、词库等整批换过。
+    Data,
+    SyncCleared,
+    SyncRestored,
 }
 
 /// 「数据」勾选项对应的还原段，须与 core `wind_transfer::backup::SECTIONS` 里的用户数据段一致。
@@ -146,7 +151,7 @@ const DATA_SECTIONS: &[&str] = &[
 const RESET_DESC: &str = "先完整备份一次，再把选中的内容恢复到刚安装时的状态";
 
 impl BackupState {
-    pub fn new(net: Rc<NetTasks>, on_sync_changed: impl Fn(SyncChange) + 'static) -> Self {
+    pub fn new(net: Rc<NetTasks>, on_changed: impl Fn(Changed) + 'static) -> Self {
         Self {
             create_visible: signal(false),
             restore_visible: signal(false),
@@ -171,9 +176,15 @@ impl BackupState {
             error: signal(String::new()),
             last_dir: Rc::default(),
             net,
-            on_sync_changed: Rc::new(on_sync_changed),
+            on_changed: Rc::new(on_changed),
+            has_unsaved: Rc::default(),
+            unsaved: signal(false),
             feedback: signal(None),
         }
+    }
+
+    pub fn set_unsaved_probe(&self, f: impl Fn() -> bool + 'static) {
+        *self.has_unsaved.borrow_mut() = Some(Box::new(f));
     }
 
     /// 进行中不让关窗口，返回要提示的话。
@@ -204,6 +215,10 @@ impl BackupState {
             move |_| rpc::call_core(method, &params),
             move |r| {
                 let r = r.unwrap_or_else(|| Err("内部错误，操作可能没有完成".into()));
+                // 失败也可能已经动过一部分
+                if matches!(method, "backup.restore" | "backup.reset") {
+                    (state.on_changed)(Changed::Data);
+                }
                 if let Some(v) = state.settle(dlg, r) {
                     done(&state, v);
                 }
@@ -237,6 +252,8 @@ impl BackupState {
         self.inspected.set(false);
         self.package_sync.set(false);
         self.reset_ready.set(false);
+        self.unsaved
+            .set(self.has_unsaved.borrow().as_ref().is_some_and(|f| f()));
         dlg.set(true);
         self.run(
             dlg,
@@ -463,7 +480,7 @@ impl BackupState {
                 msg += "，部分设置重启后生效";
                 let mut kind = ToastKind::Success;
                 if v["syncRestored"] == true {
-                    (state.on_sync_changed)(SyncChange::Restored);
+                    (state.on_changed)(Changed::SyncRestored);
                     msg += "。同步配置已还原，请到「同步」页确认本机身份";
                     if let Some(w) = v["syncWarning"].as_str() {
                         kind = ToastKind::Info;
@@ -504,7 +521,7 @@ impl BackupState {
             params,
             |state, v| {
                 if v["syncCleared"] == true {
-                    (state.on_sync_changed)(SyncChange::Cleared);
+                    (state.on_changed)(Changed::SyncCleared);
                 }
                 let path = v["path"].as_str().unwrap_or_default();
                 state.reset_desc.set(format!("重置前的备份：{path}"));
@@ -721,6 +738,17 @@ fn path_row(
         )
 }
 
+/// 还原、重置之后设置会整份重载。
+fn unsaved_row(state: &BackupState) -> Element {
+    let unsaved = state.unsaved;
+    text(
+        "设置里有未保存的修改，完成后会重新加载设置，这些修改将丢失。",
+        Role::Warning,
+        2,
+    )
+    .visible_when(move || unsaved.get())
+}
+
 fn pass_input(state: &BackupState, placeholder: &str) -> Element {
     Element::text_input(state.sync_pass, placeholder)
         .password()
@@ -799,6 +827,7 @@ pub fn build_reset_dialog(state: &BackupState) -> Element {
         .width_match()
         .spacing(12)
         .child(text(RESET_WHAT, Role::Text, 4))
+        .child(unsaved_row(state))
         .child(text(RESET_SYNC, Role::Warning, 7).visible_when(move || sync.get()))
         .child(text("重置范围", Role::TextMuted, 1))
         .children(scope_rows(&state.reset_scope))
@@ -864,6 +893,7 @@ pub fn build_backup_restore_dialog(state: &BackupState) -> Element {
         .child(text("还原范围", Role::TextMuted, 1))
         .children(scope_rows(&state.restore_scope))
         .child(sync)
+        .child(unsaved_row(state))
         .visible_when(move || inspected.get());
     let body = Element::col()
         .width_match()
@@ -953,7 +983,7 @@ mod tests {
         st: BackupState,
         net: Rc<NetTasks>,
         queue: Queue,
-        changes: Rc<RefCell<Vec<SyncChange>>>,
+        changes: Rc<RefCell<Vec<Changed>>>,
         _env: std::sync::MutexGuard<'static, ()>,
     }
 
@@ -1104,7 +1134,7 @@ mod tests {
         st.start_restore("merge");
         r.finish();
         assert!(!st.restore_visible.get());
-        assert_eq!(*r.changes.borrow(), [SyncChange::Restored]);
+        assert_eq!(*r.changes.borrow(), [Changed::Data, Changed::SyncRestored]);
         let (_, msg) = st.feedback.get().unwrap();
         assert!(msg.contains("确认本机身份"), "{msg}");
 
@@ -1144,7 +1174,7 @@ mod tests {
         assert!(st.reset_visible.get() && st.busy.get());
         r.finish();
         assert!(!st.reset_visible.get());
-        assert_eq!(*r.changes.borrow(), [SyncChange::Cleared]);
+        assert_eq!(*r.changes.borrow(), [Changed::Data, Changed::SyncCleared]);
         assert!(st.reset_desc.get().contains("D:/b.zip"));
         assert!(matches!(st.feedback.get(), Some((ToastKind::Success, _))));
     }

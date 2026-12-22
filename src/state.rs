@@ -22,11 +22,12 @@ use crate::key_conflict::{Conflict, ConflictLevel, KeyGroup};
 use crate::manifest::Manifest;
 use crate::pages::dict::reactive::Feedback;
 use crate::pages::dict::state::DictManagerState;
+use crate::reload::ReloadReq;
 use crate::rpc;
 use crate::setting_config;
 
 /// 一个方案条目（schema.list 返回）。
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct SchemaInfo {
     pub id: String,
     pub name: String,
@@ -980,6 +981,8 @@ pub struct AppState {
     ///
     /// `App::channel` 只能在构建期调用，而 `AppState` 先于 App 创建，故此处用
     /// `RefCell<Option<_>>` 延迟注入，而不是把它做成构造参数。
+    /// 整份重载的请求与合并，见 [`crate::reload`]。
+    pub reloader: Rc<crate::reload::Reloader>,
     pub update_tx: RefCell<Option<Sender<crate::update::UpdateMsg>>>,
     /// 下载取消旗，置 true 后下载线程在下一个数据块边界中止。
     pub update_cancel: Arc<AtomicBool>,
@@ -1265,11 +1268,14 @@ impl AppState {
         let net = Rc::new(crate::net_task::NetTasks::default());
         let sync = crate::pages::sync::SyncUi::new();
         let sync_for_reset = sync.clone();
+        let reloader = Rc::new(crate::reload::Reloader::default());
+        let reloader_for_backup = reloader.clone();
         let backup_mgr = crate::pages::backup::BackupState::new(net.clone(), move |c| {
-            use crate::pages::backup::SyncChange;
+            use crate::pages::backup::Changed;
             match c {
-                SyncChange::Cleared => sync_for_reset.cleared_elsewhere(),
-                SyncChange::Restored => sync_for_reset.imported_elsewhere(),
+                Changed::Data => reloader_for_backup.request(crate::reload::ReloadReq::REPLACED),
+                Changed::SyncCleared => sync_for_reset.cleared_elsewhere(),
+                Changed::SyncRestored => sync_for_reset.imported_elsewhere(),
             }
         });
 
@@ -1408,6 +1414,7 @@ impl AppState {
             update_channel_sig: signal(usize::from(setting_load_update_include_beta)),
             update_include_beta: setting_load_update_include_beta,
             update_notes: signal(String::new()),
+            reloader,
             update_tx: RefCell::new(None),
             update_cancel: Arc::new(AtomicBool::new(false)),
             update_check_seq: std::cell::Cell::new(0),
@@ -2090,18 +2097,18 @@ impl AppState {
                     ev.data.get("key").and_then(|v| v.as_str()),
                     ev.data.get("value"),
                 ) else {
-                    // 不带 key 的是整份重载（同步落地、命令行 `config reload`）：哪一项都可能变了，
-                    // 界面上这份是旧的。没有未保存改动就整份重载回来；有的话不能替用户丢掉，
-                    // 只提示，由他点「重新加载」。本端保存走 setItems（带 key），不会进到这里。
+                    // 不带 key 的是整份重载（同步落地、命令行、还原，也包括本端保存的回声）：哪一项
+                    // 都可能变了，重取一份再比对，见 `on_reloaded`。
                     self.theme_gallery.invalidate();
-                    if self.has_unsaved_changes() {
-                        ctx.toast("配置已在别处更改（如同步），点右下角「重新加载」可更新本页");
-                    } else {
-                        self.reload();
-                        // 在本窗里点的还原 / 重置有自己的结果提示
-                        if !self.backup_mgr.busy.get() {
-                            ctx.toast("配置已在别处更改，页面已同步");
-                        }
+                    let replaced = ev.data["reason"]
+                        .as_str()
+                        .is_some_and(|r| r.starts_with("backup."));
+                    // 本窗里点的还原 / 重置，做完自己会重载
+                    if !(replaced && self.backup_mgr.busy.get()) {
+                        self.reloader.request(ReloadReq {
+                            data: replaced,
+                            ..ReloadReq::EXTERNAL
+                        });
                     }
                     return;
                 };
@@ -2136,6 +2143,14 @@ impl AppState {
                 // 词库窗的系统词库清单：改的是当前域的成员（或整批变化）就重取。
                 let method = ev.data.get("method").and_then(|v| v.as_str());
                 self.dict_mgr.on_schema_config_changed(id, method);
+                // 方案增减了：各处的方案下拉、词库窗的方案列表都要跟上
+                if method.is_some_and(|m| {
+                    m.starts_with("scheme.import")
+                        || m == "schema.delete"
+                        || m == "schema.reloadFiles"
+                }) {
+                    self.reloader.request(ReloadReq::IMPORTED);
+                }
                 let changed = self.schema_mgr.on_schema_config_changed(id);
                 if !changed.is_empty() {
                     ctx.toast(format!(
@@ -3189,7 +3204,10 @@ impl AppState {
         // 词库页数据域顺序（仅作用于词库页；不改 self.schemas，故主码表/主拼音下拉、方案管理列表均不受影响）。
         let dict_schemas =
             order_schemas_for_dict(&self.schemas, &self.schema_mgr.enabled_order.borrow());
-        self.dict_mgr.set_schemas(&dict_schemas);
+        // 方案没变就不重设：那会清掉词库窗里的位置
+        if !self.data_loaded || *self.dict_mgr.schemas.borrow() != dict_schemas {
+            self.dict_mgr.set_schemas(&dict_schemas);
+        }
         // 深链必须在 set_schemas 之后：那之前 folded_domains 为空，--schema 无从解析；
         // 且 set_schemas_no_reload 会清空 sub_tab_memory、把越界 domain 收敛回 0。
         self.data_loaded = true;
@@ -3427,6 +3445,63 @@ impl AppState {
     }
 
     /// 从服务端重新加载配置：丢弃未保存改动，重新读取并灌回所有 Signal。
+    /// 整份重取的数据到了（见 [`crate::reload`]）：换上，返回要提示的话。
+    pub fn on_reloaded(&mut self, req: ReloadReq, data: LoadedState) -> Option<&'static str> {
+        if !self.reloader.arrived(req) {
+            return None;
+        }
+        // 服务一时不在：保留现有界面。用户点的则照常报连接失败
+        if !data.connected && !req.manual {
+            return None;
+        }
+        let maps = self.capabilities.map_keys();
+        let mut fresh = Config::from_value(data.config_value.clone());
+        data.card_settings.overlay(&mut fresh);
+        crate::manifest::canonicalize_punct_baseline(&mut fresh);
+        let changed = !diff_config(&self.base_config, &fresh, &maps).is_empty();
+        if req == ReloadReq::EXTERNAL
+            && !changed
+            && self.schemas == data.schemas
+            && self.theme_entries == data.theme_entries
+        {
+            return None; // 多半是本端保存的回声
+        }
+        let edits = if req.discard {
+            self.schema_mgr.clear_pending_edits();
+            self.softkbd.reload();
+            Vec::new()
+        } else {
+            diff_config(&self.base_config, &self.draft_config(), &maps)
+        };
+        // 方案列表要先于配置：「全部启用」是按列表展开的；之后再来一次算各行的启用状态
+        self.schema_mgr.refresh();
+        self.apply_loaded(data);
+        if !edits.is_empty() {
+            let mut draft = self.base_config.clone();
+            for it in edits {
+                draft.set_path(&it.key, it.value);
+            }
+            self.ensure_unlisted_option_values(&draft);
+            for l in self.fields.loaders.borrow().values() {
+                l(&draft);
+            }
+            self.schema_mgr.apply_config(&draft);
+        }
+        self.schema_mgr.refresh();
+        self.compat_mgr.request_refresh();
+        if req.data {
+            if self.dict_mgr.window_open.get() {
+                self.dict_mgr.reload();
+            }
+            self.stats_mgr.reload_if_loaded();
+        }
+        if req.manual && self.connected {
+            self.feedback
+                .set(Some((ToastKind::Info, "已从服务端重新加载".to_string())));
+        }
+        (changed && !req.local).then_some("配置已在别处更改，页面已同步")
+    }
+
     pub fn reload(&mut self) {
         let fresh = rpc::call_core("config.get", &serde_json::json!({}))
             .unwrap_or(Value::Object(serde_json::Map::new()));
@@ -6186,26 +6261,125 @@ mod tests {
         assert!(res.toast.is_some(), "值真的变了才是外部改动，应提示");
     }
 
-    /// 不带 key 的 `config.changed`（同步把 config.toml 落地后 core 整份重载）：没有未保存改动时
-    /// 界面要整份重载回来，各页的加载器（候选注释模板草稿等）才拿到新值。
+    /// 装一个「读写 `input.filter_mode`」的控件，返回它的值。
+    fn probe_field(st: &AppState) -> Signal<String> {
+        let sig = signal(String::new());
+        st.fields.loaders.borrow_mut().insert(
+            "input.filter_mode".to_string(),
+            Box::new(move |c| {
+                sig.set(c.get_str("input.filter_mode").unwrap_or_default().into());
+            }),
+        );
+        st.fields
+            .writers
+            .borrow_mut()
+            .push(Box::new(move |c: &mut Config| {
+                c.set_path("input.filter_mode", serde_json::json!(sig.get()));
+            }));
+        sig
+    }
+
+    fn loaded_with(filter: &str) -> LoadedState {
+        let mut d = LoadedState::fetch();
+        let mut c = Config::from_value(d.config_value);
+        c.set_path("input.filter_mode", serde_json::json!(filter));
+        d.config_value = c.0;
+        d
+    }
+
+    /// 不带 key 的 `config.changed` 请求整份重取；在本窗还原途中的那条不必，做完自己会重载。
     #[test]
-    fn keyless_config_changed_reloads_clean_page() {
+    fn keyless_config_changed_requests_full_reload() {
+        let mut st = AppState::empty();
+        let send = |st: &mut AppState, name: &str, data: serde_json::Value| {
+            let ev = crate::rpc::CoreEvent {
+                event: name.to_string(),
+                data,
+            };
+            windui::testing::run_with_ctx(|ctx| st.on_core_event(ctx, &ev));
+            st.reloader.take_queued()
+        };
+        let cfg = "config.changed";
+        let r = send(&mut st, cfg, serde_json::json!({ "reason": "reload" }));
+        assert_eq!(r, Some(ReloadReq::EXTERNAL));
+        let restore = serde_json::json!({ "reason": "backup.restore" });
+        assert!(send(&mut st, cfg, restore.clone()).unwrap().data);
+        st.backup_mgr.busy.set(true);
+        assert_eq!(send(&mut st, cfg, restore), None);
+        // 导入方案包：方案增减了
+        let import = serde_json::json!({ "method": "scheme.importPackage" });
+        assert_eq!(
+            send(&mut st, "schema.configChanged", import),
+            Some(ReloadReq::IMPORTED)
+        );
+    }
+
+    /// 整份重载换上的不只是配置值：主题、方案列表与下拉也要跟上；没有未保存项残留。
+    #[test]
+    fn full_reload_replaces_lists_and_values() {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         unsafe { std::env::set_var("WIND_RPC_MOCK", "1") };
         let mut st = AppState::empty();
-        let loaded = Rc::new(std::cell::Cell::new(false));
-        let l = loaded.clone();
-        st.fields.loaders.borrow_mut().insert(
-            "input.filter_mode".to_string(),
-            Box::new(move |_| l.set(true)),
+        let sig = probe_field(&st);
+        st.apply_loaded(loaded_with("a"));
+        assert_eq!(sig.get(), "a");
+        sig.set("改了没存".into());
+
+        let mut d = loaded_with("b");
+        d.theme_entries.truncate(1);
+        d.schemas.push(SchemaInfo {
+            id: "restored_ct".into(),
+            name: "还原来的".into(),
+            kind: "codetable".into(),
+            ..Default::default()
+        });
+        assert_eq!(st.on_reloaded(ReloadReq::REPLACED, d), None);
+        assert_eq!(sig.get(), "b", "还原丢弃未保存的修改");
+        assert_eq!(st.theme_entries.len(), 1);
+        let has = |v: Vec<String>| v.iter().any(|x| x == "restored_ct");
+        assert!(has(st.codetable_schema_val_sig.get()), "方案下拉跟上");
+        assert!(
+            st.dict_mgr
+                .schemas
+                .borrow()
+                .iter()
+                .any(|s| s.id == "restored_ct"),
+            "词库窗跟上"
         );
-        let ev = crate::rpc::CoreEvent {
-            event: "config.changed".to_string(),
-            data: serde_json::json!({ "reason": "reload", "needsRestart": false }),
-        };
-        let res = windui::testing::run_with_ctx(|ctx| st.on_core_event(ctx, &ev));
-        assert!(loaded.get(), "整份重载：加载器被重新灌值");
-        assert!(res.toast.is_some());
+        unsafe { std::env::remove_var("WIND_RPC_MOCK") };
+    }
+
+    /// 别处改了配置：没改过的项跟着变，用户没保存的修改留着；没有实际变化（本端保存的回声）不打扰。
+    #[test]
+    fn external_reload_keeps_unsaved_edits() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe { std::env::set_var("WIND_RPC_MOCK", "1") };
+        let mut st = AppState::empty();
+        let sig = probe_field(&st);
+        st.apply_loaded(loaded_with("a"));
+        assert_eq!(
+            st.on_reloaded(ReloadReq::EXTERNAL, loaded_with("a")),
+            None,
+            "没变就不提示"
+        );
+        assert!(
+            st.on_reloaded(ReloadReq::EXTERNAL, loaded_with("b"))
+                .is_some()
+        );
+        assert_eq!(sig.get(), "b");
+
+        sig.set("我的".into());
+        st.on_reloaded(ReloadReq::EXTERNAL, loaded_with("c"));
+        assert_eq!(sig.get(), "我的", "未保存的修改还在");
+        assert_eq!(st.base_config.get_str("input.filter_mode"), Some("c"));
+        assert!(st.has_unsaved_changes());
+
+        // 服务不在：界面保持原样
+        let mut down = loaded_with("d");
+        down.connected = false;
+        st.on_reloaded(ReloadReq::REPLACED, down);
+        assert_eq!(sig.get(), "我的");
+        unsafe { std::env::remove_var("WIND_RPC_MOCK") };
     }
 
     /// `schema.configChanged` 也转给词库窗：改的是它当前域的成员就重取系统词库清单。

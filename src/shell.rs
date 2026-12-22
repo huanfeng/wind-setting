@@ -1216,8 +1216,8 @@ fn build_reload_dialog(app: &Rc<RefCell<AppState>>, visible: Signal<bool>) -> El
         "将丢弃所有未保存的修改，从服务端重新读取配置。确定继续？",
         "重新加载",
         move |_| {
-            if let Ok(mut s) = app_c.try_borrow_mut() {
-                s.reload();
+            if let Ok(s) = app_c.try_borrow() {
+                s.reloader.request(crate::reload::ReloadReq::MANUAL);
             }
             visible.set(false);
         },
