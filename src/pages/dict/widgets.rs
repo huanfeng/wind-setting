@@ -163,7 +163,7 @@ pub(crate) fn card_text(text: impl Into<String>, role: Role) -> Element {
         .width_match()
 }
 
-/// 点了立即生效的设置对话框：只有「关闭」；正文随 `epoch` 重建。
+/// 点了立即生效的设置对话框：只有「关闭」，右上角带 ×；正文随 `epoch` 重建。
 pub(crate) fn live_settings_dialog(
     title: Signal<String>,
     visible: Signal<bool>,
@@ -177,5 +177,5 @@ pub(crate) fn live_settings_dialog(
             .on_click(move |_| visible.set(false)),
     );
     let frame = dialog_frame(SETTINGS_W, dialog_header(title), body, Some(footer));
-    Element::dialog(visible, frame)
+    Element::dialog_closable(visible, frame, move |_| visible.set(false))
 }
