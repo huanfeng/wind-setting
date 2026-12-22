@@ -475,10 +475,11 @@ const HANDWRITTEN: &[Handwritten] = &[
     Handwritten { id: "advanced:file-assoc", anchor: "advanced:integration", page: "advanced", title: "文件关联", section: "桌面集成", keywords: "wpkg 双击 打开方式", feature: "integration" },
     Handwritten { id: "advanced:import-export", anchor: "advanced:import-export", page: "advanced", title: "导入与导出", section: "导入与导出", keywords: "配置 迁移 剪贴板", feature: "config_import" },
     Handwritten { id: "advanced:backup", anchor: "advanced:backup", page: "advanced", title: "备份与还原", section: "备份与还原", keywords: "快照 恢复 存档", feature: "backup" },
+    Handwritten { id: "advanced:reset", anchor: "advanced:backup", page: "advanced", title: "重置为默认设置", section: "备份与还原", keywords: "恢复默认 恢复出厂 清空 清除 初始化 全部还原 reset", feature: "backup" },
     // 锚点即 `softkbd_editor::ANCHOR`。
     Handwritten { id: "input:softkeyboard", anchor: "input:softkeyboard", page: "input", title: "自定义软键盘", section: "软键盘", keywords: "软键盘 符号 键盘面 特殊符号 自定义 编辑 soft keyboard", feature: "softkeyboard" },
     // 锚点即 `pages::extensions::ANCHOR`；扩展自己的选项运行时才知道，索引只收卡片入口。
-    Handwritten { id: "advanced:extensions", anchor: "advanced:extensions", page: "advanced", title: "扩展程序", section: "扩展程序（实验性）", keywords: "扩展程序 实验性 插件 按键音 音效 朗读 extension plugin", feature: "extensions" },
+    Handwritten { id: "advanced:extensions", anchor: "advanced:extensions", page: "advanced", title: "扩展程序", section: "扩展程序", keywords: "扩展程序 实验性 插件 按键音 音效 朗读 extension plugin", feature: "extensions" },
     // 锚点即 `pages::sync::ANCHOR`。
     Handwritten { id: "sync", anchor: "sync", page: "sync", title: "数据同步", section: "服务器", keywords: "同步 云同步 官方同步 账号中心 已用空间 服务器 webdav s3 备份 多设备 同步密钥 配置文本 导入配置文本 导出配置文本 重新配置 更换存储 清除同步配置 加密 设备互联 剪贴板同步 同步剪贴板 局域网 配对 添加设备 加入设备 sync", feature: "sync" },
     // 锚点即 `pages::sync::page::DEVICES_ANCHOR`：设备卡（本机身份三行与设备名册）。

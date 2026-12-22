@@ -32,8 +32,8 @@ use crate::widgets::{section, setting_row, setting_row_desc_signal};
 
 /// 搜索锚点（`search::index::HANDWRITTEN` 的 `advanced:extensions` 条目指向这里）。
 pub const ANCHOR: &str = "advanced:extensions";
-/// 分区名（二级导航 + 卡片标题）。
-pub const SECTION: &str = "扩展程序（实验性）";
+/// 分区名（二级导航 + 卡片标题）。二级导航的标签很窄，不要带括号说明。
+pub const SECTION: &str = "扩展程序";
 /// 定制版 `feature:` id。
 pub const FEATURE: &str = "extensions";
 /// 扩展程序 v1 只在 Windows 上可用（macOS 的进程绑定、Linux 的打包都还没做），别处不显示这张卡。
@@ -532,7 +532,9 @@ fn build(app: &Rc<RefCell<AppState>>, state: &AppState) -> (Element, ExtensionsU
     let toggled = ui.clone();
     let master_row = setting_row(
         "启用扩展程序",
-        Some("扩展程序是独立运行的小程序，借按键、上屏等事件实现按键音、朗读等功能，不影响打字"),
+        Some(
+            "实验性功能。扩展程序是独立运行的小程序，借按键、上屏等事件实现按键音、朗读等功能，不影响打字",
+        ),
         Element::switch(ui.master).on_switch_change(move |_, on| toggled.master_toggled(on)),
     );
 

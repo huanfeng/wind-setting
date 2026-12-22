@@ -1263,6 +1263,11 @@ impl AppState {
         }
         .to_string();
         let net = Rc::new(crate::net_task::NetTasks::default());
+        let sync = crate::pages::sync::SyncUi::new();
+        let sync_for_reset = sync.clone();
+        let backup_mgr = crate::pages::backup::BackupState::new(net.clone(), move || {
+            sync_for_reset.cleared_elsewhere()
+        });
 
         Self {
             base_config: Config::from_value(Value::Object(serde_json::Map::new())),
@@ -1344,12 +1349,12 @@ impl AppState {
             applied_theme: Cell::new(None),
             dict_is_main: Cell::new(false),
             pending_dict_target: Rc::new(RefCell::new(None)),
-            backup_mgr: crate::pages::backup::BackupState::new(),
+            backup_mgr,
             config_import: crate::pages::config_import::ConfigImportState::new(),
             integration: crate::pages::integration::IntegrationState::new(),
             stats_mgr: crate::pages::stats::StatsState::new(),
             memory: crate::pages::memory::MemoryDiag::new(),
-            sync: crate::pages::sync::SyncUi::new(),
+            sync,
             compat_mgr: crate::pages::compat::CompatState::new(),
             softkbd: crate::softkbd_editor::SoftKbdData::default(),
             reload_confirm: signal(false),
@@ -2089,7 +2094,10 @@ impl AppState {
                         ctx.toast("配置已在别处更改（如同步），点右下角「重新加载」可更新本页");
                     } else {
                         self.reload();
-                        ctx.toast("配置已在别处更改，页面已同步");
+                        // 在本窗里点的还原 / 重置有自己的结果提示
+                        if !self.backup_mgr.busy.get() {
+                            ctx.toast("配置已在别处更改，页面已同步");
+                        }
                     }
                     return;
                 };

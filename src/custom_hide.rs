@@ -447,7 +447,7 @@ mod tests {
                 ],
             ),
             ("config_import", &["advanced:import-export"]),
-            ("backup", &["advanced:backup"]),
+            ("backup", &["advanced:backup", "advanced:reset"]),
             (
                 "compat",
                 &[

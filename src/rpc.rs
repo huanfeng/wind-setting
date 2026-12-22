@@ -163,6 +163,8 @@ fn is_bulk_method(method: &str) -> bool {
             | "backup.create"
             | "backup.inspect"
             | "backup.restore"
+            // 含一次完整备份
+            | "backup.reset"
             | "phrase.import"
             // 词库统计：结果有缓存时毫秒级，但首次可能要先把词库编译成 wdat（大词库十几秒）
             | "dict.systemStats"
@@ -2658,7 +2660,7 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
         {
             json!({
             "settings": { "enabled": false, "interval_min": 15 },
-            "installed": true, "has_secret": false
+            "installed": true, "has_secret": false, "configured": false
             })
         }
         "sync.getSettings"
@@ -2677,7 +2679,7 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
                 "device_name": "书房台式机",
                 "clip": { "enabled": true }
             },
-            "installed": true, "has_secret": true
+            "installed": true, "has_secret": true, "configured": true
         }),
         "sync.setSettings" => {
             set_mock_sync_cleared(false);
@@ -3552,6 +3554,12 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
                               { "type": "dict", "path": "userdata/user_words/wb.wdict", "meta": { "schema": "wb" } },
                               { "type": "phrase", "path": "userdata/phrases.wdict", "meta": null }
                           ] }
+        }),
+        "backup.reset" => json!({
+            "path": params["path"],
+            "removed": ["config/config.toml", "userdata/user_words/wb.wdict"],
+            "skipped": [],
+            "syncCleared": true
         }),
         "backup.restore" => json!({
             "restored": ["config/config.toml", "userdata/user_words/wb.wdict"],

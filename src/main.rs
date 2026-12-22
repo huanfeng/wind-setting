@@ -646,7 +646,11 @@ fn main() {
     // `AppState`，所以先把 `NetTasks` 的 Rc 克隆出来、放掉 `AppState` 的借用再调。
     let net = app_state.borrow().net.clone();
     let net_cb = net.clone();
-    let net_tx = app.channel::<net_task::NetDone>(move |_ctx, done| net_cb.on_done(done));
+    let net_tx = app.channel::<net_task::NetDone>(move |ctx, done| {
+        net_cb.on_done(done);
+        // 通道回调里的信号写入 windui 不升整窗：续体会改行的显隐、禁用态与文字
+        ctx.mark_dirty_all();
+    });
     net.set_sink(move |done| {
         let _ = net_tx.send(done);
     });
