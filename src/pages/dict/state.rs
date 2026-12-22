@@ -89,7 +89,7 @@ const PROMOTED_WEIGHT: i32 = 1000;
 /// 此前是 1000，只压得住一半——在 40M 时代无所谓，现在会让新短语时灵时不灵。
 fn default_add_weight(cat: WordCategory) -> i32 {
     match cat {
-        WordCategory::PhraseUser => 1800,
+        WordCategory::PhraseUser | WordCategory::PhraseLib => 1800,
         _ => 0,
     }
 }
@@ -98,7 +98,7 @@ fn default_add_weight(cat: WordCategory) -> i32 {
 /// [`PREFILL_WEIGHT`]，自动造词另有两档——只写一个会让人把另几个当成异常，故都写出来。
 fn weight_hint_for(cat: WordCategory) -> String {
     match cat {
-        WordCategory::PhraseUser => weight_hint(default_add_weight(cat)),
+        WordCategory::PhraseUser | WordCategory::PhraseLib => weight_hint(default_add_weight(cat)),
         _ => format!(
             "整数，越大越靠前；手动新增默认 {}，输入时加词默认 {PREFILL_WEIGHT}，\
              自动造词默认 {AUTO_LEARN_WEIGHT}（临时词库）、晋升后 {PROMOTED_WEIGHT}",
@@ -132,6 +132,8 @@ pub struct DictManagerState {
     /// 中栏是为哪个数据域建的；重载时与当前域不同就重建。不借 `last_domain`：`navigate_to`
     /// 会预先对齐它，换域的跳转（导入后带过去、深链）就看不出换过域。
     nav_built_for: Rc<Cell<usize>>,
+    /// 中栏里收起的分组（折叠键，见 `category_nav`），会话内保持。
+    pub(super) nav_collapsed: Rc<RefCell<std::collections::HashSet<String>>>,
     /// 「带目标打开」挂起的落点：导航 effect 下一帧跑 [`Self::on_nav_changed`] 时会把系统词库
     /// 收起，于是定位要等它跑完再落到「系统词库 → 词库列表」。见 [`Self::open_sys_list_of`]。
     pending_sys_list: Rc<Cell<bool>>,
@@ -198,6 +200,10 @@ pub struct DictManagerState {
     pub libs: super::user_libs::UserLibsState,
     /// 「系统词库」（中栏节点与右栏一二级），见 [`super::sys_cats`]。
     pub cats: super::sys_cats::SysCatsState,
+    /// 命令短语域的短语组，见 [`super::phrase_groups`]。
+    pub pgroups: super::phrase_groups::PhraseGroupState,
+    /// 命令短语域的用户短语分库，见 [`super::phrase_libs`]。
+    pub plibs: super::phrase_libs::PhraseLibsState,
     /// 「词库统计」对话框（见 `stats_dialog`）。
     pub stats: super::stats_dialog::StatsDialog,
     /// toast 反馈通道：写操作只写此信号，view 侧 toast_sink 在 on_update 里 ctx.toast_*。
@@ -515,6 +521,10 @@ pub(super) enum PendingAction {
     Batch(super::batch::BatchAction),
     /// 删除一个用户分库（分库名）。
     DeleteUserLib(String),
+    /// 删除一个短语组（id）。
+    DeletePhraseGroup(String),
+    /// 删除一个用户短语分库（名字）。
+    DeletePhraseLib(String),
     /// 删除一个方案的全部用户数据（方案 id）。
     PurgeSchema(String),
     /// 恢复默认（短语）。
@@ -682,6 +692,7 @@ impl DictManagerState {
             sub_tab_memory: Rc::new(RefCell::new(HashMap::new())),
             window_open: Rc::new(Cell::new(false)),
             last_domain: Rc::new(Cell::new(0)),
+            nav_collapsed: Default::default(),
             nav_built_for: Rc::new(Cell::new(usize::MAX)),
             pending_sys_list: Rc::new(Cell::new(false)),
             rows: Rc::new(RefCell::new(Vec::new())),
@@ -710,6 +721,8 @@ impl DictManagerState {
             edit_dialog: signal(false),
             libs: super::user_libs::UserLibsState::new(),
             cats: super::sys_cats::SysCatsState::new(),
+            pgroups: super::phrase_groups::PhraseGroupState::new(),
+            plibs: super::phrase_libs::PhraseLibsState::new(),
             stats: super::stats_dialog::StatsDialog::new(),
             feedback: signal(None),
             confirm_visible: signal(false),
@@ -935,6 +948,7 @@ impl DictManagerState {
         }
         match self.current_tab().category() {
             WordCategory::UserDict if self.selected_lib().is_some() => WordCategory::UserLib,
+            WordCategory::PhraseUser if self.selected_plib().is_some() => WordCategory::PhraseLib,
             c => c,
         }
     }
@@ -1339,6 +1353,7 @@ impl DictManagerState {
     pub fn visible_rows(&self) -> Vec<WordRow> {
         let rows = self.rows.borrow();
         let phrase_sys = self.current_tab().phrase_system();
+        let group = self.selected_pgroup_id();
         let client_search = self.current_spec().client_search;
         let q = self.search.get();
         let q = q.trim().to_lowercase();
@@ -1347,6 +1362,7 @@ impl DictManagerState {
                 Some(sys) => r.is_system == sys,
                 None => true,
             })
+            .filter(|r| group.as_deref().is_none_or(|g| r.group == g))
             .filter(|r| {
                 if !client_search || q.is_empty() {
                     return true;
@@ -1489,13 +1505,11 @@ impl DictManagerState {
             self.reload_emoji();
             return;
         }
-        let (title, subtitle) = self.pane_titles_now();
-        if self.pane_title.get() != title {
-            self.pane_title.set(title);
+        if self.in_phrase_domain() {
+            self.refresh_phrase_groups();
+            self.refresh_phrase_libs();
         }
-        if self.pane_subtitle.get() != subtitle {
-            self.pane_subtitle.set(subtitle);
-        }
+        self.refresh_pane_titles();
         let note = self.domain_note_now();
         if self.domain_note.get() != note {
             self.domain_note.set(note);
@@ -1616,6 +1630,17 @@ impl DictManagerState {
         }
     }
 
+    /// 右栏标题随当前选中重算。
+    pub(crate) fn refresh_pane_titles(&self) {
+        let (title, subtitle) = self.pane_titles_now();
+        if self.pane_title.get() != title {
+            self.pane_title.set(title);
+        }
+        if self.pane_subtitle.get() != subtitle {
+            self.pane_subtitle.set(subtitle);
+        }
+    }
+
     /// 导航（数据域/子标签）变化后：归零分页、重置排序、重载（**搜索词保留**），
     /// 并递增表格结构版本（列集随类别变化，视图据此整表重建）。
     /// 由 view 侧的响应式 effect 在 domain/sub_tab 信号变化时调用。
@@ -1627,6 +1652,14 @@ impl DictManagerState {
         let to_sys_list = self.pending_sys_list.replace(false);
         if !to_sys_list {
             self.cats.close();
+        }
+        // 选中的短语组只在「系统短语」子标签上留着（选组时先切到它）
+        if cur_domain != prev_domain || self.current_tab() != LogicalTab::PhraseSystem {
+            self.clear_pgroup_selection();
+        }
+        // 选中的分库只在「用户短语」子标签上留着
+        if cur_domain != prev_domain || self.current_tab() != LogicalTab::PhraseUser {
+            self.clear_plib_selection();
         }
         if cur_domain != prev_domain {
             // 切域：记住旧域当前子标签（此刻 sub_tab 仍是旧域的值），恢复新域上次停留的子标签
@@ -1704,7 +1737,7 @@ impl DictManagerState {
         if let Some(id) = self.current_schema_id() {
             m.insert("schemaId".into(), json!(id));
         }
-        if let Some(name) = self.selected_lib() {
+        if let Some(name) = self.selected_lib().or_else(|| self.selected_plib()) {
             m.insert("name".into(), json!(name));
         }
         m
@@ -2943,6 +2976,8 @@ impl DictManagerState {
             Some(PendingAction::DeleteSelected) => self.do_delete_selected(),
             Some(PendingAction::Batch(act)) => self.run_batch(act),
             Some(PendingAction::DeleteUserLib(name)) => self.do_delete_user_lib(&name),
+            Some(PendingAction::DeletePhraseGroup(id)) => self.do_delete_pgroup(&id),
+            Some(PendingAction::DeletePhraseLib(name)) => self.do_delete_plib(&name),
             Some(PendingAction::PurgeSchema(id)) => self.do_purge_schema(&id),
             Some(PendingAction::ResetDefault) => self.do_reset_default(),
             Some(PendingAction::CommonBulk { ch, common }) => {
@@ -2974,7 +3009,7 @@ impl DictManagerState {
         let cat = self.current_category();
         let (title, lc, lt) = match cat {
             WordCategory::UserDict | WordCategory::UserLib => ("添加词条", "编码", "词条"),
-            WordCategory::PhraseUser => ("添加短语", "编码", "短语"),
+            WordCategory::PhraseUser | WordCategory::PhraseLib => ("添加短语", "编码", "短语"),
             _ => return,
         };
         let w = default_add_weight(cat);
@@ -3064,7 +3099,7 @@ impl DictManagerState {
         let cat = self.current_category();
         let (title, lc, lt) = match cat {
             WordCategory::UserDict | WordCategory::UserLib => ("编辑词条", "编码", "词条"),
-            WordCategory::PhraseUser => ("编辑短语", "编码", "短语"),
+            WordCategory::PhraseUser | WordCategory::PhraseLib => ("编辑短语", "编码", "短语"),
             _ => return,
         };
         // 原值留转义形态（列表口径，删/改时当查找键）；正文框回填原文。
@@ -3290,7 +3325,7 @@ impl DictManagerState {
                     }
                 }
             }
-            WordCategory::PhraseUser => {
+            WordCategory::PhraseUser | WordCategory::PhraseLib => {
                 if code.trim().is_empty() {
                     return Err("缩写不能为空".into());
                 }
@@ -3304,21 +3339,35 @@ impl DictManagerState {
                     Ok(p) => p,
                     Err(_) => return Err("次序需为整数".into()),
                 };
+                // 分库名（默认库没有）；`scoped_params` 对短语域只会给出它
+                let lib = self.scoped_params();
                 match orig {
                     Some((oc, ot)) => {
-                        let p = json!({
-                            "code": oc, "text": ot,
-                            "newCode": code, "newText": text,
-                            "weight": weight, "position": position
-                        });
-                        Ok((vec![(spec.rpc.update, p)], "已更新"))
+                        let mut p = lib;
+                        p.extend(
+                            json!({
+                                "code": oc, "text": ot,
+                                "newCode": code, "newText": text,
+                                "weight": weight, "position": position
+                            })
+                            .as_object()
+                            .cloned()
+                            .unwrap_or_default(),
+                        );
+                        Ok((vec![(spec.rpc.update, Value::Object(p))], "已更新"))
                     }
                     None => {
-                        let p = json!({
-                            "code": code, "text": text,
-                            "position": position, "weight": weight
-                        });
-                        Ok((vec![(spec.rpc.add, p)], "已添加"))
+                        let mut p = lib;
+                        p.extend(
+                            json!({
+                                "code": code, "text": text,
+                                "position": position, "weight": weight
+                            })
+                            .as_object()
+                            .cloned()
+                            .unwrap_or_default(),
+                        );
+                        Ok((vec![(spec.rpc.add, Value::Object(p))], "已添加"))
                     }
                 }
             }
@@ -4843,6 +4892,7 @@ mod tests {
 
     fn schema_s(id: &str, name: &str, kind: &str, scheme: &str) -> SchemaInfo {
         SchemaInfo {
+            phrases_off: false,
             id: id.into(),
             name: name.into(),
             kind: kind.into(),

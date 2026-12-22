@@ -14,6 +14,9 @@ pub enum WordCategory {
     PhraseSystem,
     /// 用户短语（全局可增删改；支持导入导出）。
     PhraseUser,
+    /// 用户短语的一个分库（`phraseLibs.*`，增删改同「默认」，写的是分库文件），见 `phrase_libs`。
+    /// 不是独立的类别入口：中栏「用户短语」下选中某个分库时的类别。
+    PhraseLib,
     /// 用户词库（按方案·分页）。
     UserDict,
     /// 用户分库（按方案·分页，增删改同主词库，写的是分库文件）。不是独立的类别入口：中栏
@@ -269,7 +272,7 @@ pub struct WordRow {
     /// 字符集分类专用：**默认类**（读 `builtin`）。默认类不能删、范围只读，只能
     /// 「恢复默认」；反之是用户自建类，右键有「删除」。
     pub class_builtin: bool,
-    /// 系统词库：分组（已按来源归好；主库为「主词库」）。
+    /// 系统词库：分组（已按来源归好；主库为「主词库」）。系统短语：所属短语组 id。
     pub group: String,
     /// 系统词库：能不能关（主库与方案设为必选的不能）。
     pub togglable: bool,
@@ -289,16 +292,19 @@ impl WordRow {
                 text: s("symbols"),
                 ..Default::default()
             },
-            WordCategory::PhraseSystem | WordCategory::PhraseUser => WordRow {
-                code: s("code"),
-                text: s("text"),
-                weight: i("weight"),
-                position: i("position"),
-                enabled: b("enabled"),
-                is_system: b("isSystem"),
-                overrides_system: b("overridesSystem"),
-                ..Default::default()
-            },
+            WordCategory::PhraseSystem | WordCategory::PhraseUser | WordCategory::PhraseLib => {
+                WordRow {
+                    code: s("code"),
+                    text: s("text"),
+                    weight: i("weight"),
+                    position: i("position"),
+                    enabled: b("enabled"),
+                    is_system: b("isSystem"),
+                    overrides_system: b("overridesSystem"),
+                    group: s("group"),
+                    ..Default::default()
+                }
+            }
             WordCategory::UserDict | WordCategory::UserLib => WordRow {
                 code: s("code"),
                 text: s("text"),
@@ -1028,6 +1034,36 @@ const SPEC_PHRASE_USER: CategorySpec = CategorySpec {
         remove: "phrase.remove",
         clear: "phrase.resetDefault",
         set_enabled: "phrase.setEnabled",
+        ..RpcNames::EMPTY
+    },
+};
+
+/// 用户短语分库：列与操作同用户短语，写的是分库文件（`phraseLibs.*`，分库名由 `scoped_params` 带上）。
+/// 导入导出与「复制为一键导入文本」只属于「默认」；分库的文件手改后会被自动重载。
+const SPEC_PHRASE_LIB: CategorySpec = CategorySpec {
+    category: WordCategory::PhraseLib,
+    title: "用户短语",
+    scoped_by_schema: false,
+    paged: true,
+    searchable: true,
+    client_search: false,
+    columns: COLS_PHRASE,
+    ops: OpFlags {
+        add: true,
+        edit: true,
+        remove: true,
+        clear: true,
+        set_enabled: true,
+        multi_select: true,
+        ..OpFlags::NONE
+    },
+    rpc: RpcNames {
+        list: "phraseLibs.entries",
+        add: "phraseLibs.add",
+        update: "phraseLibs.update",
+        remove: "phraseLibs.remove",
+        clear: "phraseLibs.clear",
+        set_enabled: "phraseLibs.setEntryEnabled",
         ..RpcNames::EMPTY
     },
 };
@@ -1799,7 +1835,7 @@ impl CategorySpec {
             WordCategory::SysEntries => 2.0,
             // 并排按钮的类别：除按钮本身外，右侧还要给竖向滚动条留出约 14px——滚动条浮在
             // 内容上，不留就会压住最右那枚按钮。用户短语是「启用 + 编辑 + 删除」。
-            WordCategory::PhraseUser => 1.75,
+            WordCategory::PhraseUser | WordCategory::PhraseLib => 1.75,
             // 「转正」「删除」两枚。
             WordCategory::Temp => 1.7,
             // 「编辑」「撤销」两枚。
@@ -1814,6 +1850,7 @@ pub fn spec_for(cat: WordCategory) -> &'static CategorySpec {
     match cat {
         WordCategory::PhraseSystem => &SPEC_PHRASE_SYSTEM,
         WordCategory::PhraseUser => &SPEC_PHRASE_USER,
+        WordCategory::PhraseLib => &SPEC_PHRASE_LIB,
         WordCategory::UserDict => &SPEC_USERDICT,
         WordCategory::UserLib => &SPEC_USERLIB,
         WordCategory::Temp => &SPEC_TEMP,

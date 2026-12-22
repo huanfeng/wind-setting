@@ -21,6 +21,7 @@ mod config;
 mod correction_ui;
 mod custom_hide;
 mod dialogs;
+mod dict_url_import;
 mod dict_window;
 mod dota2_compat;
 mod file_assoc;
@@ -959,6 +960,10 @@ fn route_protocol(raw: &str, state: &Rc<RefCell<state::AppState>>) {
                 // 句柄交给对话框，确认 / 取消后随待导入项释放即删；预览失败时在后台线程里
                 // drop 即删（见 schema_url_import）。
                 state::AppState::start_schema_download(state, req.url);
+            } else if req.kind == "phrases" {
+                st.clear_pending_theme_import();
+                st.hide_protocol_theme_dialog();
+                state::AppState::start_phrases_download(state, req);
             } else {
                 st.clear_pending_theme_import();
                 st.hide_protocol_theme_dialog();
@@ -1055,6 +1060,40 @@ mod tests {
             Some((
                 ToastKind::Info,
                 "收到主题导入请求，请确认来源后导入".to_string()
+            ))
+        );
+    }
+
+    /// 短语组链接：官方域起后台下载，不切页；非官方域、缺 id 在发请求前拒掉。
+    #[test]
+    fn route_protocol_phrases_downloads_from_official_host_only() {
+        let err = |url: &str| {
+            let state = Rc::new(RefCell::new(state::AppState::empty()));
+            route_protocol(url, &state);
+            let fb = state.borrow().feedback.get();
+            match fb {
+                Some((ToastKind::Error, m)) => m,
+                other => panic!("应报错，实得 {other:?}"),
+            }
+        };
+        assert_eq!(
+            err("windinput://import/phrases?url=https://evil.com/a.toml&id=a"),
+            "短语组链接必须来自 windinput.com 官方域名"
+        );
+        assert_eq!(
+            err("windinput://import/phrases?url=https://market.windinput.com/a"),
+            "链接缺少短语组 id，没有安装"
+        );
+        let state = Rc::new(RefCell::new(state::AppState::empty()));
+        route_protocol(
+            "windinput://import/phrases?url=https%3A%2F%2Fmarket.windinput.com%2Fapi%2Fv1%2Fpackages%2Fcmds%2Fdownload.wpkg&id=cmds&v=1",
+            &state,
+        );
+        assert_eq!(
+            state.borrow().feedback.get(),
+            Some((
+                ToastKind::Info,
+                "正在下载短语组，完成后在词库窗确认安装".to_string()
             ))
         );
     }

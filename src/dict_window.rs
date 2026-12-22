@@ -290,10 +290,33 @@ mod tests {
         let labels = right_click(&mut tree, side.x + 60, side.y + 10 + 26 + item_h / 2);
         assert_eq!(labels, ["打开数据目录"]);
 
-        // 中栏第一项（系统短语）：上内边距 10 + 栏顶 28 + 间距 4 之后的第一行。系统短语只读，
-        // 没有编辑与导入导出，只剩打开数据目录。
-        let labels = right_click(&mut tree, nav.x + 60, nav.y + 10 + 28 + 4 + item_h / 2);
-        assert_eq!(labels, ["打开数据目录"]);
+        // 中栏从上到下：「用户短语」标题（26 高）、默认（行高 30、行距 1）、再是「系统短语」。
+        // 上内边距 10 + 栏顶 28 + 间距 4 之后开始。
+        let (head_h, row_h) = (26, 30);
+        let top = nav.y + 10 + 28 + 4;
+        let labels = right_click(&mut tree, nav.x + 60, top + head_h / 2);
+        assert_eq!(labels, ["新建短语分库…"]);
+        let main_y = top + head_h + 1;
+        let labels = right_click(&mut tree, nav.x + 60, main_y + row_h / 2);
+        assert_eq!(
+            labels,
+            [
+                "设置…",
+                "停用",
+                "─",
+                "新建短语分库…",
+                "─",
+                "编辑文件",
+                "导入…",
+                "导出…",
+                "─",
+                "打开数据目录"
+            ]
+        );
+        // 这一刻中栏还没取到分库（取列表在首次重载里），「系统短语」紧跟在「默认」之后
+        let sys_y = main_y + row_h + 1;
+        let labels = right_click(&mut tree, nav.x + 60, sys_y + head_h / 2);
+        assert_eq!(labels, ["从文件导入短语组…"]);
         unsafe { std::env::remove_var("WIND_RPC_MOCK") };
     }
 

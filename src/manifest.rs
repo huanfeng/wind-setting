@@ -7969,6 +7969,7 @@ mod tests {
 
     fn si(id: &str, kind: &str) -> SchemaInfo {
         SchemaInfo {
+            phrases_off: false,
             id: id.to_string(),
             name: format!("{id}名"),
             kind: kind.to_string(),

@@ -776,6 +776,7 @@ mod tests {
 
     fn si(id: &str, kind: &str, scheme: &str) -> SchemaInfo {
         SchemaInfo {
+            phrases_off: false,
             id: id.into(),
             name: id.into(),
             kind: kind.into(),

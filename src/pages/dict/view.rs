@@ -364,6 +364,20 @@ fn build_toolbar(mgr: &DictManagerState) -> Element {
             spec.ops.add && (spec.category != WordCategory::Emoji || v_add.emoji.has_table())
         });
 
+    // 短语组的设置（开关、生效方案、来源、恢复默认、删除）收进对话框，不占表格上方的位置。
+    let (m_ps, v_ps) = (mgr.clone(), mgr.clone());
+    let pgroup_settings = Element::button("设置…")
+        .small()
+        .outline_soft()
+        .on_click(move |_| {
+            if m_ps.pgroup_open() {
+                m_ps.open_pgroup_settings();
+            } else {
+                m_ps.open_plib_settings();
+            }
+        })
+        .visible_when(move || v_ps.pgroup_open() || v_ps.plib_pane_active());
+
     // 批量：全部转正（temp）/ 清空（dict/temp/freq/shadow）/ 恢复默认（phrase）
     let m_pa = mgr.clone();
     let v_pa = mgr.clone();
@@ -418,7 +432,9 @@ fn build_toolbar(mgr: &DictManagerState) -> Element {
             let items = m_bt.batch_menu_items();
             ctx.show_dropdown_menu(ctx.bounds(), items);
         })
-        .visible_when(move || e_bt.selected_count.get() > 0 && !v_bt.batch_actions().is_empty());
+        // 类别有批量动作就一直摆着，没勾选时置灰；勾了才亮，免得工具栏随勾选跳动。
+        .enabled_when(move || e_bt.selected_count.get() > 0)
+        .visible_when(move || !v_bt.batch_actions().is_empty());
 
     // 临时词库筛选（t63）：次数上限 + 闲置天数。筛选生效时「清空」只删筛选结果。
     let v_tf = mgr.clone();
@@ -453,7 +469,8 @@ fn build_toolbar(mgr: &DictManagerState) -> Element {
         .small()
         .outline_soft()
         .on_click(move |_| m_reset.request_reset_default())
-        .visible_when(move || v_reset.current_spec().ops.reset_default);
+        // 它清的是全部系统短语的调整；看某个短语组时不出，免得以为只清这一组
+        .visible_when(move || v_reset.current_spec().ops.reset_default && !v_reset.pgroup_open());
 
     // 导入/导出入口在标题行（见 build_page_for 的 title_row），工具栏不再放置。
 
@@ -530,6 +547,7 @@ fn build_toolbar(mgr: &DictManagerState) -> Element {
         .spacing(8)
         .padding_xy(0, 2)
         .child(add)
+        .child(pgroup_settings)
         .child(promote_all)
         .child(batch)
         .child(delete_selected)
@@ -2344,6 +2362,7 @@ mod tests {
     fn nav_switch_and_back_rebuilds_table_with_data() {
         let mgr = DictManagerState::new();
         *mgr.schemas.borrow_mut() = vec![SchemaInfo {
+            phrases_off: false,
             id: "wb".into(),
             name: "五笔".into(),
             kind: "codetable".into(),
@@ -2408,6 +2427,7 @@ mod tests {
     fn deep_link_lands_on_shadow_tab_across_layout_frames() {
         let mgr = DictManagerState::new();
         *mgr.schemas.borrow_mut() = vec![SchemaInfo {
+            phrases_off: false,
             id: "wb".into(),
             name: "五笔".into(),
             kind: "codetable".into(),

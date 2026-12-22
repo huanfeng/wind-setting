@@ -156,6 +156,10 @@ fn is_bulk_method(method: &str) -> bool {
             | "dict.encodeWords"
             // 导入为分库：解析整份文件、出码（纯词列表）后整写一个分库文件
             | "userDicts.importAs"
+            // 短语组：整份解析预览 / 整写
+            | "phraseGroups.import"
+            | "phraseGroups.update"
+            | "phraseGroups.preview"
             | "backup.create"
             | "backup.inspect"
             | "backup.restore"
@@ -396,6 +400,18 @@ pub fn listen_events(mut on_event: impl FnMut(CoreEvent)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phrase_group_bulk_methods_use_long_timeout() {
+        for m in [
+            "phraseGroups.import",
+            "phraseGroups.update",
+            "phraseGroups.preview",
+        ] {
+            assert_eq!(timeout_for(m), BULK_TIMEOUT, "{m}");
+        }
+        assert_eq!(timeout_for("phraseGroups.list"), CALL_TIMEOUT);
+    }
 
     #[test]
     fn sync_command_outlasts_core_link_wait_and_command_timeout() {
@@ -2923,8 +2939,8 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
             { "code": "dd", "text": "（＾＿＾）", "position": 0, "weight": 1000, "enabled": false, "isSystem": false }
         ]),
         "phrase.listSystem" => json!([
-            { "code": "rq", "text": "$date", "weight": 1000, "position": 0, "enabled": true, "isSystem": true },
-            { "code": "dd", "text": "（＾＿＾）", "weight": 1000, "position": 0, "enabled": false, "isSystem": true }
+            { "code": "rq", "text": "$date", "weight": 1000, "position": 0, "enabled": true, "isSystem": true, "group": "datetime" },
+            { "code": "dd", "text": "（＾＿＾）", "weight": 1000, "position": 0, "enabled": false, "isSystem": true, "group": "symbols" }
         ]),
         "phrase.listUser" => json!({ "items": [
             { "code": "bj", "text": "北京", "weight": 1000, "position": 0, "enabled": true, "isSystem": false },
@@ -3236,6 +3252,7 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
                 (_, "phrases") => "phrases.dict.yaml".into(),
                 (_, "quick_format") => "quick_format.toml".into(),
                 (_, "user_dict") => format!("{}/dicts/{}.dict.yaml", s("schemaId"), s("name")),
+                (_, "phrase_lib") => format!("phrases/{}.phrases.dict.yaml", s("name")),
                 (_, "temp") => format!("{}/temp.dict.yaml", s("schemaId")),
                 (_, "freq") => format!("{}/freq.table.yaml", s("schemaId")),
                 (_, "charsets") => format!("charsets/{}.yaml", s("key")),
@@ -3280,6 +3297,66 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
                   "issues": [{ "kind": "bad_lines", "lines": 1 }] }
             ])
         }
+        // 短语组：两个随包的（日期时间默认关、不在五笔生效）、一个本地的、一个市场装的（本地改过、
+        // 含运行指令、开关与默认不同）。
+        "phraseGroups.list" => json!([
+            { "id": "datetime", "label": "日期时间", "layer": "builtin", "enabled": false,
+              "offSchemas": ["wubi86"], "defaultEnabled": false, "defaultOffSchemas": ["wubi86"],
+              "entries": 4, "effects": 0, "file": "phrases/datetime.phrases.toml",
+              "modified": false, "shadowsBuiltin": false },
+            { "id": "symbols", "label": "符号", "layer": "builtin", "enabled": true,
+              "offSchemas": [], "defaultEnabled": true, "defaultOffSchemas": [],
+              "entries": 6, "effects": 0, "file": "phrases/symbols.phrases.toml",
+              "modified": false, "shadowsBuiltin": false },
+            { "id": "my-phrases", "label": "我的短语", "layer": "user", "enabled": true,
+              "offSchemas": [], "defaultEnabled": true, "defaultOffSchemas": [],
+              "entries": 3, "effects": 0, "file": "data/phrases/my-phrases.phrases.toml",
+              "modified": false, "shadowsBuiltin": false },
+            { "id": "cmds", "label": "常用命令", "layer": "user", "enabled": false,
+              "offSchemas": ["wubi86"], "defaultEnabled": true, "defaultOffSchemas": [],
+              "entries": 5, "effects": 2, "file": "data/phrases/cmds.phrases.toml",
+              "origin": { "kind": "market", "marketId": "cmds", "version": "1.0",
+                          "sha256": "", "url": "https://market.windinput.com/api/v1/packages/cmds/download.wpkg" },
+              "modified": true, "shadowsBuiltin": false }
+        ]),
+        "phraseGroups.preview" => json!({
+            "label": "常用命令", "entries": 5, "effects": 2,
+            "examples": [
+                { "code": "ie", "text": "$[open(https://example.com)]", "functions": ["open"] },
+                { "code": "sh", "text": "$[proc.run(calc)]", "functions": ["proc.run"] }
+            ]
+        }),
+        "phraseGroups.import" => json!({
+            "id": params.get("id").and_then(|v| v.as_str()).unwrap_or("new-set"),
+            "entries": 5
+        }),
+        "phraseGroups.update" => json!({ "entries": 5 }),
+        // 用户短语分库：一个启用的、一个停用且在五笔不生效的。
+        "phraseLibs.list" => json!([
+            { "name": "工作", "enabled": true, "offSchemas": [], "entries": 2,
+              "file": "phrases/工作.phrases.dict.yaml", "broken": false },
+            { "name": "邮箱", "enabled": false, "offSchemas": ["wubi86"], "entries": 1,
+              "file": "phrases/邮箱.phrases.dict.yaml", "broken": false }
+        ]),
+        "phraseLibs.defaults" => json!({ "enabled": true, "offSchemas": ["pinyin"] }),
+        "phraseLibs.entries" => json!({ "items": [
+            { "code": "gs", "text": "公司地址", "weight": 1800, "position": 0, "enabled": true, "isSystem": false },
+            { "code": "yx", "text": "me@example.com", "weight": 1700, "position": 0, "enabled": false, "isSystem": false }
+        ], "total": 2 }),
+        "phraseLibs.create"
+        | "phraseLibs.rename"
+        | "phraseLibs.delete"
+        | "phraseLibs.setEnabled"
+        | "phraseLibs.setScope"
+        | "phraseLibs.add"
+        | "phraseLibs.update"
+        | "phraseLibs.remove"
+        | "phraseLibs.setEntryEnabled"
+        | "phraseLibs.clear" => json!({ "ok": true }),
+        "phraseGroups.setEnabled"
+        | "phraseGroups.setScope"
+        | "phraseGroups.reset"
+        | "phraseGroups.delete" => json!({ "ok": true }),
         "userDicts.entries" => json!({ "items": [
             { "code": "yzwg", "text": "一针见血", "weight": 0, "enabled": true },
             { "code": "ggtt", "text": "一五一十", "weight": 0, "enabled": true }
@@ -3467,6 +3544,7 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
         // 整机备份（P4 契约）。
         "backup.create" | "backup.inspect" => json!({
             "path": "C:/tmp/backup.zip",
+            "sections": { "config": 1, "dict": 1, "phrase": 1 },
             "manifest": { "format": "windinput-bundle", "kind": "backup", "spec_version": 1,
                           "app_version": "0.0.0", "platform": "windows", "created_at": "2026-07-13T00:00:00+08:00",
                           "contents": [

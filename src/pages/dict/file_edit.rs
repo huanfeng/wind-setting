@@ -120,6 +120,9 @@ impl DictManagerState {
         if let (Some(id), Some(name)) = (self.current_schema_id(), self.selected_lib()) {
             return Some(super::user_libs::lib_edit_target(&id, &name));
         }
+        if let Some(name) = self.selected_plib() {
+            return Some(super::phrase_libs::plib_edit_target(&name));
+        }
         edit_target(self.current_category(), self.current_schema_id().as_deref())
     }
 

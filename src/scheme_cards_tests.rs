@@ -3,6 +3,7 @@ use serde_json::json;
 
 fn schema(id: &str, kind: &str, scheme: &str, hidden: bool) -> SchemaInfo {
     SchemaInfo {
+        phrases_off: false,
         id: id.into(),
         name: format!("名-{id}"),
         kind: kind.into(),

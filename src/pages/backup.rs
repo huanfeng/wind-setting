@@ -30,6 +30,7 @@ pub struct BackupState {
     pub sec_stats: Signal<bool>,
     pub sec_schemas: Signal<bool>,
     pub sec_themes: Signal<bool>,
+    pub sec_extensions: Signal<bool>,
     pub sec_state: Signal<bool>,
     /// 待还原的备份包路径（inspect 确认后执行）。
     pending_restore_path: Rc<RefCell<Option<std::path::PathBuf>>>,
@@ -42,7 +43,7 @@ impl Default for BackupState {
     }
 }
 
-/// 「数据」勾选项对应的还原段，须与 core `backup_cli::RESTORE_SECTIONS` 里的用户数据段一致。
+/// 「数据」勾选项对应的还原段，须与 core `wind_transfer::backup::SECTIONS` 里的用户数据段一致。
 const DATA_SECTIONS: &[&str] = &[
     "dict",
     "temp",
@@ -67,6 +68,7 @@ impl BackupState {
             sec_stats: signal(true),
             sec_schemas: signal(true),
             sec_themes: signal(true),
+            sec_extensions: signal(true),
             sec_state: signal(true),
             pending_restore_path: Rc::new(RefCell::new(None)),
             feedback: signal(None),
@@ -148,6 +150,7 @@ impl BackupState {
                             state.sec_stats,
                             state.sec_schemas,
                             state.sec_themes,
+                            state.sec_extensions,
                             state.sec_state,
                         ] {
                             s.set(true);
@@ -170,40 +173,25 @@ impl BackupState {
                 .unwrap_or("未知")
                 .to_string()
         };
-        let mut config = 0usize;
-        let mut data = 0usize;
-        let mut schemas = 0usize;
-        let mut themes = 0usize;
-        let mut stats = 0usize;
-        let mut state_n = 0usize;
-        if let Some(contents) = m.and_then(|m| m.get("contents")).and_then(|c| c.as_array()) {
-            for e in contents {
-                match e.get("type").and_then(|t| t.as_str()).unwrap_or("") {
-                    "config" | "compat" => config += 1,
-                    "assoc_history" => data += 1, // core 还原时归 freq 段
-                    // 用户分库文件与分库开关：还原时归 dict 段
-                    "user_dict_file" | "user_dicts_meta" => data += 1,
-                    t if DATA_SECTIONS.contains(&t) => data += 1,
-                    "schema_file" | "schema_override_file" => schemas += 1,
-                    "theme_file" => themes += 1,
-                    "stats" | "stats_meta" => stats += 1,
-                    "state" => state_n += 1,
-                    _ => {}
-                }
-            }
-        }
+        // 各段条目数由 core 按还原段算好
+        let n = |keys: &[&str]| -> u64 {
+            keys.iter()
+                .filter_map(|k| v.get("sections")?.get(*k)?.as_u64())
+                .sum()
+        };
         format!(
-            "来源 v{} · {} · 创建于 {}\n配置 {} · 数据 {} · 方案文件 {} · 主题文件 {} · 统计 {} · 界面状态 {}\n\n\
+            "来源 v{} · {} · 创建于 {}\n配置 {} · 数据 {} · 方案文件 {} · 主题文件 {} · 扩展文件 {} · 统计 {} · 界面状态 {}\n\n\
              合并保留本地已有内容；替换以备份为准覆盖。",
             s("app_version"),
             s("platform"),
             s("created_at"),
-            config,
-            data,
-            schemas,
-            themes,
-            stats,
-            state_n,
+            n(&["config"]),
+            n(DATA_SECTIONS),
+            n(&["schemas"]),
+            n(&["themes"]),
+            n(&["extensions"]),
+            n(&["stats"]),
+            n(&["state"]),
         )
     }
 
@@ -215,6 +203,7 @@ impl BackupState {
             (self.sec_stats.get(), &["stats"][..]),
             (self.sec_schemas.get(), &["schemas"][..]),
             (self.sec_themes.get(), &["themes"][..]),
+            (self.sec_extensions.get(), &["extensions"][..]),
             (self.sec_state.get(), &["state"][..]),
         ];
         if picks.iter().all(|(on, _)| *on) {
@@ -305,7 +294,7 @@ pub fn build_backup_section(state: &BackupState) -> Element {
         vec![
             setting_row(
                 "创建备份",
-                Some("打包配置、词库数据、用户方案与主题为 zip 备份包"),
+                Some("打包配置、词库与短语（含分库）、用户方案、主题与扩展为 zip 备份包"),
                 create_ctl,
             ),
             setting_row(
@@ -369,6 +358,7 @@ pub fn build_backup_restore_dialog(state: &BackupState) -> Element {
         .child(checks_row(vec![
             ("用户方案", state.sec_schemas),
             ("主题", state.sec_themes),
+            ("扩展", state.sec_extensions),
             ("界面状态", state.sec_state),
         ]))
         .child(
@@ -403,48 +393,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn inspect_summary_counts_types() {
-        let v = json!({ "manifest": {
-            "app_version": "1.0.0", "platform": "windows", "created_at": "2026-07-13",
-            "contents": [
-                { "type": "config", "path": "config/config.toml" },
-                { "type": "compat", "path": "config/compat.toml" },
-                { "type": "dict", "path": "userdata/user_words/wb.wdict" },
-                { "type": "freq", "path": "userdata/freq/wb.jsonl" },
-                { "type": "assoc_history", "path": "userdata/assoc_history/wb.jsonl" },
-                { "type": "common_chars", "path": "userdata/common_chars.jsonl" },
-                { "type": "quick_format", "path": "userdata/quick_format.yaml" },
-                { "type": "completion", "path": "userdata/completions.jsonl" },
-                { "type": "charset", "path": "charsets/cjk.yaml" },
-                { "type": "schema_file", "path": "schemas/my.schema.toml" },
-                { "type": "schema_override_file", "path": "schema_overrides/my.toml" },
-                { "type": "stats", "path": "userdata/stats.jsonl" },
-                { "type": "stats_meta", "path": "userdata/stats_meta.json" }
-            ]
-        }});
+    fn inspect_summary_sums_core_section_counts() {
+        let v = json!({
+            "manifest": {
+                "app_version": "1.0.0", "platform": "windows", "created_at": "2026-07-13",
+                "contents": []
+            },
+            "sections": {
+                "config": 2, "dict": 3, "phrase": 4, "schemas": 2, "extensions": 5, "stats": 1
+            }
+        });
         let msg = BackupState::format_inspect_summary(&v);
-        assert!(msg.contains("v1.0.0"));
-        // compat 并入「配置」计数，schema_override_file 并入「方案文件」计数——
-        // 二者与 config/schema_file 是同一还原范围（见 wind-transfer::backup::section_of）。
-        assert!(msg.contains("配置 2"), "{msg}");
-        assert!(msg.contains("数据 7"), "{msg}");
-        assert!(msg.contains("方案文件 2"), "{msg}");
-        assert!(msg.contains("统计 2"));
-    }
-
-    /// 用户分库文件与分库开关文件计入「数据」（还原段归 dict，见 core `section_of`）。
-    #[test]
-    fn inspect_summary_counts_user_dict_libraries_as_data() {
-        let v = json!({ "manifest": {
-            "app_version": "1.0.0", "platform": "windows", "created_at": "2026-10-16",
-            "contents": [
-                { "type": "dict", "path": "userdata/user_words/wb.wdict" },
-                { "type": "user_dict_file", "path": "data/wb/dicts/成语.dict.yaml" },
-                { "type": "user_dicts_meta", "path": "data/wb/dicts.toml" }
-            ]
-        }});
-        let msg = BackupState::format_inspect_summary(&v);
-        assert!(msg.contains("数据 3"), "{msg}");
+        for want in [
+            "v1.0.0",
+            "配置 2",
+            "数据 7",
+            "方案文件 2",
+            "主题文件 0",
+            "扩展文件 5",
+            "统计 1",
+        ] {
+            assert!(msg.contains(want), "缺「{want}」：{msg}");
+        }
     }
 
     #[test]

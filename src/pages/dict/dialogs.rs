@@ -47,6 +47,10 @@ pub fn build_dict_dialogs(mgr: &DictManagerState) -> Element {
         .child(super::charset_new::build_charset_create_dialog(mgr))
         .child(super::stats_dialog::build_stats_dialog(mgr))
         .child(super::sys_cats::build_sys_info_dialog(mgr))
+        .child(super::phrase_groups_view::build_confirm_dialog(mgr))
+        .child(super::phrase_groups_view::build_settings_dialog(mgr))
+        .child(super::phrase_libs_view::build_prompt_dialog(mgr))
+        .child(super::phrase_libs_view::build_settings_dialog(mgr))
 }
 
 /// 对话框标题：固定文案或随状态变化的信号。
@@ -472,7 +476,7 @@ fn position_field(mgr: &DictManagerState) -> Element {
     let is_phrase = move || {
         matches!(
             vis.current_category(),
-            super::spec::WordCategory::PhraseUser
+            super::spec::WordCategory::PhraseUser | super::spec::WordCategory::PhraseLib
         )
     };
     let hint_vis = is_phrase.clone();

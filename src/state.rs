@@ -40,6 +40,8 @@ pub struct SchemaInfo {
     /// 显示），词库页与统计页要保留（它们各有独立的用户词库与词频记账）。在这里按显示
     /// 需求过滤的话，一个消费点的口径就成了所有消费点的口径。
     pub hidden: bool,
+    /// 方案自己关了短语（core `[phrases] enabled = false`，如英文）。取反存，缺省 = 加载短语。
+    pub phrases_off: bool,
 }
 
 /// 一个主题条目（theme.list 返回），与画廊格子同一个类型。
@@ -739,6 +741,8 @@ pub struct AppState {
     theme_download_task: Cell<Option<(crate::net_task::TaskId, ThemeDlOwner)>>,
     /// 在途的协议方案包下载任务号；非空时拒绝再起一个（方案包最大 64 MB，不叠着下）。
     schema_download_task: Cell<Option<crate::net_task::TaskId>>,
+    /// 在途的协议短语组下载任务号；非空时拒绝再起一个。
+    phrases_download_task: Cell<Option<crate::net_task::TaskId>>,
     /// 「正在下载方案包」对话框。协议导入没有别的界面可挂取消按钮，慢网下要给个出口。
     pub schema_download_visible: Signal<bool>,
     /// 后台网络任务（HTTP 下载）。`main()` 在 App 构建期接上 channel。
@@ -1307,6 +1311,7 @@ impl AppState {
             theme_download_idle: signal(true),
             theme_download_task: Cell::new(None),
             schema_download_task: Cell::new(None),
+            phrases_download_task: Cell::new(None),
             schema_download_visible: signal(false),
             net: net.clone(),
             tab: signal(0),
@@ -1318,7 +1323,11 @@ impl AppState {
             feedback: signal(None),
             conflict: signal(String::new()),
             schema_mgr,
-            dict_mgr: DictManagerState::new(),
+            dict_mgr: {
+                let m = DictManagerState::new();
+                m.set_pgroup_net(net.clone());
+                m
+            },
             pending_dict_window: Cell::new(false),
             pending_main_window: Cell::new(false),
             ui_tx: RefCell::new(None),
@@ -2566,6 +2575,55 @@ impl AppState {
             },
         );
         st.schema_download_task.set(Some(task));
+    }
+
+    /// 协议 `windinput://import/phrases`：后台下载短语组，完成后打开词库窗的「命令短语」域
+    /// 弹安装（或更新）确认框。非官方域在发请求前拒掉。
+    pub fn start_phrases_download(
+        app: &Rc<RefCell<AppState>>,
+        req: crate::protocol::ProtocolRequest,
+    ) {
+        let st = app.borrow();
+        if st.phrases_download_task.get().is_some() {
+            st.notify_err("上一个短语组还在下载，请稍候再试");
+            return;
+        }
+        if let Err(e) = crate::schema_url_import::check_official_url_as(&req.url, "短语组") {
+            st.notify_err(e);
+            return;
+        }
+        if req.id.trim().is_empty() {
+            st.notify_err("链接缺少短语组 id，没有安装");
+            return;
+        }
+        st.feedback.set(Some((
+            ToastKind::Info,
+            "正在下载短语组，完成后在词库窗确认安装".to_string(),
+        )));
+        let pkg = crate::pages::dict::market_shared::MarketPkg {
+            id: req.id,
+            version: req.version,
+            url: req.url.clone(),
+            name: req.name,
+        };
+        let url = req.url;
+        let app_done = app.clone();
+        let task = st.net.spawn(
+            move |cancel| crate::dict_url_import::download_dict(&url, cancel),
+            move |res| {
+                let st = app_done.borrow();
+                st.phrases_download_task.set(None);
+                match res {
+                    Some(Ok(content)) => {
+                        st.dict_mgr.open_pgroup_install(pkg, content);
+                        st.request_dict_window(true);
+                    }
+                    Some(Err(e)) => st.notify_err(e),
+                    None => st.notify_err("下载线程异常中断"),
+                }
+            },
+        );
+        st.phrases_download_task.set(Some(task));
     }
 
     pub fn set_pending_theme_import(&self, url: String, name: String, id: String, version: String) {
@@ -4279,6 +4337,10 @@ pub(crate) fn load_schemas() -> Vec<SchemaInfo> {
                         kind,
                         scheme,
                         hidden,
+                        phrases_off: s
+                            .get("phrasesEnabled")
+                            .and_then(|v| v.as_bool())
+                            .is_some_and(|on| !on),
                     })
                 })
                 .collect()
@@ -5497,6 +5559,7 @@ mod tests {
 
     fn si(id: &str, kind: &str) -> SchemaInfo {
         SchemaInfo {
+            phrases_off: false,
             id: id.to_string(),
             name: id.to_string(),
             kind: kind.to_string(),
@@ -6927,6 +6990,7 @@ mod tests {
             degradation: Value::Object(Default::default()),
             capabilities_value: Value::Object(Default::default()),
             schemas: vec![SchemaInfo {
+                phrases_off: false,
                 id: "wb".into(),
                 name: "五笔86".into(),
                 kind: "codetable".into(),
