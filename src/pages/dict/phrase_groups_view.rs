@@ -6,13 +6,13 @@ use windui::prelude::*;
 use super::category_nav::NavNode;
 use super::market_shared::UpdateView;
 use super::phrase_groups::{PGroupInfo, nav_subtitle, origin_text};
-use super::sidebar::{SIDE_PAD, selectable};
+use super::sidebar::SIDE_PAD;
 use super::state::DictManagerState;
+use super::widgets::{
+    NAV_ROW_PAD_X, NavCheck, card_row, card_text, live_checkbox, live_settings_dialog,
+    nav_check_row,
+};
 use crate::state::SchemaInfo;
-
-const NAV_ROW_H: i32 = 30;
-const ROW_PAD_X: i32 = 10;
-const CARD_LABEL_W: i32 = 72;
 
 /// 没有短语组时中栏的说明。
 const EMPTY_NOTE: &str = "还没有短语组。可从市场安装，或从 .toml 文件导入。";
@@ -25,7 +25,7 @@ pub(crate) fn empty_note() -> Element {
         .fg_role(Role::TextMuted)
         .width_match()
         .max_lines(3)
-        .padding_xy(ROW_PAD_X, 6)
+        .padding_xy(NAV_ROW_PAD_X, 6)
 }
 
 /// 「系统短语」下的一个短语组行：勾选框 + 显示名 + 副文字。
@@ -33,68 +33,28 @@ pub(crate) fn nav_row(mgr: &DictManagerState, id: &str) -> Element {
     let Some(d) = mgr.pgroups.list.get().into_iter().find(|d| d.id == id) else {
         return Element::leaf().height(0);
     };
-    let (m_sel, m_click, m_menu) = (mgr.clone(), mgr.clone(), mgr.clone());
+    let (m_sel, m_click, m_menu, m_on) = (mgr.clone(), mgr.clone(), mgr.clone(), mgr.clone());
     let node = NavNode::PhraseGroup(d.id.clone());
-    let (id_click, id_menu) = (d.id.clone(), d.id.clone());
-    let on = signal(d.enabled);
-    let (m_on, id_on) = (mgr.clone(), d.id.clone());
+    let n_menu = node.clone();
+    let (id_click, id_on) = (d.id.clone(), d.id.clone());
     let update = matches!(
         mgr.pgroup_update_view(&d.id),
         Some(UpdateView::Available(_))
     );
     // 行内只留名称与条数，其余（来源、版本、修改、运行指令）放悬停提示里。
-    let sub = nav_subtitle(&d, update);
-    selectable(
-        NAV_ROW_H,
+    nav_check_row(
+        NavCheck {
+            tip: format!("{}\n{}", d.label, nav_subtitle(&d, update)),
+            label: d.label,
+            enabled: d.enabled,
+            warn: false,
+            count: d.entries,
+        },
         move || m_sel.is_nav_selected(&node),
         move || m_click.select_pgroup(&id_click),
-        move |active| {
-            let (m_on, id_on) = (m_on.clone(), id_on.clone());
-            Element::row()
-                .width_match()
-                .height(NAV_ROW_H)
-                .corner(7.0)
-                .cross(Align::Center)
-                .spacing(4)
-                .padding_xy(ROW_PAD_X, 0)
-                .tooltip(format!("{}\n{}", d.label, sub))
-                .child(
-                    Element::row().width(20).cross(Align::Center).child(
-                        Element::checkbox("", on)
-                            .small()
-                            .tooltip("启用")
-                            .on_toggle(move |_| {
-                                let next = !on.get();
-                                on.set(next);
-                                if !m_on.set_pgroup_enabled(&id_on, next) {
-                                    on.set(!next);
-                                }
-                            }),
-                    ),
-                )
-                .child(
-                    Element::label(d.label.clone())
-                        .font_size(12.5)
-                        .font_weight(500)
-                        .fg_role(if active {
-                            Role::Accent
-                        } else {
-                            Role::TextMuted
-                        })
-                        .weight(1.0)
-                        .max_lines(1)
-                        .truncate(Truncate::End)
-                        .height(17),
-                )
-                .child(
-                    Element::label(d.entries.to_string())
-                        .font_size(11.0)
-                        .fg_role(Role::TextDisabled)
-                        .max_lines(1),
-                )
-        },
+        move |on| m_on.set_pgroup_enabled(&id_on, on),
     )
-    .on_context_menu(move || m_menu.nav_menu_items(&NavNode::PhraseGroup(id_menu.clone())))
+    .on_context_menu(move || m_menu.nav_menu_items(&n_menu))
 }
 
 /// 中栏底栏：新建短语分库、导入短语组。
@@ -107,7 +67,7 @@ pub(crate) fn build_nav_footer(mgr: &DictManagerState) -> Element {
             Element::col()
                 .width_match()
                 .spacing(6)
-                .padding_xy(SIDE_PAD + ROW_PAD_X, 8)
+                .padding_xy(SIDE_PAD + NAV_ROW_PAD_X, 8)
                 .child(
                     Element::button("新建短语分库…")
                         .small()
@@ -194,28 +154,6 @@ impl DictManagerState {
 
 // ── 右栏信息卡 ───────────────────────────────────────────
 
-fn card_row(label: &str, value: Element) -> Element {
-    Element::row()
-        .width_match()
-        .cross(Align::Start)
-        .spacing(8)
-        .child(
-            Element::label(label)
-                .font_size(12.5)
-                .fg_role(Role::TextMuted)
-                .width(CARD_LABEL_W),
-        )
-        .child(value.weight(1.0))
-}
-
-fn card_text(text: impl Into<String>, role: Role) -> Element {
-    Element::label(text.into())
-        .font_size(12.5)
-        .fg_role(role)
-        .max_lines(3)
-        .width_match()
-}
-
 /// 生效方案的一个勾选框。
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ScopeCheck {
@@ -247,27 +185,26 @@ const PHRASES_OFF_TIP: &str =
     "该方案已关闭短语（方案配置 [phrases] enabled = false），这里的设置对它不起作用";
 
 /// 生效方案的勾选区：每项一个复选框，关了短语的方案置灰并带说明；`on_set(方案 id, 勾选)` 返回
-/// 是否写成功，失败时复选框退回。
+/// 是否写成功，失败时复选框退回。没有方案可选时是一行说明。
 pub(crate) fn scope_flow(
     checks: Vec<ScopeCheck>,
     on_set: impl Fn(&str, bool) -> bool + Clone + 'static,
 ) -> Element {
+    if checks.is_empty() {
+        return card_text("没有可选的方案", Role::TextMuted);
+    }
     let mut flow = Element::flow().width_match().spacing(14).run_spacing(4);
     for c in checks {
         let sig = signal(c.checked);
         let (sid, on_set) = (c.id.clone(), on_set.clone());
-        let mut cb = Element::checkbox(c.name, sig).small();
-        if c.phrases_off {
-            cb = cb.enabled(false).tooltip(PHRASES_OFF_TIP);
+        let cb = if c.phrases_off {
+            Element::checkbox(c.name, sig)
+                .small()
+                .enabled(false)
+                .tooltip(PHRASES_OFF_TIP)
         } else {
-            cb = cb.on_toggle(move |_| {
-                let next = !sig.get();
-                sig.set(next);
-                if !on_set(&sid, next) {
-                    sig.set(!next);
-                }
-            });
-        }
+            live_checkbox(c.name, sig, move |on| on_set(&sid, on))
+        };
         flow = flow.child(cb);
     }
     flow
@@ -319,26 +256,15 @@ fn build_settings_body(mgr: &DictManagerState) -> Element {
     let Some(d) = mgr.selected_pgroup() else {
         return Element::leaf().height(0);
     };
-    let on = signal(d.enabled);
     let (m_on, id_on) = (mgr.clone(), d.id.clone());
-    let enable = Element::checkbox("启用此短语组", on)
-        .small()
-        .on_toggle(move |_| {
-            let next = !on.get();
-            on.set(next);
-            if !m_on.set_pgroup_enabled(&id_on, next) {
-                on.set(!next);
-            }
-        });
-
-    let schemas = mgr.schemas.borrow().clone();
-    let checks = scope_checks(&schemas, &d.off_schemas);
-    let scope = if checks.is_empty() {
-        card_text("没有可选的方案", Role::TextMuted)
-    } else {
-        let (m, id) = (mgr.clone(), d.id.clone());
-        scope_flow(checks, move |sid, on| m.set_pgroup_scope(&id, sid, on))
-    };
+    let enable = live_checkbox("启用此短语组", signal(d.enabled), move |on| {
+        m_on.set_pgroup_enabled(&id_on, on)
+    });
+    let checks = scope_checks(&mgr.schemas.borrow(), &d.off_schemas);
+    let (m_sc, id_sc) = (mgr.clone(), d.id.clone());
+    let scope = scope_flow(checks, move |sid, on| {
+        m_sc.set_pgroup_scope(&id_sc, sid, on)
+    });
 
     let (m_rs, id_rs) = (mgr.clone(), d.id.clone());
     let deviates = d.deviates();
@@ -390,25 +316,13 @@ fn build_settings_body(mgr: &DictManagerState) -> Element {
 
 /// 「短语组设置」对话框（由工具栏的「设置…」或中栏右键打开），内容随 `card_epoch` 重建。
 pub(crate) fn build_settings_dialog(mgr: &DictManagerState) -> Element {
-    use super::dialogs::{dialog_body, dialog_footer, dialog_frame, dialog_header};
-    let m = mgr.clone();
-    let body = dialog_body().child(
-        Element::host_signal(mgr.pgroups.card_epoch, move |_| build_settings_body(&m))
-            .width_match(),
-    );
-    let visible = mgr.pgroups.settings_visible;
-    let footer = dialog_footer().child(Element::leaf().weight(1.0)).child(
-        Element::button("关闭")
-            .small()
-            .on_click(move |_| visible.set(false)),
-    );
-    let content = dialog_frame(
-        520,
-        dialog_header(mgr.pgroups.settings_title),
-        body,
-        Some(footer),
-    );
-    Element::dialog(visible, content)
+    let (g, m) = (&mgr.pgroups, mgr.clone());
+    live_settings_dialog(
+        g.settings_title,
+        g.settings_visible,
+        g.card_epoch,
+        move || build_settings_body(&m),
+    )
 }
 
 // ── 确认对话框 ───────────────────────────────────────────

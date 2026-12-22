@@ -260,20 +260,7 @@ impl DictManagerState {
             Some(id) => json!({ "schemaId": id }),
             None => json!({}),
         };
-        let path = match rpc::call_core("data.locate", &params) {
-            Ok(v) => v
-                .get("path")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            Err(e) => {
-                self.notify_err(&format!("找不到数据目录：{e}"));
-                return;
-            }
-        };
-        if let Err(e) = open_path(&path) {
-            self.notify_err(&format!("没能打开文件夹（{e}），目录在 {path}"));
-        }
+        self.open_located_dir(params, |base| base.to_path_buf());
     }
 
     /// 「刷新」：让 core 重读数据文件（文件没变只比指纹），再重取分库与列表。有文件变了才提示。

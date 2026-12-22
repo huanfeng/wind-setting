@@ -25,6 +25,7 @@ pub mod stats_dialog;
 pub mod sys_cats;
 pub mod user_libs;
 pub mod view;
+pub mod widgets;
 pub mod wordlist;
 
 pub use dialogs::build_dict_dialogs;

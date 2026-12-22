@@ -74,11 +74,15 @@ fn main_entries(schema: &str) -> Option<u64> {
     .as_u64()
 }
 
+fn names_of(libs: &[UserLib]) -> impl Iterator<Item = &str> {
+    libs.iter().map(|l| l.name.as_str())
+}
+
 /// 分库名的即时校验（与 core `validate_name` 同规则；core 仍是最终判据），外加重名检查。
-/// `renaming` 是改名时的原名。
-pub(crate) fn validate_name(
+/// `existing` 是已有的名字，`renaming` 是改名时的原名。
+pub(crate) fn validate_name<'a>(
     name: &str,
-    libs: &[UserLib],
+    mut existing: impl Iterator<Item = &'a str>,
     renaming: Option<&str>,
 ) -> Result<(), String> {
     const FORBIDDEN: &str = "/\\:*?\"<>|";
@@ -104,9 +108,7 @@ pub(crate) fn validate_name(
         return Err("名字没有变".into());
     }
     // 只改大小写的重命名放行：撞上的就是它自己。
-    let taken = libs
-        .iter()
-        .any(|l| l.name.to_lowercase() == name.to_lowercase() && Some(l.name.as_str()) != renaming);
+    let taken = existing.any(|n| n.to_lowercase() == name.to_lowercase() && Some(n) != renaming);
     if taken {
         return Err("已有同名分库".into());
     }
@@ -614,18 +616,19 @@ impl DictManagerState {
         let Some(id) = self.current_schema_id() else {
             return;
         };
-        let base = match rpc::call_core("data.locate", &json!({ "schemaId": id })) {
-            Ok(v) => v
-                .get("path")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
+        self.open_located_dir(json!({ "schemaId": id }), dir_to_open);
+    }
+
+    /// 打开数据目录里 `locate` 指的那个位置；`pick` 由定位到的目录决定实际打开哪个。
+    pub(super) fn open_located_dir(&self, locate: Value, pick: impl Fn(&Path) -> PathBuf) {
+        let base = match rpc::call_core("data.locate", &locate) {
+            Ok(v) => super::widgets::str_of(&v, "path"),
             Err(e) => {
                 self.notify_err(&format!("找不到数据目录：{e}"));
                 return;
             }
         };
-        let dir = dir_to_open(Path::new(&base));
+        let dir = pick(Path::new(&base));
         if let Err(e) = super::file_edit::open_path(&dir.to_string_lossy()) {
             self.notify_err(&format!("没能打开文件夹（{e}），目录在 {}", dir.display()));
         }
@@ -726,7 +729,7 @@ impl DictManagerState {
         let err = if name.is_empty() {
             String::new()
         } else {
-            validate_name(name, &self.libs.list.get(), renaming.as_deref())
+            validate_name(name, names_of(&self.libs.list.get()), renaming.as_deref())
                 .err()
                 .unwrap_or_default()
         };
@@ -769,7 +772,7 @@ impl DictManagerState {
             Prompt::Rename { old } => Some(old.as_str()),
             _ => None,
         };
-        if let Err(e) = validate_name(&name, &self.libs.list.get(), renaming) {
+        if let Err(e) = validate_name(&name, names_of(&self.libs.list.get()), renaming) {
             self.libs.name_error.set(e);
             return;
         }
@@ -916,7 +919,7 @@ mod tests {
     #[test]
     fn validate_name_follows_core_rules() {
         let libs = [lib("成语", true)];
-        let bad = |n: &str| validate_name(n, &libs, None).unwrap_err();
+        let bad = |n: &str| validate_name(n, names_of(&libs), None).unwrap_err();
         assert_eq!(bad(""), "请输入名字");
         assert_eq!(bad(" 词"), "首尾不能有空格");
         assert_eq!(bad(&"字".repeat(65)), "最多 64 个字");
@@ -926,24 +929,24 @@ mod tests {
         assert_eq!(bad(".词"), "不能以 . 开头或结尾");
         assert_eq!(bad("词."), "不能以 . 开头或结尾");
         assert_eq!(bad("成语"), "已有同名分库");
-        assert!(validate_name(&"字".repeat(64), &libs, None).is_ok());
-        assert!(validate_name("行业 词", &libs, None).is_ok());
+        assert!(validate_name(&"字".repeat(64), names_of(&libs), None).is_ok());
+        assert!(validate_name("行业 词", names_of(&libs), None).is_ok());
     }
 
     #[test]
     fn validate_name_when_renaming() {
         let libs = [lib("成语", true), lib("Tech", true)];
         assert_eq!(
-            validate_name("成语", &libs, Some("成语")).unwrap_err(),
+            validate_name("成语", names_of(&libs), Some("成语")).unwrap_err(),
             "名字没有变"
         );
         assert_eq!(
-            validate_name("tech", &libs, Some("成语")).unwrap_err(),
+            validate_name("tech", names_of(&libs), Some("成语")).unwrap_err(),
             "已有同名分库",
             "Windows 文件名不分大小写"
         );
         assert!(
-            validate_name("TECH", &libs, Some("Tech")).is_ok(),
+            validate_name("TECH", names_of(&libs), Some("Tech")).is_ok(),
             "只改大小写可以"
         );
     }

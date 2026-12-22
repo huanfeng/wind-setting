@@ -15,6 +15,7 @@ use windui::prelude::*;
 use super::market_shared::{MarketPkg, UOrigin, UpdateView, off_after_toggle, origin_json};
 use super::spec::LogicalTab;
 use super::state::{DOMAIN_PHRASE, DictManagerState, DomainKind, PendingAction};
+use super::widgets::{bool_of, str_of, strings_of, u64_of};
 use crate::dict_url_import::{
     download_dict, download_url, fetch_latest_version, has_update, meta_url,
 };
@@ -63,25 +64,6 @@ impl PGroupInfo {
     }
 }
 
-fn strings_of(v: &Value, k: &str) -> Vec<String> {
-    v.get(k)
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| x.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn str_of(v: &Value, k: &str) -> String {
-    v.get(k).and_then(Value::as_str).unwrap_or("").to_string()
-}
-
-fn u64_of(v: &Value, k: &str) -> u64 {
-    v.get(k).and_then(Value::as_u64).unwrap_or(0)
-}
-
 /// `phraseGroups.list` 的返回 → 列表（缺 `id` 的项丢弃）。
 pub(crate) fn parse_list(v: &Value) -> Vec<PGroupInfo> {
     let Some(arr) = v.as_array() else {
@@ -100,20 +82,19 @@ pub(crate) fn parse_list(v: &Value) -> Vec<PGroupInfo> {
                 sha256: str_of(o, "sha256"),
                 url: str_of(o, "url"),
             });
-            let flag = |k: &str, d: bool| it.get(k).and_then(Value::as_bool).unwrap_or(d);
             Some(PGroupInfo {
                 label,
                 user: str_of(it, "layer") == "user",
-                enabled: flag("enabled", true),
+                enabled: bool_of(it, "enabled", true),
                 off_schemas: strings_of(it, "offSchemas"),
-                default_enabled: flag("defaultEnabled", true),
+                default_enabled: bool_of(it, "defaultEnabled", true),
                 default_off_schemas: strings_of(it, "defaultOffSchemas"),
-                shadows_builtin: flag("shadowsBuiltin", false),
+                shadows_builtin: bool_of(it, "shadowsBuiltin", false),
                 entries: u64_of(it, "entries"),
                 effects: u64_of(it, "effects"),
                 file: str_of(it, "file"),
                 origin,
-                modified: it.get("modified").and_then(Value::as_bool).unwrap_or(false),
+                modified: bool_of(it, "modified", false),
                 id,
             })
         })
@@ -193,15 +174,7 @@ pub(crate) fn parse_preview(v: &Value) -> Result<Preview, String> {
                 .map(|e| Example {
                     code: str_of(e, "code"),
                     text: str_of(e, "text"),
-                    functions: e
-                        .get("functions")
-                        .and_then(Value::as_array)
-                        .map(|f| {
-                            f.iter()
-                                .filter_map(|x| x.as_str().map(str::to_string))
-                                .collect()
-                        })
-                        .unwrap_or_default(),
+                    functions: strings_of(e, "functions"),
                 })
                 .collect()
         })
@@ -518,25 +491,12 @@ impl DictManagerState {
 
     /// 开关。返回是否成功（中栏勾选框据此回滚）。
     pub fn set_pgroup_enabled(&self, id: &str, enabled: bool) -> bool {
-        let label = self.pgroup_label(id);
-        let ok = match rpc::call_core(
+        let verb = if enabled { "已启用" } else { "已停用" };
+        self.write_and_reload(
             "phraseGroups.setEnabled",
-            &json!({ "id": id, "enabled": enabled }),
-        ) {
-            Ok(_) => {
-                self.notify_ok(&format!(
-                    "{}「{label}」",
-                    if enabled { "已启用" } else { "已停用" }
-                ));
-                true
-            }
-            Err(e) => {
-                self.notify_err(&format!("操作失败：{e}"));
-                false
-            }
-        };
-        self.reload();
-        ok
+            json!({ "id": id, "enabled": enabled }),
+            &format!("{verb}「{}」", self.pgroup_label(id)),
+        )
     }
 
     /// 勾选 / 取消一个方案的生效。返回是否成功（勾选框据此回滚）。
@@ -545,28 +505,20 @@ impl DictManagerState {
             return false;
         };
         let off = off_after_toggle(&d.off_schemas, schema_id, on);
-        let ok = match rpc::call_core(
+        self.write_and_reload(
             "phraseGroups.setScope",
-            &json!({ "id": id, "offSchemas": off }),
-        ) {
-            Ok(_) => true,
-            Err(e) => {
-                self.notify_err(&format!("操作失败：{e}"));
-                false
-            }
-        };
-        self.reload();
-        ok
+            json!({ "id": id, "offSchemas": off }),
+            "",
+        )
     }
 
     /// 开关与生效方案回到文件头的默认。
     pub fn reset_pgroup(&self, id: &str) {
-        let label = self.pgroup_label(id);
-        match rpc::call_core("phraseGroups.reset", &json!({ "id": id })) {
-            Ok(_) => self.notify_ok(&format!("「{label}」已恢复默认")),
-            Err(e) => self.notify_err(&format!("操作失败：{e}")),
-        }
-        self.reload();
+        self.write_and_reload(
+            "phraseGroups.reset",
+            json!({ "id": id }),
+            &format!("「{}」已恢复默认", self.pgroup_label(id)),
+        );
     }
 
     /// 删除前确认。只有用户层能删；遮蔽了随包组的，删后随包版本恢复。
@@ -590,12 +542,11 @@ impl DictManagerState {
     }
 
     pub(crate) fn do_delete_pgroup(&self, id: &str) {
-        let label = self.pgroup_label(id);
-        match rpc::call_core("phraseGroups.delete", &json!({ "id": id })) {
-            Ok(_) => self.notify_ok(&format!("已删除短语组「{label}」")),
-            Err(e) => self.notify_err(&format!("操作失败：{e}")),
-        }
-        self.reload();
+        self.write_and_reload(
+            "phraseGroups.delete",
+            json!({ "id": id }),
+            &format!("已删除短语组「{}」", self.pgroup_label(id)),
+        );
     }
 
     fn preview_pgroup(&self, content: &str) -> Result<Preview, String> {

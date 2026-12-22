@@ -12,10 +12,10 @@ use serde_json::{Value, json};
 use windui::prelude::*;
 
 use super::market_shared::off_after_toggle;
-use super::phrase_groups_view::scope_checks;
 use super::spec::LogicalTab;
 use super::state::{DictManagerState, PendingAction};
-use super::user_libs::{UserLib, validate_name};
+use super::user_libs::validate_name;
+use super::widgets::{bool_of, str_of, strings_of, u64_of};
 use crate::rpc;
 
 /// 中栏里「用户短语」下「默认」那一行显示的名字。
@@ -38,6 +38,22 @@ pub struct PLibInfo {
     pub broken: bool,
 }
 
+impl PLibInfo {
+    /// 「默认」库（主用户短语）：同样有开关与生效方案，但不能改名删除。
+    pub fn is_default(&self) -> bool {
+        self.name.is_empty()
+    }
+
+    /// 界面上显示的名字。
+    pub fn label(&self) -> &str {
+        if self.is_default() {
+            DEFAULT_LABEL
+        } else {
+            &self.name
+        }
+    }
+}
+
 pub(crate) fn parse_plibs(v: &Value) -> Vec<PLibInfo> {
     let Some(arr) = v.as_array() else {
         return Vec::new();
@@ -46,23 +62,11 @@ pub(crate) fn parse_plibs(v: &Value) -> Vec<PLibInfo> {
         .filter_map(|it| {
             Some(PLibInfo {
                 name: it.get("name")?.as_str()?.to_string(),
-                enabled: it.get("enabled").and_then(Value::as_bool).unwrap_or(true),
-                off_schemas: it
-                    .get("offSchemas")
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(|s| s.as_str().map(str::to_string))
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-                entries: it.get("entries").and_then(Value::as_u64).unwrap_or(0),
-                file: it
-                    .get("file")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-                broken: it.get("broken").and_then(Value::as_bool).unwrap_or(false),
+                enabled: bool_of(it, "enabled", true),
+                off_schemas: strings_of(it, "offSchemas"),
+                entries: u64_of(it, "entries"),
+                file: str_of(it, "file"),
+                broken: bool_of(it, "broken", false),
             })
         })
         .collect()
@@ -189,19 +193,7 @@ impl DictManagerState {
             .and_then(|v| v.get("total").and_then(Value::as_u64));
         let dflt = rpc::call_core("phraseLibs.defaults", &json!({}))
             .ok()
-            .map(|v| {
-                (
-                    v.get("enabled").and_then(Value::as_bool).unwrap_or(true),
-                    v.get("offSchemas")
-                        .and_then(Value::as_array)
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(|s| s.as_str().map(str::to_string))
-                                .collect()
-                        })
-                        .unwrap_or_default(),
-                )
-            })
+            .map(|v| (bool_of(&v, "enabled", true), strings_of(&v, "offSchemas")))
             .unwrap_or((true, Vec::new()));
         let cur = self.plibs.current.get();
         let next = cur.clone().filter(|n| list.iter().any(|l| &l.name == n));
@@ -261,7 +253,7 @@ impl DictManagerState {
     // ── 开关与范围 ───────────────────────────────────────
 
     pub fn set_plib_enabled(&self, name: &str, enabled: bool) -> bool {
-        self.plib_write(
+        self.write_and_reload(
             "phraseLibs.setEnabled",
             json!({ "name": name, "enabled": enabled }),
             if enabled { "已启用" } else { "已停用" },
@@ -273,14 +265,15 @@ impl DictManagerState {
             return false;
         };
         let off = off_after_toggle(&l.off_schemas, schema_id, on);
-        self.plib_write(
+        self.write_and_reload(
             "phraseLibs.setScope",
             json!({ "name": name, "offSchemas": off }),
             "",
         )
     }
 
-    fn plib_write(&self, method: &str, params: Value, ok_msg: &str) -> bool {
+    /// 发一个写请求并重载列表；成功时提示 `ok_msg`（空串不提示）。返回是否成功，勾选框据此退回。
+    pub(super) fn write_and_reload(&self, method: &str, params: Value, ok_msg: &str) -> bool {
         match rpc::call_core(method, &params) {
             Ok(_) => {
                 self.reload();
@@ -330,21 +323,9 @@ impl DictManagerState {
             Prompt::Rename(old) => Some(old.as_str()),
             Prompt::Create => None,
         };
-        let existing: Vec<UserLib> = self
-            .plibs
-            .list
-            .get()
-            .iter()
-            .map(|l| UserLib {
-                name: l.name.clone(),
-                label: l.name.clone(),
-                enabled: l.enabled,
-                entries: l.entries,
-                file: l.file.clone(),
-                issues: Vec::new(),
-            })
-            .collect();
-        if let Err(e) = validate_name(&name, &existing, renaming) {
+        let libs = self.plibs.list.get();
+        let existing = libs.iter().map(|l| l.name.as_str());
+        if let Err(e) = validate_name(&name, existing, renaming) {
             self.plibs.name_error.set(e.replace("分库", "短语分库"));
             return;
         }
@@ -410,34 +391,16 @@ impl DictManagerState {
 
     /// 「打开分库目录」。
     pub fn open_plibs_dir(&self) {
-        let path = match rpc::call_core("data.locate", &json!({ "path": "phrases" })) {
-            Ok(v) => v
-                .get("path")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            Err(e) => {
-                self.notify_err(&format!("找不到分库目录：{e}"));
-                return;
-            }
-        };
-        if let Err(e) = super::file_edit::open_path(&path) {
-            self.notify_err(&format!("没能打开文件夹（{e}），目录在 {path}"));
-        }
+        self.open_located_dir(json!({ "path": "phrases" }), |base| base.to_path_buf());
     }
 
     pub fn open_plib_settings(&self) {
         let Some(l) = self.selected_plib_info() else {
             return;
         };
-        let shown = if l.name.is_empty() {
-            DEFAULT_LABEL
-        } else {
-            &l.name
-        };
         self.plibs
             .settings_title
-            .set(format!("短语库设置 · {shown}"));
+            .set(format!("短语库设置 · {}", l.label()));
         self.bump_plib_card();
         self.plibs.settings_visible.set(true);
     }
@@ -501,14 +464,6 @@ impl DictManagerState {
         items.extend(self.plib_group_menu_items());
         items
     }
-}
-
-/// 分库设置对话框里生效方案的勾选行（与系统短语组同一份换算）。
-pub(crate) fn plib_scope_checks(
-    schemas: &[crate::state::SchemaInfo],
-    l: &PLibInfo,
-) -> Vec<super::phrase_groups_view::ScopeCheck> {
-    scope_checks(schemas, &l.off_schemas)
 }
 
 #[cfg(test)]

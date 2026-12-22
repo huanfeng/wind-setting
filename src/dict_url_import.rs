@@ -1,8 +1,8 @@
-//! 市场通用词库的下载与检查更新：与方案包同一套官方域逐跳校验（[`crate::schema_url_import`]），
-//! 正文读进内存（词库要整段经 RPC 交给 core，受 16 MB 帧上限约束）。
+//! 市场短语组的下载与检查更新：与方案包同一套官方域逐跳校验（[`crate::schema_url_import`]），
+//! 正文读进内存（要整段经 RPC 交给 core，受 16 MB 帧上限约束）。
 //!
 //! 市场接口：元信息 `GET /api/v1/packages/<id>`（JSON，含 `version`），下载
-//! `GET /api/v1/packages/<id>/download.wpkg`（dict 包体就是 UTF-8 的通用词库文本）。
+//! `GET /api/v1/packages/<id>/download.wpkg`（包体就是 UTF-8 的短语组文本）。
 //! 主机取安装时下载地址的主机，所以只认官方域。
 
 use std::sync::atomic::AtomicBool;
@@ -11,8 +11,8 @@ use crate::net_task::{ReadError, read_limited};
 use crate::schema_url_import::{download_agent, fetch_official, http_fetch, parse_official_https};
 
 /// 报错文案里的主语。
-pub(crate) const LABEL: &str = "词库";
-/// 词库正文上限：整段经 RPC 交给 core，留出信封余量。
+pub(crate) const LABEL: &str = "短语组";
+/// 正文上限：整段经 RPC 交给 core，留出信封余量。
 const DICT_MAX: usize = 15 * 1024 * 1024;
 /// 元信息上限。
 const META_MAX: usize = 1024 * 1024;
@@ -116,13 +116,13 @@ mod tests {
     fn foreign_or_missing_hosts_are_refused() {
         assert_eq!(
             meta_url("https://evil.com/api/v1/packages/x", "x").unwrap_err(),
-            "词库链接必须来自 windinput.com 官方域名"
+            "短语组链接必须来自 windinput.com 官方域名"
         );
         assert_eq!(
             meta_url("http://market.windinput.com/x", "x").unwrap_err(),
-            "词库链接必须是 https://"
+            "短语组链接必须是 https://"
         );
-        assert_eq!(meta_url("", "x").unwrap_err(), "词库链接必须是 https://");
+        assert_eq!(meta_url("", "x").unwrap_err(), "短语组链接必须是 https://");
         assert_eq!(meta_url(DL, " ").unwrap_err(), "缺少市场条目 id");
     }
 
@@ -152,11 +152,11 @@ mod tests {
         let big = vec![b'a'; 3 * 1024 * 1024];
         assert_eq!(
             read_text(&big[..], 2 * 1024 * 1024, &no).unwrap_err(),
-            "词库超过 2 MB 限制"
+            "短语组超过 2 MB 限制"
         );
         assert_eq!(
             read_text(&[0xffu8, 0xfe][..], 100, &no).unwrap_err(),
-            "词库不是 UTF-8 文本"
+            "短语组不是 UTF-8 文本"
         );
     }
 }

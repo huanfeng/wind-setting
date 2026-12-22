@@ -22,16 +22,13 @@ use super::spec::{LogicalTab, WordCategory};
 use super::state::DictManagerState;
 use super::sys_cats::{SYS_TITLE, SysCat};
 use super::user_libs::{MAIN_LABEL, UserLib};
+use super::widgets::{
+    NAV_CHECK_W, NAV_ROW_H, NAV_ROW_PAD_X, live_checkbox, nav_count, nav_label, nav_row_frame,
+    nav_warn,
+};
 
 /// 中栏总宽。放得下「快捷输入历史」与「主词库 + 五位条目数」；分库名更长时截断。
 pub const CATNAV_W: i32 = 168;
-
-/// 行高，同主窗二级导航。
-const ROW_H: i32 = 30;
-/// 行内左右内边距，同主窗二级导航。
-const ROW_PAD_X: i32 = 10;
-/// 勾选框那一列的宽度：分库的勾选框放在这里，主词库空着，两者的名字因此左对齐。
-const CHECK_W: i32 = 20;
 
 /// 中栏的一个节点。下标都是当前数据域的子标签下标（`sub_tab` 的定义域）。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -627,7 +624,7 @@ fn build_nav_footer(mgr: &DictManagerState) -> Option<Element> {
                     .width_match()
                     .cross(Align::Center)
                     .spacing(6)
-                    .padding_xy(SIDE_PAD + ROW_PAD_X, 8)
+                    .padding_xy(SIDE_PAD + NAV_ROW_PAD_X, 8)
                     .child(
                         Element::button(STATS_TITLE)
                             .small()
@@ -651,7 +648,7 @@ fn build_head(mgr: &DictManagerState) -> Element {
         .height(28)
         .cross(Align::Center)
         .spacing(6)
-        .padding_xy(SIDE_PAD + ROW_PAD_X, 0)
+        .padding_xy(SIDE_PAD + NAV_ROW_PAD_X, 0)
         .child(
             Element::label(name)
                 .font_size(13.0)
@@ -735,7 +732,7 @@ fn nav_row(mgr: &DictManagerState, e: NavEntry) -> Element {
     let fold_mgr = mgr.clone();
     let fold = e.fold;
     selectable(
-        ROW_H,
+        NAV_ROW_H,
         move || {
             m_sel.is_nav_selected(&n_sel)
                 || fold.is_some_and(|k| {
@@ -744,16 +741,10 @@ fn nav_row(mgr: &DictManagerState, e: NavEntry) -> Element {
         },
         move || m_click.select_nav(&n_click),
         move |active| {
-            let mut row = Element::row()
-                .width_match()
-                .height(ROW_H)
-                .corner(7.0)
-                .cross(Align::Center)
-                .spacing(4)
-                .padding_xy(ROW_PAD_X, 0);
+            let mut row = nav_row_frame();
             // 用户词库分组里的行留出勾选框那一列：分库放勾选框，主词库空着，名字对齐。
             if e.depth > 0 {
-                let cell = Element::row().width(CHECK_W).cross(Align::Center);
+                let cell = Element::row().width(NAV_CHECK_W).cross(Align::Center);
                 row = row.child(match &toggle {
                     // 主词库：与分库对称也有勾选框，但它总是开着、点不动。
                     None if matches!(e.node, NavNode::Main(_)) => cell.child(
@@ -770,56 +761,26 @@ fn nav_row(mgr: &DictManagerState, e: NavEntry) -> Element {
                     ),
                     Some((sig, m, node)) => {
                         let (sig, m, node) = (*sig, m.clone(), node.clone());
-                        cell.child(Element::checkbox("", sig).small().on_toggle(move |_| {
-                            let next = !sig.get();
-                            sig.set(next);
-                            let ok = match &node {
-                                NavNode::Lib(_, n) => m.set_lib_enabled(n, next),
-                                _ => false,
-                            };
-                            if !ok {
-                                sig.set(!next);
-                            }
+                        cell.child(live_checkbox("", sig, move |on| match &node {
+                            NavNode::Lib(_, n) => m.set_lib_enabled(n, on),
+                            _ => false,
                         }))
                     }
                     None => cell,
                 });
             }
-            // 字重两态相同（500）：同主窗二级导航，加粗的中文糊、且选中时文字会横移。
-            row = row.child(
-                Element::label(e.title.clone())
-                    .font_size(12.5)
-                    .font_weight(500)
-                    .fg_role(if active {
-                        Role::Accent
-                    } else {
-                        Role::TextMuted
-                    })
-                    .weight(1.0)
-                    .max_lines(1)
-                    .height(17),
-            );
+            row = row.child(nav_label(e.title.clone(), active));
             if e.warn {
-                row = row.child(
-                    Element::label("⚠")
-                        .font_size(11.0)
-                        .fg_role(Role::Warning)
-                        .tooltip("文件里有格式问题，选中后看详情"),
-                );
+                row = row.child(nav_warn().tooltip("文件里有格式问题，选中后看详情"));
             }
             if let Some(n) = e.count {
-                row = row.child(
-                    Element::label(n.to_string())
-                        .font_size(11.0)
-                        .fg_role(Role::TextDisabled)
-                        .max_lines(1),
-                );
+                row = row.child(nav_count(n));
             }
             if let Some(key) = e.fold {
                 let m = fold_mgr.clone();
                 row = row.child(fold_chevron(
                     !fold_mgr.nav_fold_collapsed(key),
-                    ROW_H,
+                    NAV_ROW_H,
                     move || m.toggle_nav_fold(key),
                 ));
             }
