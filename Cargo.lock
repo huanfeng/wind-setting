@@ -3544,9 +3544,9 @@ checksum = "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec"
 
 [[package]]
 name = "windui"
-version = "0.39.1"
+version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "711be6536691853d2586f585a341f7ef561c2e3615982f7adf616d300f727b8e"
+checksum = "13cf55bf9aa00188ab57970e6e1da122a271964eeb0886bd8f2e81bc59d2ed1e"
 dependencies = [
  "ab_glyph_rasterizer",
  "bytemuck",
