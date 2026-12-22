@@ -135,6 +135,8 @@ pub struct DictManagerState {
     /// 「带目标打开」挂起的落点：导航 effect 下一帧跑 [`Self::on_nav_changed`] 时会把系统词库
     /// 收起，于是定位要等它跑完再落到「系统词库 → 词库列表」。见 [`Self::open_sys_list_of`]。
     pending_sys_list: Rc<Cell<bool>>,
+    /// 词库窗是否开着：开窗时置位、关窗请求里清掉，供只在窗口可见时才需要的刷新判断。
+    pub window_open: Rc<Cell<bool>>,
 
     /// 当前类别原始行。
     pub rows: Rc<RefCell<Vec<WordRow>>>,
@@ -678,6 +680,7 @@ impl DictManagerState {
             ]),
             schemas: Rc::new(RefCell::new(Vec::new())),
             sub_tab_memory: Rc::new(RefCell::new(HashMap::new())),
+            window_open: Rc::new(Cell::new(false)),
             last_domain: Rc::new(Cell::new(0)),
             nav_built_for: Rc::new(Cell::new(usize::MAX)),
             pending_sys_list: Rc::new(Cell::new(false)),

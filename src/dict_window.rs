@@ -61,6 +61,7 @@ pub(crate) const SINGLE_KEY: &str = "dict_manager";
 /// 活着，由还在出帧的窗口（也就是本窗）接手排空，「再点一次设置」才能重新开出主窗。
 pub fn open(ctx: &mut EventCtx, app: &Rc<RefCell<AppState>>) {
     app.borrow().dict_mgr.reload();
+    app.borrow().dict_mgr.window_open.set(true);
     let app_for_content = app.clone();
     let mgr_for_close = app.borrow().dict_mgr.clone();
 
@@ -83,6 +84,7 @@ pub fn open(ctx: &mut EventCtx, app: &Rc<RefCell<AppState>>) {
             // Ctrl+W、「← 设置」与标题栏 × 都走关闭决策链，到得了这里。
             .on_close_request(move |_ctx| {
                 mgr_for_close.end_all_edits();
+                mgr_for_close.window_open.set(false);
                 true
             })
             .content(move || build_content(app_for_content)),

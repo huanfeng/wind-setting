@@ -338,6 +338,19 @@ fn emoji_short_word_opens_global_settings_without_discarding_the_draft() {
         assert!(rpc::take_mock_calls().is_empty());
         assert!(ui.visible.get());
 
+        // 词库窗关着时，设置里的保存不该在后台重载词库列表。
+        let unrelated = rpc::CoreEvent {
+            event: "config.changed".into(),
+            data: json!({"reason":"setItems","needsRestart":false}),
+        };
+        windui::testing::run_with_ctx(|ctx| app.borrow_mut().on_core_event(ctx, &unrelated));
+        assert!(
+            !rpc::take_mock_calls()
+                .iter()
+                .any(|(method, _)| method == "emoji.readTable")
+        );
+        m.window_open.set(true);
+
         // 在设置窗口保存后刷新提示；词条草稿仍基于打开时的版本。
         rpc::force_mock_reply(
             "emoji.readTable",

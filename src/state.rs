@@ -2061,10 +2061,10 @@ impl AppState {
             // 事件，且带 key），故不能一见到就当外部改动。
             "config.changed" => {
                 // 从词条跳到全局设置后，刷新预览规则，不改草稿内容和打开时的版本。
-                if self.dict_mgr.domain.get() == crate::pages::dict::state::DOMAIN_EMOJI
-                    && ev.data["key"]
-                        .as_str()
-                        .is_none_or(|key| key.starts_with("input.emoji."))
+                // core 的 config.changed 不带具体键，无从按 `input.emoji.*` 过滤；只在词库窗
+                // 开着且停在候选符号页时刷新，免得任何一次保存都在后台整份重载词库列表。
+                if self.dict_mgr.window_open.get()
+                    && self.dict_mgr.domain.get() == crate::pages::dict::state::DOMAIN_EMOJI
                 {
                     self.dict_mgr.reload();
                 }
