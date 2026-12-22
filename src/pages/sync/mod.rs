@@ -1520,6 +1520,11 @@ impl SyncUi {
         self.after_clear();
     }
 
+    /// 同步配置在别处换过（从备份还原）：重新取设置、状态与名册。
+    pub fn imported_elsewhere(&self) {
+        self.refresh_all();
+    }
+
     /// 清除成功：关框，本地先回到未配置（已保存表单、机密、设备号与名册都清掉），不等刷新：
     /// 期间点「开始配置…」不会预填旧存储、也不会因旧的 has_secret 免填密码。
     fn after_clear(&self) {

@@ -1265,8 +1265,12 @@ impl AppState {
         let net = Rc::new(crate::net_task::NetTasks::default());
         let sync = crate::pages::sync::SyncUi::new();
         let sync_for_reset = sync.clone();
-        let backup_mgr = crate::pages::backup::BackupState::new(net.clone(), move || {
-            sync_for_reset.cleared_elsewhere()
+        let backup_mgr = crate::pages::backup::BackupState::new(net.clone(), move |c| {
+            use crate::pages::backup::SyncChange;
+            match c {
+                SyncChange::Cleared => sync_for_reset.cleared_elsewhere(),
+                SyncChange::Restored => sync_for_reset.imported_elsewhere(),
+            }
         });
 
         Self {

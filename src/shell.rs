@@ -35,6 +35,7 @@ pub fn build(app: &Rc<RefCell<AppState>>) -> Element {
         dialog,
         theme_import_dialog,
         theme_import_picker,
+        backup_create_dialog,
         backup_dialog,
         backup_reset_dialog,
         config_import_dialog,
@@ -88,6 +89,7 @@ pub fn build(app: &Rc<RefCell<AppState>>) -> Element {
             build_schema_manager_dialog(app, &st.schema_mgr),
             build_theme_import_dialog(app),
             build_theme_import_picker(app),
+            pages::backup::build_create_dialog(&st.backup_mgr),
             pages::backup::build_backup_restore_dialog(&st.backup_mgr),
             pages::backup::build_reset_dialog(&st.backup_mgr),
             pages::config_import::build_config_import_dialog(
@@ -288,6 +290,7 @@ pub fn build(app: &Rc<RefCell<AppState>>) -> Element {
         // 词库对话框已随词库页迁进独立窗（见 `dict_window::build_content`），不在这里挂。
         .child(theme_import_dialog)
         .child(theme_import_picker)
+        .child(backup_create_dialog)
         .child(backup_dialog)
         .child(backup_reset_dialog)
         .child(config_import_dialog)

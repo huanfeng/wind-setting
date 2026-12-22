@@ -3564,7 +3564,8 @@ pub(crate) fn mock_reply(method: &str, params: &Value) -> Value {
         "backup.restore" => json!({
             "restored": ["config/config.toml", "userdata/user_words/wb.wdict"],
             "conflicts": [],
-            "schemasTouched": ["wb"]
+            "schemasTouched": ["wb"],
+            "syncRestored": params["includeSync"] == true
         }),
         "shadow.addRule" | "shadow.removeRule" => json!({ "ok": true }),
         m if m.starts_with("compat.") => crate::pages::compat::mock::reply(m, params),

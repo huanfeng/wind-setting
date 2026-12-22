@@ -249,10 +249,14 @@ pub(crate) fn open_main_window(ctx: &mut EventCtx, app: &Rc<RefCell<state::AppSt
             // 与 `App::on_close_request` 同一套守卫：有未保存改动就拦下弹确认框。
             // 子窗的拦截器必须自己挂——平台在 WM_CLOSE 里同步问的是「**这个**窗口能不能关」，
             // 主窗那份不代管子窗。
-            .on_close_request(move |_ctx| {
+            .on_close_request(move |ctx| {
                 let Ok(s) = guard.try_borrow() else {
                     return true;
                 };
+                if let Some(why) = s.backup_mgr.refuse_close() {
+                    ctx.toast(why);
+                    return false;
+                }
                 // 清单只算一次，它自己就是守卫的判据：空 = 没有未保存改动。
                 let unsaved = s.unsaved_items();
                 if unsaved.is_empty() {
@@ -834,6 +838,11 @@ fn main() {
         // 包会停在半配置状态。等装完再关。
         if st.update_phase.get() == update::UpdatePhase::Installing {
             ctx.toast("正在安装更新，请等待完成后再关闭");
+            return false;
+        }
+        // 备份 / 还原 / 重置正在进行：结果只在这里报
+        if let Some(why) = st.backup_mgr.refuse_close() {
+            ctx.toast(why);
             return false;
         }
         // 本窗承载的是词库时直接放行：词库的写操作即时生效，没有"未保存改动"这回事，

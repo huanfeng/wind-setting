@@ -1,11 +1,13 @@
-//! 备份与还原、重置为默认设置（高级页卡片 + 两个对话框）。
+//! 备份与还原、重置为默认设置：高级页卡片三个入口，各开一个对话框。
 //!
 //! 走 `backup.create` / `backup.inspect` / `backup.restore` / `backup.reset` 四个 RPC。数据多时
-//! 要跑好几秒甚至更久，一律放后台线程（[`NetTasks`]），进行中按钮禁用并在卡片里显示进度。
+//! 要跑好几秒甚至更久，一律放后台线程（[`NetTasks`]）。选项、选路径、进度与出错原因都在对话框里：
+//! 进行中控件全部禁用、对话框关不掉、窗口也不让关（[`BackupState::refuse_close`]），做完自动关闭。
 //!
 //! 重置由 core 一次做完：先完整备份并校验 → 清除本机同步配置 → 按范围清数据，前两步失败就不动数据。
 
 use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use serde_json::{Value, json};
@@ -14,6 +16,7 @@ use windui::prelude::*;
 
 use crate::net_task::NetTasks;
 use crate::pages::dict::reactive::Feedback;
+use crate::pages::sync::{LINK_REPLACE_HINT, MIN_PASSPHRASE_CHARS};
 use crate::rpc;
 use crate::widgets::{flat_panel, setting_row, setting_row_desc_signal};
 
@@ -80,29 +83,51 @@ impl Scope {
 /// 备份还原状态（Signal 为 Copy，可直接 Clone 进闭包）。
 #[derive(Clone)]
 pub struct BackupState {
+    pub create_visible: Signal<bool>,
+    pub restore_visible: Signal<bool>,
+    pub reset_visible: Signal<bool>,
     /// 创建选项：是否包含统计 / 界面状态（本机相关，默认不含）。
     pub include_stats: Signal<bool>,
     pub include_state: Signal<bool>,
-    /// 还原确认对话框。
-    pub restore_confirm_visible: Signal<bool>,
+    /// 同步配置：创建与重置时「带上」，还原时「还原」。含机密，每次打开都要重新勾。
+    pub include_sync: Signal<bool>,
+    /// 同步配置的口令；关框即清空。
+    pub sync_pass: Signal<String>,
+    /// 本机配过数据同步。
+    pub sync_configured: Signal<bool>,
+    /// 备份包：创建与重置时是保存位置，还原时是要读的文件。空 = 还没选。
+    pub path: Signal<String>,
+    /// 选好的备份包读过摘要，可以还原了。
+    pub inspected: Signal<bool>,
     pub restore_summary_msg: Signal<String>,
+    /// 选好的备份包带没带同步配置、要不要口令。
+    pub package_sync: Signal<bool>,
+    pub package_sync_encrypted: Signal<bool>,
     pub restore_scope: Scope,
-    /// 重置对话框。
-    pub reset_visible: Signal<bool>,
     pub reset_scope: Scope,
-    /// 本机配过数据同步：重置会连带清除同步配置，对话框里要说清楚。
-    pub reset_sync_configured: Signal<bool>,
+    /// 重置前要先问清本机配没配同步，问到之前不能开始。
+    pub reset_ready: Signal<bool>,
     /// 重置那一行的说明；重置后改为给出备份包的位置。
     pub reset_desc: Signal<String>,
-    /// 有操作在后台跑：按钮禁用、显示进度。
+    /// 有操作在后台跑：对话框里显示进度、其余禁用。
     pub busy: Signal<bool>,
     pub busy_text: Signal<String>,
-    /// 待还原的备份包路径（inspect 确认后执行）。
-    pending_restore_path: Rc<RefCell<Option<std::path::PathBuf>>>,
+    /// 正在跑的操作属于哪个对话框。
+    running: Signal<Option<Signal<bool>>>,
+    /// 当前对话框里的出错原因。
+    pub error: Signal<String>,
+    /// 上次选的文件夹，下次的默认位置。
+    last_dir: Rc<RefCell<Option<PathBuf>>>,
     net: Rc<NetTasks>,
-    /// 重置清掉了同步配置：让同步页回到未配置。
-    on_sync_cleared: Rc<dyn Fn()>,
+    on_sync_changed: Rc<dyn Fn(SyncChange)>,
     pub feedback: Feedback,
+}
+
+/// 这里的操作改动了本机的同步配置，同步页要跟上。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncChange {
+    Cleared,
+    Restored,
 }
 
 /// 「数据」勾选项对应的还原段，须与 core `wind_transfer::backup::SECTIONS` 里的用户数据段一致。
@@ -121,139 +146,201 @@ const DATA_SECTIONS: &[&str] = &[
 const RESET_DESC: &str = "先完整备份一次，再把选中的内容恢复到刚安装时的状态";
 
 impl BackupState {
-    pub fn new(net: Rc<NetTasks>, on_sync_cleared: impl Fn() + 'static) -> Self {
+    pub fn new(net: Rc<NetTasks>, on_sync_changed: impl Fn(SyncChange) + 'static) -> Self {
         Self {
+            create_visible: signal(false),
+            restore_visible: signal(false),
+            reset_visible: signal(false),
             include_stats: signal(false),
             include_state: signal(false),
-            restore_confirm_visible: signal(false),
+            include_sync: signal(false),
+            sync_pass: signal(String::new()),
+            sync_configured: signal(false),
+            path: signal(String::new()),
+            inspected: signal(false),
             restore_summary_msg: signal(String::new()),
+            package_sync: signal(false),
+            package_sync_encrypted: signal(false),
             restore_scope: Scope::new(),
-            reset_visible: signal(false),
             reset_scope: Scope::new(),
-            reset_sync_configured: signal(false),
+            reset_ready: signal(false),
             reset_desc: signal(RESET_DESC.to_string()),
             busy: signal(false),
             busy_text: signal(String::new()),
-            pending_restore_path: Rc::new(RefCell::new(None)),
+            running: signal(None),
+            error: signal(String::new()),
+            last_dir: Rc::default(),
             net,
-            on_sync_cleared: Rc::new(on_sync_cleared),
+            on_sync_changed: Rc::new(on_sync_changed),
             feedback: signal(None),
         }
     }
 
-    /// 后台调一个 RPC，回到 UI 线程后跑 `done`。已有操作在跑时不发、返回 false。
+    /// 进行中不让关窗口，返回要提示的话。
+    pub fn refuse_close(&self) -> Option<&'static str> {
+        self.busy
+            .get()
+            .then_some("正在处理备份，请等待完成后再关闭")
+    }
+
+    /// 在对话框 `dlg` 里跑一个 RPC：成功后跑 `done`，失败把原因留在框里。已有操作在跑时不发、返回 false。
     fn run(
         &self,
+        dlg: Signal<bool>,
         text: &str,
         method: &'static str,
         params: Value,
-        done: impl FnOnce(&Self, Result<Value, String>) + 'static,
+        done: impl FnOnce(&Self, Value) + 'static,
     ) -> bool {
         if self.busy.get() {
             return false;
         }
         self.busy.set(true);
+        self.running.set(Some(dlg));
         self.busy_text.set(text.to_string());
+        self.error.set(String::new());
         let state = self.clone();
         self.net.spawn(
             move |_| rpc::call_core(method, &params),
             move |r| {
-                state.busy.set(false);
-                state.busy_text.set(String::new());
-                done(
-                    &state,
-                    r.unwrap_or_else(|| Err("内部错误，操作可能没有完成".into())),
-                );
+                let r = r.unwrap_or_else(|| Err("内部错误，操作可能没有完成".into()));
+                if let Some(v) = state.settle(dlg, r) {
+                    done(&state, v);
+                }
             },
         );
         true
+    }
+
+    /// 操作结束：解除忙碌；失败时原因留在框里，返回 `None`。
+    fn settle(&self, dlg: Signal<bool>, r: Result<Value, String>) -> Option<Value> {
+        self.busy.set(false);
+        self.busy_text.set(String::new());
+        // 进行中按 Esc 会翻掉显示标志（框仍显示着，见 `frame`），结束时对齐回来
+        dlg.set(true);
+        r.map_err(|e| self.error.set(explain(&e))).ok()
     }
 
     fn notify(&self, kind: ToastKind, msg: impl Into<String>) {
         self.feedback.set(Some((kind, msg.into())));
     }
 
-    /// 创建整机备份（save 对话框异步请求，禁同步弹框，见 dict::do_export_phrases 注释）。
-    pub fn do_create(&self, ctx: &mut EventCtx) {
-        let state = self.clone();
-        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-        ctx.request_save_file(
-            PickDialog::new()
-                .title("创建备份")
-                .file_name(&format!("windinput-backup-{stamp}.zip"))
-                .filter("备份包", &["zip"]),
-            move |path| {
-                let Some(path) = path else {
-                    return crate::file_pick::report_failure(|m| state.notify(ToastKind::Error, m));
-                };
-                state.run(
-                    "正在备份…",
-                    "backup.create",
-                    json!({
-                        "path": path.to_string_lossy(),
-                        "includeStats": state.include_stats.get(),
-                        "includeState": state.include_state.get(),
-                    }),
-                    |state, r| match r {
-                        Ok(v) => {
-                            let n = v
-                                .get("manifest")
-                                .and_then(|m| m.get("contents"))
-                                .and_then(|c| c.as_array())
-                                .map(|a| a.len())
-                                .unwrap_or(0);
-                            state.notify(ToastKind::Success, format!("备份完成（{n} 个条目）"));
-                        }
-                        Err(e) => state.notify(ToastKind::Error, format!("备份失败: {e}")),
-                    },
-                );
-            },
-        );
-    }
-
-    /// 从备份还原：选 zip → `backup.inspect` 摘要 → 确认对话框（范围 + 策略）。
-    pub fn do_restore(&self, ctx: &mut EventCtx) {
-        let state = self.clone();
-        ctx.request_pick_file(
-            PickDialog::new()
-                .title("从备份还原")
-                .filter("备份包", &["zip"]),
-            move |path| {
-                let Some(path) = path else {
-                    return crate::file_pick::report_failure(|m| state.notify(ToastKind::Error, m));
-                };
-                state.run(
-                    "正在读取备份…",
-                    "backup.inspect",
-                    json!({ "path": path.to_string_lossy() }),
-                    move |state, r| state.on_inspected(path, r),
-                );
-            },
-        );
-    }
-
-    fn on_inspected(&self, path: std::path::PathBuf, r: Result<Value, String>) {
-        let v = match r {
-            Ok(v) => v,
-            Err(e) => return self.notify(ToastKind::Error, format!("读取备份失败: {e}")),
-        };
-        let kind = v
-            .get("manifest")
-            .and_then(|m| m.get("kind"))
-            .and_then(|x| x.as_str())
-            .unwrap_or("");
-        if kind != "backup" {
-            self.notify(
-                ToastKind::Error,
-                "该文件不是整机备份包（方案包请到方案页导入）",
-            );
+    /// 打开对话框：清掉上次的路径、口令、出错原因与同步勾选，再查本机配没配同步。
+    fn open(&self, dlg: Signal<bool>, done: impl FnOnce(&Self) + 'static) {
+        if self.busy.get() {
             return;
         }
+        self.path.set(String::new());
+        self.sync_pass.set(String::new());
+        self.include_sync.set(false);
+        self.sync_configured.set(false);
+        self.inspected.set(false);
+        self.package_sync.set(false);
+        self.reset_ready.set(false);
+        dlg.set(true);
+        self.run(
+            dlg,
+            "正在读取…",
+            "sync.getSettings",
+            json!({}),
+            move |state, v| {
+                state
+                    .sync_configured
+                    .set(v.get("configured").and_then(Value::as_bool) != Some(false));
+                done(state);
+            },
+        );
+    }
+
+    pub fn close(&self, dlg: Signal<bool>) {
+        if !self.busy.get() {
+            dlg.set(false);
+            self.sync_pass.set(String::new());
+        }
+    }
+
+    /// 预填的保存位置：上次选的文件夹，没有则「文档」。
+    fn default_path(&self, prefix: &str) -> String {
+        let dir = self.last_dir.borrow().clone().or_else(dirs::document_dir);
+        dir.map(|d| d.join(default_name(prefix)).to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    fn picked(&self, path: &Path) {
+        *self.last_dir.borrow_mut() = path.parent().map(Path::to_path_buf);
+        self.path.set(path.to_string_lossy().into_owned());
+        self.error.set(String::new());
+    }
+
+    /// 选保存位置（save 对话框异步请求，禁同步弹框，见 dict::do_export_phrases 注释）。
+    fn pick_save(&self, ctx: &mut EventCtx, prefix: &str) {
+        let state = self.clone();
+        let cur = PathBuf::from(self.path.get());
+        let mut d = PickDialog::new()
+            .title("选择备份保存位置")
+            .filter("备份包", &["zip"]);
+        d = match cur.file_name() {
+            Some(n) => d.file_name(n.to_string_lossy()),
+            None => d.file_name(default_name(prefix)),
+        };
+        if let Some(p) = cur.parent().filter(|p| p.is_dir()) {
+            d = d.directory(p);
+        }
+        ctx.request_save_file(d, move |path| match path {
+            Some(path) => state.picked(&path),
+            None => crate::file_pick::report_failure(|m| state.error.set(m.into())),
+        });
+    }
+
+    /// 选要还原的备份包，选好就读摘要。
+    fn pick_package(&self, ctx: &mut EventCtx) {
+        let state = self.clone();
+        let mut d = PickDialog::new()
+            .title("选择备份包")
+            .filter("备份包", &["zip"]);
+        if let Some(p) = self.last_dir.borrow().as_deref() {
+            d = d.directory(p);
+        }
+        ctx.request_pick_file(d, move |path| match path {
+            Some(path) => state.inspect(&path),
+            None => crate::file_pick::report_failure(|m| state.error.set(m.into())),
+        });
+    }
+
+    fn inspect(&self, path: &Path) {
+        self.picked(path);
+        self.inspected.set(false);
+        self.package_sync.set(false);
+        self.include_sync.set(false);
+        self.sync_pass.set(String::new());
+        self.run(
+            self.restore_visible,
+            "正在读取备份…",
+            "backup.inspect",
+            json!({ "path": path.to_string_lossy() }),
+            |state, v| state.on_inspected(&v),
+        );
+    }
+
+    fn on_inspected(&self, v: &Value) {
+        if v["manifest"]["kind"] != "backup" {
+            self.error
+                .set("该文件不是整机备份包（方案包请到方案页导入）".into());
+            return;
+        }
+        let sync = v["manifest"]["contents"]
+            .as_array()
+            .and_then(|a| a.iter().find(|e| e["type"] == "sync"));
+        self.package_sync.set(sync.is_some());
+        self.package_sync_encrypted
+            .set(sync.is_some_and(|e| e["meta"]["encrypted"] == true));
+        // 本机已有同步配置时不默认替换
+        self.include_sync
+            .set(sync.is_some() && !self.sync_configured.get());
         self.restore_summary_msg
-            .set(Self::format_inspect_summary(&v));
+            .set(Self::format_inspect_summary(v));
         self.restore_scope.check_all();
-        *self.pending_restore_path.borrow_mut() = Some(path);
-        self.restore_confirm_visible.set(true);
+        self.inspected.set(true);
     }
 
     /// inspect 响应 → 摘要正文（纯函数，便于单测）。
@@ -287,180 +374,190 @@ impl BackupState {
         )
     }
 
-    /// 确认还原（strategy: "merge" | "replace"）。
-    pub fn confirm_restore(&self, strategy: &str) {
-        self.restore_confirm_visible.set(false);
-        let Some(path) = self.pending_restore_path.borrow_mut().take() else {
-            return;
-        };
-        let mut params = json!({ "path": path.to_string_lossy(), "strategy": strategy });
-        if let Some(sections) = self.restore_scope.sections() {
-            if sections.is_empty() {
-                self.notify(ToastKind::Error, "未勾选任何还原范围");
-                return;
-            }
-            params["sections"] = json!(sections);
+    /// 同步配置的参数。`encrypting`：口令是现设的（可留空、有最短长度），否则是解开备份用的（必填）。
+    fn add_sync(&self, params: &mut Value, encrypting: bool) -> Result<(), String> {
+        if !self.include_sync.get() {
+            return Ok(());
         }
-        self.run("正在还原…", "backup.restore", params, |state, r| match r {
-            Ok(v) => {
-                let (restored, conflicts) = (count(&v, "restored"), count(&v, "conflicts"));
-                let msg = if conflicts > 0 {
-                    format!("已还原 {restored} 项（跳过已存在 {conflicts} 项），部分设置重启后生效")
-                } else {
-                    format!("已还原 {restored} 项，部分设置重启后生效")
-                };
-                state.notify(ToastKind::Success, msg);
+        params["includeSync"] = json!(true);
+        let pass = self.sync_pass.get();
+        let n = pass.trim().chars().count();
+        if encrypting {
+            if n > 0 && n < MIN_PASSPHRASE_CHARS {
+                return Err(format!(
+                    "口令至少 {MIN_PASSPHRASE_CHARS} 个字符，或留空不加密"
+                ));
             }
-            Err(e) => state.notify(ToastKind::Error, format!("还原失败: {e}")),
+        } else if !self.package_sync_encrypted.get() {
+            return Ok(());
+        } else if n == 0 {
+            return Err("请输入备份时设置的同步配置口令".into());
+        }
+        if n > 0 {
+            params["syncPassphrase"] = json!(pass);
+        }
+        Ok(())
+    }
+
+    /// 成功：关掉对话框再提示结果。
+    fn finish(&self, dlg: Signal<bool>, kind: ToastKind, msg: impl Into<String>) {
+        self.close(dlg);
+        self.notify(kind, msg);
+    }
+
+    pub fn open_create(&self) {
+        self.open(self.create_visible, |state| {
+            state.path.set(state.default_path("windinput-backup"));
         });
     }
 
-    /// 打开重置对话框：先问清本机配没配同步，决定要不要提示会清除同步配置。
-    pub fn open_reset(&self) {
+    pub fn start_create(&self) {
+        let mut params = json!({
+            "path": self.path.get(),
+            "includeStats": self.include_stats.get(),
+            "includeState": self.include_state.get(),
+        });
+        if let Err(e) = self.add_sync(&mut params, true) {
+            return self.error.set(e);
+        }
         self.run(
-            "正在读取…",
-            "sync.getSettings",
-            json!({}),
-            |state, r| match r {
-                Ok(v) => {
-                    state
-                        .reset_sync_configured
-                        .set(v.get("configured").and_then(Value::as_bool) != Some(false));
-                    state.reset_scope.check_all();
-                    state.reset_visible.set(true);
+            self.create_visible,
+            "正在备份…",
+            "backup.create",
+            params,
+            |state, v| {
+                let n = v["manifest"]["contents"].as_array().map_or(0, Vec::len);
+                let dlg = state.create_visible;
+                state.finish(dlg, ToastKind::Success, format!("备份完成（{n} 个条目）"));
+            },
+        );
+    }
+
+    pub fn open_restore(&self) {
+        self.open(self.restore_visible, |_| {});
+    }
+
+    /// 开始还原（strategy: "merge" | "replace"）。
+    pub fn start_restore(&self, strategy: &str) {
+        let mut params = json!({ "path": self.path.get(), "strategy": strategy });
+        if let Err(e) = self.add_sync(&mut params, false) {
+            return self.error.set(e);
+        }
+        if let Some(sections) = self.restore_scope.sections() {
+            if sections.is_empty() && !self.include_sync.get() {
+                return self.error.set("未勾选任何还原范围".into());
+            }
+            params["sections"] = json!(sections);
+        }
+        self.run(
+            self.restore_visible,
+            "正在还原…",
+            "backup.restore",
+            params,
+            |state, v| {
+                let (restored, conflicts) = (count(&v, "restored"), count(&v, "conflicts"));
+                let mut msg = format!("已还原 {restored} 项");
+                if conflicts > 0 {
+                    msg += &format!("（跳过已存在 {conflicts} 项）");
                 }
-                Err(e) => state.notify(ToastKind::Error, format!("暂时不能重置: {e}")),
+                msg += "，部分设置重启后生效";
+                let mut kind = ToastKind::Success;
+                if v["syncRestored"] == true {
+                    (state.on_sync_changed)(SyncChange::Restored);
+                    msg += "。同步配置已还原，请到「同步」页确认本机身份";
+                    if let Some(w) = v["syncWarning"].as_str() {
+                        kind = ToastKind::Info;
+                        msg += &format!("；其余同步设置没有还原: {w}");
+                    }
+                }
+                state.finish(state.restore_visible, kind, msg);
             },
         );
     }
 
-    /// 确认重置：选备份保存位置（取消即放弃），随后全部交给 core。
-    pub fn confirm_reset(&self, ctx: &mut EventCtx) {
-        let sections = self.reset_scope.sections();
-        if sections.as_ref().is_some_and(Vec::is_empty) {
-            self.notify(ToastKind::Error, "未勾选任何重置范围");
-            return;
-        }
-        let state = self.clone();
-        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-        ctx.request_save_file(
-            PickDialog::new()
-                .title("重置前先备份：选择保存位置")
-                .file_name(&format!("windinput-backup-before-reset-{stamp}.zip"))
-                .filter("备份包", &["zip"]),
-            move |path| {
-                let Some(path) = path else {
-                    return crate::file_pick::report_failure(|m| state.notify(ToastKind::Error, m));
-                };
-                state.start_reset(&path, sections);
-            },
-        );
+    pub fn open_reset(&self) {
+        self.reset_scope.check_all();
+        self.open(self.reset_visible, |state| {
+            state
+                .path
+                .set(state.default_path("windinput-backup-before-reset"));
+            state.reset_ready.set(true);
+        });
     }
 
-    fn start_reset(&self, path: &std::path::Path, sections: Option<Vec<String>>) {
-        let mut params = json!({ "path": path.to_string_lossy() });
-        if let Some(s) = sections {
-            params["sections"] = json!(s);
+    /// 开始重置：备份、断开同步、清数据全部交给 core。
+    pub fn start_reset(&self) {
+        let mut params = json!({ "path": self.path.get() });
+        if let Err(e) = self.add_sync(&mut params, true) {
+            return self.error.set(e);
         }
-        self.reset_visible.set(false);
+        if let Some(sections) = self.reset_scope.sections() {
+            if sections.is_empty() {
+                return self.error.set("未勾选任何重置范围".into());
+            }
+            params["sections"] = json!(sections);
+        }
         self.run(
+            self.reset_visible,
             "正在备份并重置…",
             "backup.reset",
             params,
-            |state, r| match r {
-                Ok(v) => {
-                    if v.get("syncCleared").and_then(Value::as_bool) == Some(true) {
-                        (state.on_sync_cleared)();
-                    }
-                    let path = v.get("path").and_then(Value::as_str).unwrap_or_default();
-                    state.reset_desc.set(format!("重置前的备份：{path}"));
-                    let skipped = count(&v, "skipped");
-                    if skipped > 0 {
-                        state.notify(
-                            ToastKind::Info,
-                            format!(
-                                "已重置，但有 {skipped} 项正在使用、未能清除；重启输入法后可再试"
-                            ),
-                        );
-                    } else {
-                        state.notify(
-                            ToastKind::Success,
-                            "已恢复默认设置，建议重启输入法使其全部生效",
-                        );
-                    }
+            |state, v| {
+                if v["syncCleared"] == true {
+                    (state.on_sync_changed)(SyncChange::Cleared);
                 }
-                Err(e) => state.notify(ToastKind::Error, format!("重置失败: {e}")),
+                let path = v["path"].as_str().unwrap_or_default();
+                state.reset_desc.set(format!("重置前的备份：{path}"));
+                let skipped = count(&v, "skipped");
+                let (kind, msg) = if skipped > 0 {
+                    (
+                        ToastKind::Info,
+                        format!("已重置，但有 {skipped} 项正在使用、未能清除；重启输入法后可再试"),
+                    )
+                } else {
+                    (
+                        ToastKind::Success,
+                        "已恢复默认设置，建议重启输入法使其全部生效".to_string(),
+                    )
+                };
+                state.finish(state.reset_visible, kind, msg);
             },
         );
     }
-
-    pub fn cancel_reset(&self) {
-        self.reset_visible.set(false);
-    }
-
-    pub fn cancel_restore(&self) {
-        *self.pending_restore_path.borrow_mut() = None;
-        self.restore_confirm_visible.set(false);
-    }
 }
+
+fn default_name(prefix: &str) -> String {
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    format!("{prefix}-{stamp}.zip")
+}
+
+/// 官方同步要先登录才能还原，光看原文不知道去哪登录。
+fn explain(e: &str) -> String {
+    if e.contains(LINK_NEED_LOGIN) {
+        return format!(
+            "{e}。可先取消勾选「同步配置」还原其他内容，在「同步」页登录后再单独还原它"
+        );
+    }
+    e.to_string()
+}
+
+/// 与 core `wind_sync_ipc::LINK_NEED_LOGIN` 一致。
+const LINK_NEED_LOGIN: &str = "请先登录配置文本里的清风账号";
 
 fn count(v: &Value, key: &str) -> usize {
     v.get(key).and_then(Value::as_array).map_or(0, Vec::len)
 }
 
-/// 高级页「备份与还原」卡片：创建（含两个可选项）+ 还原 + 重置入口，进行中时尾部显示进度。
+/// 高级页「备份与还原」卡片：三个入口。
 pub fn build_backup_section(state: &BackupState) -> Element {
-    let m_create = state.clone();
-    let m_restore = state.clone();
-    let m_reset = state.clone();
-    let (busy, busy_text) = (state.busy, state.busy_text);
-
-    let create_ctl = Element::row()
-        .cross(Align::Center)
-        .spacing(10)
-        .child(
-            Element::checkbox("包含统计", state.include_stats)
-                .small()
-                .fg_role(Role::Text),
-        )
-        .child(
-            Element::checkbox("包含界面状态", state.include_state)
-                .small()
-                .fg_role(Role::Text),
-        )
-        .child(
-            Element::button("创建")
-                .small()
-                .outline_soft()
-                .enabled_when(move || !busy.get())
-                .on_click(move |ctx| m_create.do_create(ctx)),
-        );
-
-    let restore_ctl = Element::button("还原")
-        .small()
-        .outline_soft()
-        .enabled_when(move || !busy.get())
-        .on_click(move |ctx| m_restore.do_restore(ctx));
-    let reset_ctl = Element::button("重置…")
-        .small()
-        .outline_soft()
-        .enabled_when(move || !busy.get())
-        .on_click(move |_| m_reset.open_reset());
-    let progress = Element::row()
-        .width_match()
-        .cross(Align::Center)
-        .spacing(10)
-        .padding_xy(0, 8)
-        .child(Element::progress_indeterminate().width(90))
-        .child(
-            Element::label_signal(busy_text)
-                .font_size(12.5)
-                .fg_role(Role::TextMuted)
-                .weight(1.0)
-                .max_lines(1),
-        )
-        .visible_when(move || busy.get());
-
+    let btn = |text: &str, open: fn(&BackupState)| {
+        let (st, busy) = (state.clone(), state.busy);
+        Element::button(text)
+            .small()
+            .outline_soft()
+            .enabled_when(move || !busy.get())
+            .on_click(move |_| open(&st))
+    };
     // toast 槽走 attachment，理由见 widgets::card_with_attachment。
     crate::widgets::section_with_attachment(
         "备份与还原",
@@ -468,19 +565,20 @@ pub fn build_backup_section(state: &BackupState) -> Element {
             setting_row(
                 "创建备份",
                 Some("打包配置、词库与短语（含分库）、用户方案、主题与扩展为 zip 备份包"),
-                create_ctl,
+                btn("备份…", BackupState::open_create),
             ),
             setting_row(
                 "从备份还原",
                 Some("从备份包恢复，可选还原范围与合并/替换策略"),
-                restore_ctl,
+                btn("还原…", BackupState::open_restore),
             ),
-            setting_row_desc_signal("重置为默认设置", state.reset_desc, reset_ctl),
+            setting_row_desc_signal(
+                "重置为默认设置",
+                state.reset_desc,
+                btn("重置…", BackupState::open_reset),
+            ),
         ],
-        Element::col()
-            .width_match()
-            .child(progress)
-            .child(crate::pages::dict::reactive::toast_sink(state.feedback)),
+        crate::pages::dict::reactive::toast_sink(state.feedback),
     )
 }
 
@@ -510,23 +608,44 @@ fn scope_rows(scope: &Scope) -> Vec<Element> {
     ]
 }
 
-/// 重置对话框：说明 + 同步提示（配过才显示）+ 范围勾选 + 选备份位置并重置。
-pub fn build_reset_dialog(state: &BackupState) -> Element {
-    let (ok, cancel) = (state.clone(), state.clone());
-    let sync = state.reset_sync_configured;
-    let text = |t: &str, role: Role, lines: usize| {
-        Element::label(t)
-            .font_size(13.0)
-            .fg_role(role)
-            .width_match()
-            .max_lines(lines)
-    };
+fn text(t: &str, role: Role, lines: usize) -> Element {
+    Element::label(t)
+        .font_size(12.5)
+        .fg_role(role)
+        .width_match()
+        .max_lines(lines)
+}
+
+/// 三个对话框的共同骨架：标题 + `body` + 出错原因 / 进度 + 「取消」与 `actions`。
+/// 进行中除进度外全部禁用，框也关不掉。
+fn frame(
+    state: &BackupState,
+    dlg: Signal<bool>,
+    title: &str,
+    body: Element,
+    actions: Vec<Element>,
+) -> Element {
+    let (busy, error) = (state.busy, state.error);
+    let cancel = state.clone();
+    let progress = Element::row()
+        .width_match()
+        .cross(Align::Center)
+        .spacing(10)
+        .child(Element::progress_indeterminate().width(120))
+        .child(
+            Element::label_signal(state.busy_text)
+                .font_size(12.5)
+                .fg_role(Role::TextMuted)
+                .weight(1.0)
+                .max_lines(1),
+        )
+        .visible_when(move || busy.get());
     let content = flat_panel()
-        .width(440)
+        .width(460)
         .padding(20)
         .spacing(14)
         .child(
-            Element::label("重置为默认设置")
+            Element::label(title)
                 .font_size(15.0)
                 .font_weight(600)
                 .fg_role(Role::Text)
@@ -534,62 +653,207 @@ pub fn build_reset_dialog(state: &BackupState) -> Element {
                 .width_match(),
         )
         .child(Element::divider())
-        .child(text(RESET_WHAT, Role::Text, 4))
-        .child(text(RESET_SYNC, Role::Warning, 7).visible_when(move || sync.get()))
+        .child(body.enabled_when(move || !busy.get()))
         .child(
-            Element::label("重置范围")
+            Element::label_signal(error)
                 .font_size(12.5)
-                .fg_role(Role::TextMuted)
-                .width_match(),
+                .fg_role(Role::Danger)
+                .width_match()
+                .max_lines(5)
+                .visible_when(move || !error.get().is_empty()),
         )
-        .children(scope_rows(&state.reset_scope))
+        .child(progress)
         .child(
             Element::row()
                 .width_match()
                 .cross(Align::Center)
                 .spacing(8)
+                .enabled_when(move || !busy.get())
                 .child(Element::leaf().weight(1.0))
                 .child(
                     Element::button("取消")
                         .small()
                         .outline_soft()
-                        .on_click(move |_| cancel.cancel_reset()),
+                        .on_click(move |_| cancel.close(dlg)),
+                )
+                .children(actions),
+        );
+    // Esc / Alt+F4 会直接翻掉 `dlg`：进行中照样显示着，第二下才轮到窗口的关闭守卫，由它拦下
+    let running = state.running;
+    Element::dialog(dlg, content)
+        .visible_when(move || dlg.get() || (busy.get() && running.get() == Some(dlg)))
+}
+
+/// 「位置」一行：路径 + 选择按钮。
+fn path_row(
+    state: &BackupState,
+    label: &str,
+    empty: &'static str,
+    pick: impl Fn(&BackupState, &mut EventCtx) + 'static,
+) -> Element {
+    let st = state.clone();
+    let shown = state.path.map(move |p| match p.is_empty() {
+        true => empty.to_string(),
+        false => p.clone(),
+    });
+    Element::col()
+        .width_match()
+        .spacing(4)
+        .child(text(label, Role::TextMuted, 1))
+        .child(
+            Element::row()
+                .width_match()
+                .cross(Align::Center)
+                .spacing(10)
+                .child(
+                    Element::label_signal(shown)
+                        .font_size(12.5)
+                        .fg_role(Role::Text)
+                        .weight(1.0)
+                        .max_lines(3),
                 )
                 .child(
-                    Element::button("备份并重置…")
+                    Element::button("选择…")
                         .small()
-                        .danger()
-                        .on_click(move |ctx| ok.confirm_reset(ctx)),
+                        .outline_soft()
+                        .on_click(move |ctx| pick(&st, ctx)),
                 ),
-        );
-    Element::dialog(state.reset_visible, content)
+        )
+}
+
+fn pass_input(state: &BackupState, placeholder: &str) -> Element {
+    Element::text_input(state.sync_pass, placeholder)
+        .password()
+        .reveal_toggle()
+        .width_match()
+}
+
+/// 「包含同步配置」：本机没配过同步时不可勾；勾上才露出口令框与提醒。
+fn include_sync_rows(state: &BackupState, label: &str) -> Element {
+    let (on, configured) = (state.include_sync, state.sync_configured);
+    Element::col()
+        .width_match()
+        .spacing(8)
+        .child(
+            Element::checkbox(label, on)
+                .small()
+                .fg_role(Role::Text)
+                .enabled_when(move || configured.get()),
+        )
+        .child(
+            Element::col()
+                .width_match()
+                .spacing(8)
+                .child(pass_input(state, "口令：至少 8 位，留空则不加密"))
+                .child(text(SYNC_WARN, Role::Warning, 4))
+                .visible_when(move || on.get()),
+        )
+}
+
+const SYNC_WARN: &str = "同步配置含同步密钥（WebDAV、S3 另含存储密码）。\
+     不设口令时，拿到备份包的人就能读取你同步的数据；口令忘了找不回来。";
+
+/// 「创建备份」对话框。
+pub fn build_create_dialog(state: &BackupState) -> Element {
+    let (ok, path) = (state.clone(), state.path);
+    let body = Element::col()
+        .width_match()
+        .spacing(12)
+        .child(text(
+            "配置、词库与短语、用户方案、主题与扩展总会备份，下面几项可选。",
+            Role::Text,
+            2,
+        ))
+        .child(
+            Element::row()
+                .width_match()
+                .cross(Align::Center)
+                .spacing(12)
+                .child(
+                    Element::checkbox("包含统计", state.include_stats)
+                        .small()
+                        .fg_role(Role::Text),
+                )
+                .child(
+                    Element::checkbox("包含界面状态", state.include_state)
+                        .small()
+                        .fg_role(Role::Text),
+                ),
+        )
+        .child(include_sync_rows(state, "包含同步配置"))
+        .child(path_row(state, "保存位置", "未选择", |s, ctx| {
+            s.pick_save(ctx, "windinput-backup")
+        }));
+    let start = Element::button("开始备份")
+        .small()
+        .enabled_when(move || !path.get().is_empty())
+        .on_click(move |_| ok.start_create());
+    frame(state, state.create_visible, "创建备份", body, vec![start])
+}
+
+/// 「重置为默认设置」对话框：说明 + 同步提示（配过才显示）+ 范围 + 备份选项。
+pub fn build_reset_dialog(state: &BackupState) -> Element {
+    let ok = state.clone();
+    let (sync, path, ready) = (state.sync_configured, state.path, state.reset_ready);
+    let body = Element::col()
+        .width_match()
+        .spacing(12)
+        .child(text(RESET_WHAT, Role::Text, 4))
+        .child(text(RESET_SYNC, Role::Warning, 7).visible_when(move || sync.get()))
+        .child(text("重置范围", Role::TextMuted, 1))
+        .children(scope_rows(&state.reset_scope))
+        .child(path_row(
+            state,
+            "备份保存位置",
+            "未选择",
+            |s, ctx| s.pick_save(ctx, "windinput-backup-before-reset"),
+        ))
+        .child(include_sync_rows(state, "备份里包含同步配置").visible_when(move || sync.get()));
+    let start = Element::button("备份并重置")
+        .small()
+        .danger()
+        .enabled_when(move || ready.get() && !path.get().is_empty())
+        .on_click(move |_| ok.start_reset());
+    frame(
+        state,
+        state.reset_visible,
+        "重置为默认设置",
+        body,
+        vec![start],
+    )
 }
 
 const RESET_WHAT: &str = "选中的内容会从本机删除，恢复到刚安装时的状态。删除前会先做一次完整备份，\
-     下一步选择保存位置；之后可用「从备份还原」恢复。";
+     之后可用「从备份还原」恢复。";
 const RESET_SYNC: &str = "本机配置过数据同步。为避免把这次删除同步到其他设备，重置时会一并清除本机的同步配置，\
-     包括存储密码与同步密钥，云端和其他设备上的数据不受影响。\
-     备份里不含同步密钥，请先在「同步」页导出配置文本；之后重新加入同步，云端的配置与词库会再次同步到本机。";
+     云端和其他设备上的数据不受影响。想以后接着同步，请勾选「备份里包含同步配置」；\
+     重新加入同步后，云端的配置与词库会再次同步到本机。";
 
-/// 还原确认对话框：inspect 摘要 + 还原范围勾选 + 合并（默认）/ 替换（danger）。
+/// 「从备份还原」对话框：选备份包 → 摘要 + 范围 + 同步配置 → 合并（默认）/ 替换（danger）。
 pub fn build_backup_restore_dialog(state: &BackupState) -> Element {
-    let merge = state.clone();
-    let replace = state.clone();
-    let cancel = state.clone();
-
-    let content = flat_panel()
-        .width(440)
-        .padding(20)
-        .spacing(14)
+    let (inspected, on, configured) = (state.inspected, state.include_sync, state.sync_configured);
+    let (has_sync, encrypted) = (state.package_sync, state.package_sync_encrypted);
+    let sync = Element::col()
+        .width_match()
+        .spacing(8)
         .child(
-            Element::label("从备份还原")
-                .font_size(15.0)
-                .font_weight(600)
-                .fg_role(Role::Text)
-                .height(24)
-                .width_match(),
+            Element::checkbox("同步配置", on)
+                .small()
+                .fg_role(Role::Text),
         )
-        .child(Element::divider())
+        .child(
+            pass_input(state, "备份时设置的同步配置口令")
+                .visible_when(move || on.get() && encrypted.get()),
+        )
+        .child(text(RESTORE_SYNC, Role::TextMuted, 3).visible_when(move || on.get()))
+        .child(
+            text(LINK_REPLACE_HINT, Role::Warning, 3)
+                .visible_when(move || on.get() && configured.get()),
+        )
+        .visible_when(move || has_sync.get());
+    let details = Element::col()
+        .width_match()
+        .spacing(12)
         .child(
             Element::label_signal(state.restore_summary_msg)
                 .font_size(13.0)
@@ -597,39 +861,41 @@ pub fn build_backup_restore_dialog(state: &BackupState) -> Element {
                 .width_match()
                 .max_lines(6),
         )
-        .child(
-            Element::label("还原范围")
-                .font_size(12.5)
-                .fg_role(Role::TextMuted)
-                .width_match(),
-        )
+        .child(text("还原范围", Role::TextMuted, 1))
         .children(scope_rows(&state.restore_scope))
-        .child(
-            Element::row()
-                .width_match()
-                .cross(Align::Center)
-                .spacing(8)
-                .child(Element::leaf().weight(1.0))
-                .child(
-                    Element::button("取消")
-                        .small()
-                        .outline_soft()
-                        .on_click(move |_| cancel.cancel_restore()),
-                )
-                .child(
-                    Element::button("替换还原")
-                        .small()
-                        .danger()
-                        .on_click(move |_| replace.confirm_restore("replace")),
-                )
-                .child(
-                    Element::button("合并还原")
-                        .small()
-                        .on_click(move |_| merge.confirm_restore("merge")),
-                ),
-        );
-    Element::dialog(state.restore_confirm_visible, content)
+        .child(sync)
+        .visible_when(move || inspected.get());
+    let body = Element::col()
+        .width_match()
+        .spacing(12)
+        .child(path_row(
+            state,
+            "备份包",
+            "请选择要还原的备份包",
+            BackupState::pick_package,
+        ))
+        .child(details);
+    let action = |label: &str, strategy: &'static str| {
+        let st = state.clone();
+        Element::button(label)
+            .small()
+            .enabled_when(move || inspected.get())
+            .on_click(move |_| st.start_restore(strategy))
+    };
+    frame(
+        state,
+        state.restore_visible,
+        "从备份还原",
+        body,
+        vec![
+            action("替换还原", "replace").danger(),
+            action("合并还原", "merge"),
+        ],
+    )
 }
+
+const RESTORE_SYNC: &str =
+    "还原同步配置需要联网核对存储与密钥；完成后到「同步」页确认本机身份才会开始同步。";
 
 #[cfg(test)]
 mod tests {
@@ -682,80 +948,204 @@ mod tests {
 
     type Queue = std::sync::Arc<std::sync::Mutex<Vec<crate::net_task::NetDone>>>;
 
-    /// 走 mock RPC、手动收后台结果的一套状态；`cleared` 记同步页被通知的次数。
-    fn fixture() -> (BackupState, Rc<NetTasks>, Queue, Rc<std::cell::Cell<u32>>) {
-        unsafe { std::env::set_var("WIND_RPC_MOCK", "1") };
-        let net = Rc::new(NetTasks::default());
-        let queue = Queue::default();
-        let q = queue.clone();
-        net.set_sink(move |m| q.lock().unwrap().push(m));
-        let cleared = Rc::new(std::cell::Cell::new(0));
-        let c = cleared.clone();
-        let st = BackupState::new(net.clone(), move || c.set(c.get() + 1));
-        (st, net, queue, cleared)
+    /// 走 mock RPC、手动收后台结果的一套状态；`changes` 记同步页收到的通知。
+    struct Rig {
+        st: BackupState,
+        net: Rc<NetTasks>,
+        queue: Queue,
+        changes: Rc<RefCell<Vec<SyncChange>>>,
+        _env: std::sync::MutexGuard<'static, ()>,
     }
 
-    fn finish(net: &NetTasks, queue: &Queue) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            if let Some(m) = queue.lock().unwrap().pop() {
-                return net.on_done(m);
+    impl Rig {
+        fn new() -> Self {
+            let env = rpc::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            unsafe { std::env::set_var("WIND_RPC_MOCK", "1") };
+            let net = Rc::new(NetTasks::default());
+            let queue = Queue::default();
+            let q = queue.clone();
+            net.set_sink(move |m| q.lock().unwrap().push(m));
+            let changes = Rc::new(RefCell::new(Vec::new()));
+            let c = changes.clone();
+            Rig {
+                st: BackupState::new(net.clone(), move |x| c.borrow_mut().push(x)),
+                net,
+                queue,
+                changes,
+                _env: env,
             }
-            assert!(std::time::Instant::now() < deadline, "后台没有回结果");
-            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+
+        fn finish(&self) {
+            assert!(self.st.busy.get(), "没有操作在跑");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                if let Some(m) = self.queue.lock().unwrap().pop() {
+                    return self.net.on_done(m);
+                }
+                assert!(std::time::Instant::now() < deadline, "后台没有回结果");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
         }
     }
 
-    /// 操作在后台跑：调用立即返回、置忙，期间不接第二个；结果回来才弹提示并解除。
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            unsafe { std::env::remove_var("WIND_RPC_MOCK") };
+        }
+    }
+
+    fn package(sync: Option<bool>) -> Value {
+        let contents: Vec<Value> = sync
+            .map(|e| json!({ "type": "sync", "path": "sync/config.json", "meta": { "encrypted": e } }))
+            .into_iter()
+            .collect();
+        json!({ "manifest": { "kind": "backup", "contents": contents } })
+    }
+
+    /// 进行中：框关不掉、不接第二个、拒绝关窗；完成后自动关闭并提示。
     #[test]
-    fn operations_run_in_background_one_at_a_time() {
-        let _g = rpc::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let (st, net, queue, _) = fixture();
-        *st.pending_restore_path.borrow_mut() = Some("a.zip".into());
-        st.confirm_restore("merge");
-        assert!(st.busy.get());
-        assert!(!st.busy_text.get().is_empty());
+    fn create_keeps_dialog_until_done() {
+        let r = Rig::new();
+        let st = &r.st;
+        st.open_create();
+        assert!(st.create_visible.get());
+        r.finish();
+        assert!(st.path.get().is_empty() || st.path.get().ends_with(".zip"));
+        assert!(st.refuse_close().is_none());
+
+        st.path.set("D:/b.zip".into());
+        st.start_create();
+        assert!(st.busy.get() && st.refuse_close().is_some());
+        st.close(st.create_visible);
+        assert!(st.create_visible.get(), "进行中关不掉");
+        assert!(!st.run(
+            st.create_visible,
+            "x",
+            "backup.create",
+            json!({}),
+            |_, _| { panic!("不该执行") }
+        ));
         assert!(st.feedback.get().is_none(), "没回结果前不报完成");
-        assert!(!st.run("x", "backup.create", json!({}), |_, _| panic!("不该执行")));
-        finish(&net, &queue);
-        assert!(!st.busy.get());
+        r.finish();
+        assert!(!st.create_visible.get());
         assert!(matches!(st.feedback.get(), Some((ToastKind::Success, _))));
-        unsafe { std::env::remove_var("WIND_RPC_MOCK") };
     }
 
-    /// 选好包 → 后台读摘要 → 才弹确认框。
+    /// 失败：对话框留着并显示原因（哪怕中途按过 Esc），可以改了再试。
     #[test]
-    fn restore_dialog_opens_after_inspection() {
-        let _g = rpc::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let (st, _, _, _) = fixture();
-        st.restore_scope.config.set(false);
-        st.on_inspected("a.zip".into(), rpc::call_core("backup.inspect", &json!({})));
-        assert!(st.restore_confirm_visible.get());
-        assert!(st.restore_scope.sections().is_none(), "每次打开重置为全选");
-        let other = json!({ "manifest": { "kind": "scheme" } });
-        st.restore_confirm_visible.set(false);
-        st.on_inspected("a.zip".into(), Ok(other));
-        assert!(!st.restore_confirm_visible.get());
-        unsafe { std::env::remove_var("WIND_RPC_MOCK") };
+    fn failure_stays_in_the_dialog() {
+        let r = Rig::new();
+        let st = &r.st;
+        st.create_visible.set(true);
+        st.start_create();
+        st.create_visible.set(false); // Esc
+        assert!(
+            st.settle(st.create_visible, Err("磁盘已满".into()))
+                .is_none()
+        );
+        assert!(!st.busy.get());
+        assert!(st.create_visible.get());
+        assert!(st.error.get().contains("磁盘已满"));
+        assert!(st.feedback.get().is_none());
     }
 
-    /// 重置：打开时查同步状态；完成后给出备份位置、通知同步页。
+    /// 同步配置默认不带；带上时口令可留空，但不能太短。
+    #[test]
+    fn sync_config_is_opt_in_with_optional_passphrase() {
+        let r = Rig::new();
+        let st = &r.st;
+        let build = |encrypting| {
+            let mut p = json!({});
+            st.add_sync(&mut p, encrypting).map(|()| p)
+        };
+        assert_eq!(build(true).unwrap(), json!({}));
+        st.include_sync.set(true);
+        assert_eq!(build(true).unwrap(), json!({ "includeSync": true }));
+        st.sync_pass.set("1234567".into());
+        assert!(build(true).is_err());
+        st.sync_pass.set("12345678".into());
+        let full = json!({ "includeSync": true, "syncPassphrase": "12345678" });
+        assert_eq!(build(true).unwrap(), full);
+        // 还原：没加密的不带口令，加密的必填
+        assert_eq!(build(false).unwrap(), json!({ "includeSync": true }));
+        st.package_sync_encrypted.set(true);
+        assert_eq!(build(false).unwrap(), full);
+        st.sync_pass.set(String::new());
+        assert!(build(false).is_err());
+
+        // 重新打开回到不带
+        st.open_create();
+        r.finish();
+        assert!(!st.include_sync.get());
+    }
+
+    /// 还原：读过摘要才能开始；本机没配过同步才默认勾上包里的同步配置。
+    #[test]
+    fn restore_reads_package_then_runs() {
+        let r = Rig::new();
+        let st = &r.st;
+        st.open_restore();
+        r.finish();
+        assert!(!st.inspected.get());
+        st.restore_scope.config.set(false);
+        st.inspect(Path::new("a.zip"));
+        r.finish();
+        assert!(st.inspected.get() && !st.package_sync.get());
+        assert!(st.restore_scope.sections().is_none(), "每次重置为全选");
+
+        st.on_inspected(&package(Some(true)));
+        assert!(st.package_sync_encrypted.get());
+        assert!(!st.include_sync.get(), "本机配过，不默认替换");
+        st.sync_configured.set(false);
+        st.on_inspected(&package(Some(false)));
+        assert!(st.include_sync.get());
+
+        st.start_restore("merge");
+        r.finish();
+        assert!(!st.restore_visible.get());
+        assert_eq!(*r.changes.borrow(), [SyncChange::Restored]);
+        let (_, msg) = st.feedback.get().unwrap();
+        assert!(msg.contains("确认本机身份"), "{msg}");
+
+        st.inspected.set(false);
+        st.on_inspected(&json!({ "manifest": { "kind": "scheme" } }));
+        assert!(!st.inspected.get() && !st.error.get().is_empty());
+    }
+
+    /// 只勾同步配置也能还原；什么都不勾不行。
+    #[test]
+    fn restore_needs_something_selected() {
+        let r = Rig::new();
+        let st = &r.st;
+        for (s, _) in st.restore_scope.all() {
+            s.set(false);
+        }
+        st.start_restore("merge");
+        assert!(!st.busy.get() && !st.error.get().is_empty());
+        st.include_sync.set(true);
+        st.start_restore("merge");
+        r.finish();
+        assert!(st.error.get().is_empty());
+    }
+
+    /// 重置：问清同步状态才能开始；完成后给出备份位置、通知同步页。
     #[test]
     fn reset_reports_backup_path_and_sync_change() {
-        let _g = rpc::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let (st, net, queue, cleared) = fixture();
+        let r = Rig::new();
+        let st = &r.st;
         st.open_reset();
-        assert!(!st.reset_visible.get());
-        finish(&net, &queue);
-        assert!(st.reset_visible.get());
-        assert!(st.reset_sync_configured.get());
+        assert!(!st.reset_ready.get());
+        r.finish();
+        assert!(st.reset_ready.get() && st.sync_configured.get());
 
-        st.start_reset(std::path::Path::new("D:/b.zip"), None);
-        assert!(!st.reset_visible.get() && st.busy.get());
-        finish(&net, &queue);
-        assert_eq!(cleared.get(), 1);
+        st.path.set("D:/b.zip".into());
+        st.start_reset();
+        assert!(st.reset_visible.get() && st.busy.get());
+        r.finish();
+        assert!(!st.reset_visible.get());
+        assert_eq!(*r.changes.borrow(), [SyncChange::Cleared]);
         assert!(st.reset_desc.get().contains("D:/b.zip"));
         assert!(matches!(st.feedback.get(), Some((ToastKind::Success, _))));
-        unsafe { std::env::remove_var("WIND_RPC_MOCK") };
     }
 }
