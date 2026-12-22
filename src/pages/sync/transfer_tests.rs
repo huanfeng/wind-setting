@@ -257,6 +257,10 @@ fn cleared_ended_items_stay_hidden_but_live_ones_show() {
 #[cfg(feature = "any-file")]
 #[test]
 fn clear_result_hides_ended_and_keeps_error_in_dialog() {
+    // 清理成功会重取记录，它按 WIND_RPC_MOCK 判断走不走假数据：与打开 mock 的测试互斥
+    let _env = crate::rpc::ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let ui = SyncUi::new();
     ui.apply_status(&json!({ "transfers": [
         { "id": "d", "name": "d.bin", "size": 1, "peer": "p", "dir": "in", "state": "done", "done": 1 },

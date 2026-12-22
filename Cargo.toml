@@ -72,7 +72,7 @@ default = []
 # 内存诊断：接管全局分配器做净堆计数，并在构建各阶段打点到 %TEMP%\wind_setting_memstat.log。
 # 仅排查用，默认关（关闭时打点函数是空实现，优化后不留指令）。
 memstat = []
-# 互传任意文件（第二步）的开发期开关，默认关：开时才有「传输」卡、`--transfer <id>` 确认小窗与发送入口。
+# 互传任意文件（第二步）的开关：特性默认关，测试版与 dev 变体由主仓构建脚本打开（须与服务同开同关）。开时才有「传输」卡、`--transfer <id>` 确认小窗与发送入口。
 any-file = ["wind-sync-ipc/any-file"]
 
 [build-dependencies]
