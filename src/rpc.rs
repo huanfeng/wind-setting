@@ -27,9 +27,19 @@ pub fn ctrl_endpoint() -> String {
     #[cfg(unix)]
     {
         // unix 侧 core 用中间化 wind_input{suffix}_ctrl.sock，保持一致。
-        let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".to_string());
+        let dir = unix_endpoint_dir();
         format!("{dir}/wind_input{suffix}_ctrl.sock")
     }
+}
+
+/// unix socket 所在目录，规则同 core `wind-rpc::server::unix_endpoint`：Linux 取 `XDG_RUNTIME_DIR`
+/// （没有或为空回退 /tmp）；macOS 恒用 /tmp——服务由 launchd 拉起、拿不到用户 shell 里设的这个变量。
+#[cfg(unix)]
+fn unix_endpoint_dir() -> String {
+    std::env::var("XDG_RUNTIME_DIR")
+        .ok()
+        .filter(|d| !cfg!(target_os = "macos") && !d.is_empty())
+        .unwrap_or_else(|| "/tmp".to_string())
 }
 
 /// 字节数的人读形态。上限类报错要让用户一眼看出差多少，`18874368 > 16777216` 做不到。
@@ -333,7 +343,7 @@ pub fn events_endpoint() -> String {
     }
     #[cfg(unix)]
     {
-        let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".to_string());
+        let dir = unix_endpoint_dir();
         format!("{dir}/wind_input{suffix}_events.sock")
     }
 }
