@@ -282,6 +282,27 @@
       "dependsOn": null,
       "group": "initial",
       "hosts": [],
+      "key": "initial_timing",
+      "kind": "enum",
+      "label": "初始状态套用时机",
+      "optionLabels": [
+        "每次切换到时",
+        "仅启动后首次"
+      ],
+      "options": [
+        "every_entry",
+        "first_entry"
+      ],
+      "problem": "选「仅启动后首次」时，你在这个软件里手动切换的中英文和标点会保留：切到别的软件再回来，仍是离开前的状态；软件关闭后重新打开，再按初始状态来。只对设了「初始输入模式」或「初始标点模式」的那一项起作用，不影响「方案」。",
+      "protocol": false,
+      "section": "apps",
+      "summary": "每次切换到这个软件都套用上面的初始状态，或只在软件启动后第一次切换到时套用。"
+    },
+    {
+      "advanced": false,
+      "dependsOn": null,
+      "group": "initial",
+      "hosts": [],
       "key": "schema",
       "kind": "text",
       "label": "方案",

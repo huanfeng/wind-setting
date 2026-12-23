@@ -111,6 +111,12 @@
           "userValue": null,
           "value": null
         },
+        "initial_timing": {
+          "source": "default",
+          "systemValue": null,
+          "userValue": null,
+          "value": null
+        },
         "launch_by_service": {
           "source": "default",
           "systemValue": null,
@@ -310,6 +316,12 @@
           "value": null
         },
         "initial_punct": {
+          "source": "default",
+          "systemValue": null,
+          "userValue": null,
+          "value": null
+        },
+        "initial_timing": {
           "source": "default",
           "systemValue": null,
           "userValue": null,
@@ -527,6 +539,12 @@
           "userValue": null,
           "value": null
         },
+        "initial_timing": {
+          "source": "default",
+          "systemValue": null,
+          "userValue": null,
+          "value": null
+        },
         "launch_by_service": {
           "source": "default",
           "systemValue": null,
@@ -733,6 +751,12 @@
           "userValue": null,
           "value": null
         },
+        "initial_timing": {
+          "source": "default",
+          "systemValue": null,
+          "userValue": null,
+          "value": null
+        },
         "launch_by_service": {
           "source": "default",
           "systemValue": null,
@@ -929,6 +953,12 @@
           "value": null
         },
         "initial_punct": {
+          "source": "default",
+          "systemValue": null,
+          "userValue": null,
+          "value": null
+        },
+        "initial_timing": {
           "source": "default",
           "systemValue": null,
           "userValue": null,
@@ -1135,6 +1165,12 @@
           "userValue": null,
           "value": null
         },
+        "initial_timing": {
+          "source": "default",
+          "systemValue": null,
+          "userValue": null,
+          "value": null
+        },
         "launch_by_service": {
           "source": "default",
           "systemValue": null,
@@ -1331,6 +1367,12 @@
           "value": null
         },
         "initial_punct": {
+          "source": "default",
+          "systemValue": null,
+          "userValue": null,
+          "value": null
+        },
+        "initial_timing": {
           "source": "default",
           "systemValue": null,
           "userValue": null,
@@ -1543,6 +1585,12 @@
           "userValue": null,
           "value": null
         },
+        "initial_timing": {
+          "source": "default",
+          "systemValue": null,
+          "userValue": null,
+          "value": null
+        },
         "launch_by_service": {
           "source": "default",
           "systemValue": null,
@@ -1740,6 +1788,12 @@
           "value": null
         },
         "initial_punct": {
+          "source": "default",
+          "systemValue": null,
+          "userValue": null,
+          "value": null
+        },
+        "initial_timing": {
           "source": "default",
           "systemValue": null,
           "userValue": null,
@@ -1944,6 +1998,12 @@
           "value": "english"
         },
         "initial_punct": {
+          "source": "default",
+          "systemValue": null,
+          "userValue": null,
+          "value": null
+        },
+        "initial_timing": {
           "source": "default",
           "systemValue": null,
           "userValue": null,
@@ -2162,6 +2222,12 @@
           "userValue": null,
           "value": null
         },
+        "initial_timing": {
+          "source": "default",
+          "systemValue": null,
+          "userValue": null,
+          "value": null
+        },
         "launch_by_service": {
           "source": "default",
           "systemValue": null,
@@ -2361,6 +2427,12 @@
           "value": null
         },
         "initial_punct": {
+          "source": "default",
+          "systemValue": null,
+          "userValue": null,
+          "value": null
+        },
+        "initial_timing": {
           "source": "default",
           "systemValue": null,
           "userValue": null,
