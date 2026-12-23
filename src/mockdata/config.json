@@ -473,8 +473,10 @@
     "promote_count": 0
    },
    "aux_code": {
+    "any_position": false,
     "continuous": true,
     "direct": false,
+    "direct_max_len": 2,
     "enabled": false,
     "max_phrase_len": 0
    },

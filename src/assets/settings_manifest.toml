@@ -831,6 +831,30 @@ label = "连续辅助码"
 hint = "开：字形码可打在任一音节后，适合长句；关：只在整串末尾敲 1～2 位，词组任一字命中，适合单次打词组（uidu 后敲 pl → 释读）。需先开直接辅助码"
 enabled_when = "schema.pinyin.aux_code.direct == true"
 
+[[items]]
+key = "schema.pinyin.aux_code.direct_max_len"
+group = "schema"
+section = "候选行为"
+dialog_group = "py_aux"
+type = "number_select"
+label = "直接辅助码位数"
+hint = "每个字最多敲几位字形码。只认一位时，后面的字母更容易按拼音理解；不影响按触发键的筛选"
+options = [
+  { value = "1", label = "仅一位" },
+  { value = "2", label = "一位或两位" },
+]
+enabled_when = "schema.pinyin.aux_code.direct == true"
+
+[[items]]
+key = "schema.pinyin.aux_code.any_position"
+group = "schema"
+section = "候选行为"
+dialog_group = "py_aux"
+type = "toggle"
+label = "词组任意位置匹配"
+hint = "按触发键筛选时：开，字形码可以对词组里任意一个字，前面的字可跳过，筛出的词会更多；关，从第一个字起逐字对，每字一位"
+enabled_when = "schema.pinyin.aux_code.enabled == true"
+
 # ── 英文候选：与混输/码表同名同义，只是作用于拼音方案 ──
 # 本段没有「不自动上屏」一项：那一项否决的是满码上屏/顶码，拼音方案两者都没有。
 [[items]]

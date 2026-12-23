@@ -629,6 +629,16 @@
       "type": "bool"
     },
     {
+      "default": 2,
+      "key": "schema.pinyin.aux_code.direct_max_len",
+      "type": "int"
+    },
+    {
+      "default": false,
+      "key": "schema.pinyin.aux_code.any_position",
+      "type": "bool"
+    },
+    {
       "default": false,
       "key": "schema.mix.show_source_hint",
       "type": "bool"
