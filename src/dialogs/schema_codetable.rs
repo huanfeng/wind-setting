@@ -1073,6 +1073,32 @@ mod tests {
         assert!(clo());
     }
 
+    /// 直接辅助码的从属项要总开关与直接辅助码**都**开着才可调：只看后者的话，关掉辅助码后
+    /// 它们仍可操作，却不起作用。
+    #[test]
+    fn direct_aux_children_need_both_switches() {
+        const ON: &str = "schema.pinyin.aux_code.enabled";
+        const DIRECT: &str = "schema.pinyin.aux_code.direct";
+        let m = manifest();
+        for child in ["continuous", "direct_max_len"] {
+            let key = format!("schema.pinyin.aux_code.{child}");
+            let conds = parse_conds(m.get(&key).unwrap().enabled_when.as_deref().unwrap()).unwrap();
+            let usable = |on: bool, direct: bool| {
+                conds.iter().all(|c| {
+                    let cur = match c.key.as_str() {
+                        ON => on,
+                        DIRECT => direct,
+                        k => panic!("{key} 依赖了意外的键 {k}"),
+                    };
+                    cond_matches(&json!(cur), c)
+                })
+            };
+            assert!(usable(true, true), "{key}");
+            assert!(!usable(false, true), "{key}：辅助码关着时应禁用");
+            assert!(!usable(true, false), "{key}：直接辅助码关着时应禁用");
+        }
+    }
+
     /// 提交：与默认不同的项写值；打开时改过、现在回到默认的项恢复默认；没动过的不出现。
     #[test]
     fn changes_set_modified_items_and_reset_reverted_ones() {
