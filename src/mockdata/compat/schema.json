@@ -136,6 +136,27 @@
       "dependsOn": null,
       "group": "status",
       "hosts": [],
+      "key": "status_display_mode",
+      "kind": "enum",
+      "label": "状态提示显示模式",
+      "optionLabels": [
+        "临时显示",
+        "常驻显示"
+      ],
+      "options": [
+        "temp",
+        "always"
+      ],
+      "problem": "例如平时用临时显示，只在需要随时看清中英文状态的软件里常驻。不设置则跟随全局设置。全局关闭了状态提示时不起作用。",
+      "protocol": false,
+      "section": "apps",
+      "summary": "中英文等状态提示在这个软件里是显示一会儿就消失，还是一直显示。"
+    },
+    {
+      "advanced": false,
+      "dependsOn": null,
+      "group": "status",
+      "hosts": [],
       "key": "status_position_mode",
       "kind": "enum",
       "label": "状态提示位置",

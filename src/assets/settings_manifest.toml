@@ -3847,6 +3847,22 @@ hint = "展开后用 -= 等逐行翻页键时，一次越过已带数字序号�
 enabled_when = "ui.candidate.grid_expand == true"
 
 [[items]]
+key = "ui.candidate.grid_pager_display"
+group = "ui"
+section = "候选排版"
+dialog_group = "grid"
+type = "select"
+label = "展开后的翻页栏"
+hint = "展开后是否显示翻页箭头和页码（与分类标签同一行）。默认与未展开时相同；平时隐藏翻页栏、只想在展开后看到页码时在这里单独打开"
+enabled_when = "ui.candidate.grid_expand == true"
+options = [
+  { value = "", label = "与未展开时相同" },
+  { value = "auto", label = "多于一屏时显示" },
+  { value = "always", label = "总是显示" },
+  { value = "hide", label = "隐藏" },
+]
+
+[[items]]
 key = "ui.candidate.grid_categories"
 group = "ui"
 section = "候选排版"

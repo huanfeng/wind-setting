@@ -1,5 +1,5 @@
 {
-  "appVersion": "0.136.0",
+  "appVersion": "0.137.0-beta.2",
   "configKeys": [
     {
       "default": "wubi86",
@@ -2046,6 +2046,17 @@
         "section": "[candidate]"
       },
       "type": "bool"
+    },
+    {
+      "default": "",
+      "key": "ui.candidate.grid_pager_display",
+      "type": "enum",
+      "values": [
+        "",
+        "hide",
+        "auto",
+        "always"
+      ]
     },
     {
       "default": [

@@ -165,6 +165,12 @@
           "userValue": null,
           "value": true
         },
+        "status_display_mode": {
+          "source": "default",
+          "systemValue": null,
+          "userValue": null,
+          "value": null
+        },
         "status_fallback_position": {
           "source": "default",
           "systemValue": null,
@@ -374,6 +380,12 @@
           "systemValue": true,
           "userValue": null,
           "value": false
+        },
+        "status_display_mode": {
+          "source": "default",
+          "systemValue": null,
+          "userValue": null,
+          "value": null
         },
         "status_fallback_position": {
           "source": "default",
@@ -593,6 +605,12 @@
           "userValue": null,
           "value": false
         },
+        "status_display_mode": {
+          "source": "default",
+          "systemValue": null,
+          "userValue": null,
+          "value": null
+        },
         "status_fallback_position": {
           "source": "default",
           "systemValue": null,
@@ -805,6 +823,12 @@
           "userValue": null,
           "value": false
         },
+        "status_display_mode": {
+          "source": "default",
+          "systemValue": null,
+          "userValue": null,
+          "value": null
+        },
         "status_fallback_position": {
           "source": "default",
           "systemValue": null,
@@ -1011,6 +1035,12 @@
           "systemValue": null,
           "userValue": null,
           "value": false
+        },
+        "status_display_mode": {
+          "source": "default",
+          "systemValue": null,
+          "userValue": null,
+          "value": null
         },
         "status_fallback_position": {
           "source": "default",
@@ -1219,6 +1249,12 @@
           "userValue": null,
           "value": false
         },
+        "status_display_mode": {
+          "source": "default",
+          "systemValue": null,
+          "userValue": null,
+          "value": null
+        },
         "status_fallback_position": {
           "source": "default",
           "systemValue": null,
@@ -1425,6 +1461,12 @@
           "systemValue": null,
           "userValue": null,
           "value": false
+        },
+        "status_display_mode": {
+          "source": "default",
+          "systemValue": null,
+          "userValue": null,
+          "value": null
         },
         "status_fallback_position": {
           "source": "default",
@@ -1639,6 +1681,12 @@
           "userValue": null,
           "value": false
         },
+        "status_display_mode": {
+          "source": "default",
+          "systemValue": null,
+          "userValue": null,
+          "value": null
+        },
         "status_fallback_position": {
           "source": "default",
           "systemValue": null,
@@ -1846,6 +1894,12 @@
           "systemValue": null,
           "userValue": null,
           "value": false
+        },
+        "status_display_mode": {
+          "source": "default",
+          "systemValue": null,
+          "userValue": null,
+          "value": null
         },
         "status_fallback_position": {
           "source": "default",
@@ -2056,6 +2110,12 @@
           "systemValue": null,
           "userValue": null,
           "value": false
+        },
+        "status_display_mode": {
+          "source": "default",
+          "systemValue": null,
+          "userValue": null,
+          "value": null
         },
         "status_fallback_position": {
           "source": "default",
@@ -2276,6 +2336,12 @@
           "userValue": null,
           "value": false
         },
+        "status_display_mode": {
+          "source": "default",
+          "systemValue": null,
+          "userValue": null,
+          "value": null
+        },
         "status_fallback_position": {
           "source": "default",
           "systemValue": null,
@@ -2485,6 +2551,12 @@
           "systemValue": null,
           "userValue": null,
           "value": false
+        },
+        "status_display_mode": {
+          "source": "default",
+          "systemValue": null,
+          "userValue": null,
+          "value": null
         },
         "status_fallback_position": {
           "source": "default",
